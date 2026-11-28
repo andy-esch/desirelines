@@ -63,6 +63,10 @@ proto-gen-web:
     @# Generate to temp directory first
     @rm -rf packages/web/src/types/generated/.tmp
     @mkdir -p packages/web/src/types/generated/.tmp
+    @# annotateFilesWithVersion=false (both runs): leave the protoc and ts-proto versions out of
+    @# each file's header. Otherwise every generator bump rewrites the header and fails
+    @# proto-check-web even when the code is unchanged. The versions stay pinned above and in
+    @# packages/web/package.json.
     @# sports_metrics + user_config: forceLong=number. Their only int64 field
     @# (sports_metrics activity_ids) is an internal, display-filtered metric that's
     @# never compared numerically or sent across the map cross-filter, so it stays a
@@ -70,7 +74,7 @@ proto-gen-web:
     @# *default* (no forceLong) is `string`, so this flag is required to keep number.
     protoc --plugin=packages/web/node_modules/.bin/protoc-gen-ts_proto \
         --ts_proto_out=packages/web/src/types/generated/.tmp \
-        --ts_proto_opt=outputJsonMethods=false,outputPartialMethods=false,useOptionals=messages,oneof=unions,forceLong=number \
+        --ts_proto_opt=annotateFilesWithVersion=false,outputJsonMethods=false,outputPartialMethods=false,useOptionals=messages,oneof=unions,forceLong=number \
         -I schemas/proto \
         schemas/proto/desirelines/sports/v1/sports_metrics.proto \
         schemas/proto/desirelines/config/v1/user_config.proto
@@ -81,7 +85,7 @@ proto-gen-web:
     @# the contract silently lies; the API boundary (api/map.ts) coerces to number.
     protoc --plugin=packages/web/node_modules/.bin/protoc-gen-ts_proto \
         --ts_proto_out=packages/web/src/types/generated/.tmp \
-        --ts_proto_opt=outputJsonMethods=false,outputPartialMethods=false,useOptionals=messages,oneof=unions,forceLong=string \
+        --ts_proto_opt=annotateFilesWithVersion=false,outputJsonMethods=false,outputPartialMethods=false,useOptionals=messages,oneof=unions,forceLong=string \
         -I schemas/proto \
         schemas/proto/desirelines/activities/v1/activities.proto
     @# Flatten: copy files from nested dirs to root of generated/

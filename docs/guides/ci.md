@@ -229,10 +229,11 @@ Both generators are pinned so regenerating an unchanged proto changes nothing:
 `packages/web/src/types/generated/`.
 
 **Bumping a generator:** Renovate opens ts-proto and protoc updates together in a
-"protobuf generators" PR, apart from the other npm updates. That PR fails this check, because
-the new versions write different code (at least the version header each file carries). On its
-branch, install the new protoc, run `npm ci` and `just proto-gen-web`, and commit the
-regenerated files with the bump. Review the diff for changes beyond the header: it's the
+"protobuf generators" PR, apart from the other npm updates. The generated files don't record the
+generator versions (`annotateFilesWithVersion=false` in `justfiles/web.just`), so a bump that
+doesn't change the generated code passes this check as it is. Most do. If the check fails, the
+new versions write different code. On the PR's branch, install the new protoc, run `npm ci` and
+`just proto-gen-web`, and commit the regenerated files with the bump. Review that diff: it's the
 generator's new output for every message, not a change to the protos.
 
 **Go and Python:** the Validation job runs `just proto-check-backend`, which regenerates the
