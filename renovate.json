@@ -119,12 +119,13 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track the protoc version proto-gen-web requires and CI installs; no manager reads justfile variables.",
+      "description": "Track the protoc version proto-gen-web requires and CI installs; no manager reads justfile variables. protoc's X.Y is the minor.patch of the protobuf runtimes it ships with (protoc 36.2 alongside Python protobuf 7.36.2), so read it that way: semver would call every quarterly release a major, gated behind Dependency Dashboard approval in a PR of its own. Release candidates (36.0-rc1) don't match, so they stay excluded.",
       "managerFilePatterns": ["/^justfiles/web\\.just$/"],
       "matchStrings": ["protoc_version := \"(?<currentValue>[0-9]+\\.[0-9]+)\""],
       "depNameTemplate": "protocolbuffers/protobuf",
       "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>.*)$"
+      "extractVersionTemplate": "^v(?<version>.*)$",
+      "versioningTemplate": "regex:^(?<minor>\\d+)\\.(?<patch>\\d+)$"
     },
     {
       "customType": "regex",
