@@ -229,12 +229,14 @@ Both generators are pinned so regenerating an unchanged proto changes nothing:
 `packages/web/src/types/generated/`.
 
 **Bumping a generator:** Renovate opens ts-proto and protoc updates together in a
-"protobuf generators" PR, apart from the other npm updates. The generated files don't record the
-generator versions (`annotateFilesWithVersion=false` in `justfiles/web.just`), so a bump that
-doesn't change the generated code passes this check as it is. Most do. If the check fails, the
-new versions write different code. On the PR's branch, install the new protoc, run `npm ci` and
-`just proto-gen-web`, and commit the regenerated files with the bump. Review that diff: it's the
-generator's new output for every message, not a change to the protos.
+"protobuf generators" PR, apart from the other npm updates. Renovate treats a new protoc release
+(35.1 to 36.2, say) as a minor update, since protoc's version is the minor.patch of the protobuf
+runtimes, so it joins that PR without Dependency Dashboard approval. The generated files don't
+record the generator versions (`annotateFilesWithVersion=false` in `justfiles/web.just`), so a
+bump that doesn't change the generated code passes this check as it is. Most do. If the check
+fails, the new versions write different code. On the PR's branch, install the new protoc, run
+`npm ci` and `just proto-gen-web`, and commit the regenerated files with the bump. Review that
+diff: it's the generator's new output for every message, not a change to the protos.
 
 **Go and Python:** the Validation job runs `just proto-check-backend`, which regenerates the
 `.pb.go`, `_pb2.py` and `_pb2.pyi` files with Pants (`just proto-gen-backend`) and fails on any
