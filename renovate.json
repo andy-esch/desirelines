@@ -93,7 +93,7 @@
       "groupName": "flyway"
     },
     {
-      "description": "Keep the protobuf generators in their own PR. A ts-proto or protoc bump changes the generated TypeScript, so its PR fails CI's generated-code check until someone runs `just proto-gen-web` on the branch with the new versions and commits the result (docs/guides/ci.md, Generated protobuf code). Grouped apart so that work can't hold up the other npm updates. Must stay after the group-by-manager rule to win under last-rule-wins.",
+      "description": "Keep the protobuf generators in their own PR. A ts-proto or protoc bump that changes the generated TypeScript fails CI's generated-code check until someone runs `just proto-gen-web` on the branch with the new versions and commits the result (docs/guides/ci.md, Generated protobuf code). The generated files don't record the generator versions, so a bump that leaves the code unchanged passes as it is. Grouped apart so that work can't hold up the other npm updates. Must stay after the group-by-manager rule to win under last-rule-wins.",
       "matchDepNames": ["ts-proto", "protocolbuffers/protobuf"],
       "groupName": "protobuf generators"
     },
