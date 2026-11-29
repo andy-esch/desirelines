@@ -50,13 +50,12 @@ These readers do not establish app admission, verify a provider grant or prove
 rollout readiness. Callers enforce those boundaries separately. The gateway
 adopts these readers for sign-in and credential writes; the
 [dispatcher](../../packages/dispatcher/README.md#architecture) uses them for
-admission, credential/cache reads, refresh and token deletion. Python backfill
-also binds credential reads and conditional rotation writes to the original pair;
-[its job](../../packages/stravapipe/src/stravapipe/cloudrun/backfill_job.py) temporarily
-requires UID = subject while activity persistence is still on the legacy model.
-Persistence and full-deletion routing remain separate stages. All three service
-images require the bootstrap, verification and sealing steps below. See the
-[authentication flow](../architecture/authentication.md).
+admission, credential/cache reads, refresh and token deletion.
+[Python backfill](../../packages/stravapipe/README.md#configuration) binds credential
+reads, rotation writes and activity persistence to the resolved pair.
+[Deauthorization cleanup](deauthorization-cleanup.md) carries that pair across
+retries. All three service images require the bootstrap, verification and sealing
+steps below.
 
 [The release declaration](../../scripts/ci/identity-rollout.json) records which
 service images depend on bootstrapped ownership. Set an image's requirement in
