@@ -26,6 +26,26 @@ const EMULATOR_PORTS = {
   firestore: 8080,
 };
 
+const fixtureDocumentUrl = (path: string) =>
+  `http://127.0.0.1:${EMULATOR_PORTS.firestore}/v1/projects/${EMULATOR_CONFIG.projectId}/databases/(default)/documents/${path}`;
+
+export async function seedFirestoreFixture(path: string) {
+  const response = await fetch(fixtureDocumentUrl(path), {
+    method: "PATCH",
+    headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
+    body: JSON.stringify({ fields: { marker: { stringValue: "rules-canary" } } }),
+  });
+  if (!response.ok) throw new Error(`Firestore fixture seeding failed: ${response.status}`);
+}
+
+export async function deleteFirestoreFixture(path: string) {
+  const response = await fetch(fixtureDocumentUrl(path), {
+    method: "DELETE",
+    headers: { Authorization: "Bearer owner" },
+  });
+  if (!response.ok) throw new Error(`Firestore fixture deletion failed: ${response.status}`);
+}
+
 // Clean up any existing Firebase instances
 const existingApps = getApps();
 existingApps.forEach((app) => {

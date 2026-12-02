@@ -1,8 +1,23 @@
 /** Credential and registry rules are exercised through the real client SDK. */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeApp, deleteApp } from "firebase/app";
-import { connectAuthEmulator, getAuth, signInAnonymously } from "firebase/auth";
-import { connectFirestoreEmulator, doc, getDoc, getFirestore, setDoc } from "firebase/firestore";
+import { connectAuthEmulator, getAuth, signInAnonymously, signOut } from "firebase/auth";
+import {
+  connectFirestoreEmulator,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getFirestore,
+  onSnapshot,
+  setDoc,
+} from "firebase/firestore";
+import {
+  deleteFirestoreFixture,
+  seedFirestoreFixture,
+  testAuth,
+  testDb,
+} from "../test/integration-setup";
 
 const app = initializeApp({ projectId: "demo-test-project", apiKey: "fake-key" }, "registry-rules");
 const auth = getAuth(app);
@@ -11,27 +26,83 @@ connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
 connectFirestoreEmulator(db, "127.0.0.1", 8080);
 let uid: string;
 
-async function seed(path: string) {
-  const response = await fetch(
-    `http://127.0.0.1:8080/v1/projects/demo-test-project/databases/(default)/documents/${path}`,
-    {
-      method: "PATCH",
-      headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
-      body: JSON.stringify({ fields: { marker: { stringValue: "rules-canary" } } }),
-    }
-  );
-  expect(response.ok).toBe(true);
-}
-
 beforeAll(async () => {
   uid = (await signInAnonymously(auth)).user.uid;
-  await seed(`users/${uid}/private/strava_tokens`);
-  await seed(`users/${uid}/private/profile`);
-  await seed(`users/${uid}/connections/strava`);
-  await seed("provider_accounts/strava:123");
+  await seedFirestoreFixture(`allowlist/${uid}`);
+  await seedFirestoreFixture(`users/${uid}/private/strava_tokens`);
+  await seedFirestoreFixture(`users/${uid}/private/profile`);
+  await seedFirestoreFixture(`users/${uid}/connections/strava`);
+  await seedFirestoreFixture("provider_accounts/strava:123");
 });
 afterAll(async () => {
   await deleteApp(app);
+});
+
+describe("direct Firestore admission", () => {
+  it("denies config and profile access to an authenticated, never-admitted UID", async () => {
+    const unadmittedUid = (await signInAnonymously(testAuth)).user.uid;
+    try {
+      const root = `users/${unadmittedUid}`;
+      for (const path of ["config/v1", "profile/v1", "private/profile"]) {
+        await seedFirestoreFixture(`${root}/${path}`);
+        await expect(getDocFromServer(doc(testDb, `${root}/${path}`))).rejects.toMatchObject({
+          code: "permission-denied",
+        });
+      }
+      const config = doc(testDb, `${root}/config/v1`);
+      await expect(
+        setDoc(config, { schemaVersion: 1, userId: unadmittedUid, lastUpdated: "2026-11-30" })
+      ).rejects.toMatchObject({ code: "permission-denied" });
+      await expect(deleteDoc(config)).rejects.toMatchObject({ code: "permission-denied" });
+      await expect(setDoc(doc(testDb, `allowlist/${unadmittedUid}`), {})).rejects.toMatchObject({
+        code: "permission-denied",
+      });
+    } finally {
+      await signOut(testAuth);
+    }
+  });
+
+  it("blocks new config snapshots on an open listener after admission is removed", async () => {
+    const admittedUid = (await signInAnonymously(testAuth)).user.uid;
+    const admission = `allowlist/${admittedUid}`;
+    const config = doc(testDb, `users/${admittedUid}/config/v1`);
+    const update = vi.fn();
+    const error = vi.fn();
+
+    await seedFirestoreFixture(admission);
+    await setDoc(config, { schemaVersion: 1, userId: admittedUid, lastUpdated: "2026-11-30" });
+    const stop = onSnapshot(
+      config,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        if (!snapshot.metadata.fromCache) update(snapshot.data());
+      },
+      error
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            userId: admittedUid,
+          })
+        )
+      );
+      await deleteFirestoreFixture(admission);
+      // This emulator reevaluates the open listener on a watched document update.
+      await seedFirestoreFixture(config.path);
+      await vi.waitFor(
+        () =>
+          expect(error).toHaveBeenCalledWith(
+            expect.objectContaining({ code: "permission-denied" })
+          ),
+        { timeout: 5000 }
+      );
+      await expect(getDocFromServer(config)).rejects.toMatchObject({ code: "permission-denied" });
+    } finally {
+      stop();
+      await signOut(testAuth);
+    }
+  });
 });
 
 describe("server-owned identity records", () => {

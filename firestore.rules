@@ -3,20 +3,14 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper function to check if user is authenticated
-    function isAuthenticated() {
-      return request.auth != null;
+    function isAdmittedOwner(userId) {
+      return request.auth != null
+             && request.auth.uid == userId
+             && exists(/databases/$(database)/documents/allowlist/$(userId));
     }
 
-    // Helper function to check if user owns the document
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
-    }
-
-    // Allowlist collection — backend-only (Admin SDK bypasses rules)
-    // Documents keyed by Strava athlete ID. Only the API gateway writes/reads
-    // these during OAuth callback. No client-side access needed.
-    match /allowlist/{athleteId} {
+    // App admission is backend-only and keyed by the Firebase UID.
+    match /allowlist/{uid} {
       allow read, write: if false;
     }
 
@@ -25,24 +19,24 @@ service cloud.firestore {
 
       // Provider metadata is server-owned; only the owner may read it.
       match /profile/{document=**} {
-        allow read: if isOwner(userId);
+        allow read: if isAdmittedOwner(userId);
         allow write: if false;
       }
 
       // The web profile listener needs this one document. Credentials and all
       // other private documents fall through to Firestore's default denial.
       match /private/profile {
-        allow read: if isOwner(userId);
+        allow read: if isAdmittedOwner(userId);
         allow write: if false;
       }
 
-      // Config data - read/write by owner only
+      // Config data belongs to the admitted owner.
       match /config/{version} {
-        allow read: if isOwner(userId);
-        allow create, update: if isOwner(userId)
+        allow read: if isAdmittedOwner(userId);
+        allow create, update: if isAdmittedOwner(userId)
                     && request.resource.data.keys().hasAll(['schemaVersion', 'userId', 'lastUpdated'])
                     && request.resource.data.userId == userId;
-        allow delete: if isOwner(userId);
+        allow delete: if isAdmittedOwner(userId);
       }
     }
   }
