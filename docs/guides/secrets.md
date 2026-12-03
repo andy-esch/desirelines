@@ -44,6 +44,10 @@ Secrets synced to GCP Secret Manager use the `INFISICAL_` prefix to indicate pro
 - `INFISICAL_POSTGRES_CONN_WRITER`
 - `INFISICAL_POSTGRES_CONN_READER`
 
+The `POSTGRES_CONN_*` values must follow the connection string format and TLS
+settings in [database-setup.md](./database-setup.md#5-store-credentials-in-infisical);
+the services refuse to start without `sslmode=verify-full`.
+
 ## Setup
 
 ### Prerequisites

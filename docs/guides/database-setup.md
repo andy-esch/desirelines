@@ -6,7 +6,7 @@ Step-by-step guide for setting up a new PostgreSQL database (Neon).
 
 - Neon account with project created
 - `gcloud` CLI authenticated
-- `psql` installed locally
+- `psql` from libpq 16 or later (needed for `sslrootcert=system`)
 
 ## 1. Create Database in Neon Console
 
@@ -113,6 +113,12 @@ Connection strings are stored in Infisical and synced to GCP Secret Manager.
      publicly issued) and needs libpq 16+ when used with `psql`. The API
      gateway and the Python services refuse to start with any weaker
      `sslmode` outside local development.
+   - **psycopg-binary:** its bundled OpenSSL looks for the system CA bundle
+     at a path that doesn't exist outside its build machine, so a Python
+     client using it with `sslrootcert=system` also needs `SSL_CERT_FILE`
+     pointing at a real bundle (`/etc/ssl/cert.pem` on macOS,
+     `/etc/ssl/certs/ca-certificates.crt` on Debian). The stravapipe image
+     sets it.
    - **Flyway exception:** the Flyway value is converted to a JDBC URL
      (`scripts/database/migrate.sh` and the deploy pipeline's Flyway step),
      and pgjdbc reads `sslrootcert` only as a file path and spells channel

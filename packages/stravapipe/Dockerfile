@@ -141,11 +141,11 @@ COPY --from=builder /usr/lib/x86_64-linux-gnu/libz.so.* /usr/lib/x86_64-linux-gn
 # docker-compose `command`/`args` resolve. PYTHONUNBUFFERED for log
 # liveness on Cloud Run; PYTHONDONTWRITEBYTECODE because the bytecode
 # was already compiled in the builder (UV_COMPILE_BYTECODE=1).
-# SSL_CERT_FILE points OpenSSL at distroless's CA bundle: psycopg-binary
-# bundles its own OpenSSL, whose compiled-in default certificate path need
-# not match Debian's, and `sslrootcert=system` in the connection string
-# loads exactly those defaults. Without it `sslmode=verify-full` can find no
-# trusted roots and fail to connect.
+# SSL_CERT_FILE points OpenSSL at distroless's CA bundle. psycopg-binary
+# bundles its own OpenSSL, whose default CA file is a path on the wheel's
+# build machine that does not exist here, and `sslrootcert=system` in the
+# connection string loads exactly that default. Without this,
+# `sslmode=verify-full` finds no trusted roots and the connection fails.
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

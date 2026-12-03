@@ -197,6 +197,8 @@ POSTGRES_CONNECTION_STRING=postgresql://user:pass@host:port/db?application_name=
 # Cloud Run (uses secret mount):
 # /etc/secrets/INFISICAL_POSTGRES_CONN_APIGATEWAY/value
 # Note: Connection string MUST include application_name parameter for observability
+# Note: Outside local, it MUST also set sslmode=verify-full (startup fails otherwise);
+#       see docs/guides/database-setup.md for the full format
 
 # Database pool tuning (optional - sensible defaults for Cloud Run + Neon)
 # DB_POOL_MAX_CONNS=5                # Maximum connections (default: 5)
