@@ -29,7 +29,7 @@ Strava Webhook → Dispatcher (Cloud Run)
 ### Why two topics?
 
 - **Clean separation** — `activity_events` stays activity-only; postgres-writer doesn't receive events it can't process
-- **Independent retry/SLA** — deauth events have a 48-hour compliance deadline ([Strava API Agreement Section 5.4](https://www.strava.com/legal/api)); activity events are best-effort
+- **Independent retry policy** — deauthorization has a dedicated [cleanup target](../guides/deauthorization-cleanup.md#consumer-behavior) and DLQ
 - **Independent scaling** — deauth events are rare; activity events are frequent
 
 The dispatcher enriches activity CREATE events — and type-change UPDATE events — with full activity data from the Strava API before publishing. (A type change is the one UPDATE that needs a re-fetch: Strava's webhook carries only the broad `type`, not the granular `sport_type` the `sport` column stores.) Title/private-only UPDATEs and DELETEs are published without a re-fetch. Downstream consumers receive `EnrichedEvent` messages with activity data inline and do not call the Strava API.

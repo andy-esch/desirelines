@@ -44,12 +44,15 @@ binding remains usable after the registry records are deleted, including when
 another store failed or an ACK was lost. Each store gets a cleanup attempt and
 the consumer acknowledges success only after every store succeeds.
 
+Strava's [API Policy §7.4](https://www.strava.com/legal/api_policy)
+requires prompt purging of the revoked user's Strava data and derived personal
+data. Desirelines retains its 48-hour operational cleanup target.
+
 ## Deployment and rollback
 
 Verify the V1 producer in each environment before deploying the consumer. Review
 source and DLQ age, backlog and in-flight delivery evidence. Triage unresolved
-messages within the existing 48-hour cleanup window.
-See the [deletion DLQ runbook](../runbooks/dlq-deletion-service.md).
+messages using the [deletion DLQ runbook](../runbooks/dlq-deletion-service.md).
 
 After cutover, keep a V1 producer and roll back only to a consumer that validates
 the captured binding. If no such rollback is available, fix forward and preserve

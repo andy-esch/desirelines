@@ -1,8 +1,6 @@
 """FastAPI application for the user deletion Cloud Run service.
 
-Implements user data deletion required by the Strava API Agreement (Section
-5.4, https://www.strava.com/legal/api): all user data must be deleted within
-48 hours of deauthorization.
+See docs/guides/deauthorization-cleanup.md for cleanup scope and timing.
 
 Triggered by deauth events on the deauth_events Pub/Sub topic. When a user
 disconnects the app from Strava, this service deletes their data from all

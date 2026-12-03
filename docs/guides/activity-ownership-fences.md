@@ -40,9 +40,9 @@ transactions via SDK/REST as the writer identity in each database. Module rollba
 retain this access while resolver-dependent writer images are deployed.
 Module pins advance separately from app images; co-shipping the grant with its
 first consumer does not establish readiness.
-Schedule a short window: activity/full-account DELETEs retry while DML is withheld;
-include DLQ replay within the existing 48-hour cleanup duty. Use the guarded local
-saved-plan recovery path and hold release submissions during drainage/checkpoint
+Schedule a short window. Activity and full-account DELETEs retry while DML is
+withheld. Include DLQ replay within the [cleanup target](deauthorization-cleanup.md#consumer-behavior).
+Use the guarded local saved-plan recovery path and hold release submissions during drainage/checkpoint
 publication. Verify live revisions/templates and drain older requests,
 executions and **all queued/running older backend releases**, including guarded
 jobs past their last check. Never rerun a pre-guard workflow.

@@ -134,10 +134,9 @@ years remain intact. Optional token
 timestamps decode to Go's zero time. The existing named-database configuration
 and backfill `roles/datastore.user` permission support these transactions.
 
-Until [activity persistence](src/stravapipe/domain/activity.py) is migrated,
-[the job](src/stravapipe/cloudrun/backfill_job.py) rejects UID/subject pairs that
-differ before fetching or writing activities. Independent enrollment remains
-disabled; this release requires the verified, sealed bootstrap.
+[Backfill](src/stravapipe/cloudrun/backfill_job.py) passes the resolved pair to
+the activity repository. PostgreSQL stores the app UID as owner and the Strava
+subject in the external mapping. Independent enrollment remains disabled.
 
 ### PostgreSQL Connection Pooling
 
