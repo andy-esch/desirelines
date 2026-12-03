@@ -14,15 +14,22 @@ from stravapipe.adapters.postgres._connection import (
     load_connection_string,
 )
 
+_VERIFIED_CONN = "postgresql://user:pass@host/db?sslmode=verify-full"
+
+
+def _write_secret(tmp_path, content: str):
+    secret_file = tmp_path / "connection_string"
+    secret_file.write_text(content)
+    secret_file.chmod(0o600)
+    return secret_file
+
 
 class TestReadRawConnectionString:
     """Tests for _read_raw_connection_string."""
 
     def test_reads_from_secret_file_when_exists(self, tmp_path):
         """Should read from secret file when it exists."""
-        secret_file = tmp_path / "connection_string"
-        secret_file.write_text("postgresql://user:pass@host/db")
-        secret_file.chmod(0o600)
+        secret_file = _write_secret(tmp_path, _VERIFIED_CONN)
 
         with patch(
             "stravapipe.adapters.postgres._connection._SECRET_PATH",
@@ -30,13 +37,11 @@ class TestReadRawConnectionString:
         ):
             result = _read_raw_connection_string()
 
-        assert result == "postgresql://user:pass@host/db"
+        assert result == _VERIFIED_CONN
 
     def test_strips_whitespace_from_secret_file(self, tmp_path):
         """Should strip leading/trailing whitespace from secret file."""
-        secret_file = tmp_path / "connection_string"
-        secret_file.write_text("  postgresql://user:pass@host/db\n\n")
-        secret_file.chmod(0o600)
+        secret_file = _write_secret(tmp_path, f"  {_VERIFIED_CONN}\n\n")
 
         with patch(
             "stravapipe.adapters.postgres._connection._SECRET_PATH",
@@ -44,7 +49,7 @@ class TestReadRawConnectionString:
         ):
             result = _read_raw_connection_string()
 
-        assert result == "postgresql://user:pass@host/db"
+        assert result == _VERIFIED_CONN
 
     def test_falls_back_to_env_var_when_no_secret_file(self):
         """Should fall back to env var when secret file doesn't exist."""
@@ -78,9 +83,9 @@ class TestReadRawConnectionString:
 
     def test_prefers_secret_file_over_env_var(self, tmp_path):
         """Should prefer secret file when both are available."""
-        secret_file = tmp_path / "connection_string"
-        secret_file.write_text("postgresql://secret@host/db")
-        secret_file.chmod(0o600)
+        secret_file = _write_secret(
+            tmp_path, "postgresql://secret@host/db?sslmode=verify-full"
+        )
 
         with (
             patch(
@@ -94,7 +99,73 @@ class TestReadRawConnectionString:
         ):
             result = _read_raw_connection_string()
 
-        assert result == "postgresql://secret@host/db"
+        assert result == "postgresql://secret@host/db?sslmode=verify-full"
+
+
+class TestSecretMountRequiresVerifiedTls:
+    """A secret-mounted connection string must verify the server certificate."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "sslmode=verify-full",
+            "sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=w",
+            "application_name=w&sslmode=verify-full&sslmode=verify-full",
+        ],
+    )
+    def test_accepts_verify_full(self, tmp_path, query):
+        conn_str = f"postgresql://user:pass@host/db?{query}"
+        secret_file = _write_secret(tmp_path, conn_str)
+
+        with patch(
+            "stravapipe.adapters.postgres._connection._SECRET_PATH",
+            str(secret_file),
+        ):
+            assert _read_raw_connection_string() == conn_str
+
+    @pytest.mark.parametrize(
+        ("query", "reported"),
+        [
+            ("sslmode=require&channel_binding=require", "'require'"),
+            ("sslmode=verify-ca", "'verify-ca'"),
+            ("sslmode=disable", "'disable'"),
+            ("sslmode=VERIFY-FULL", "'VERIFY-FULL'"),
+            ("application_name=w", "unset"),
+            ("sslmode=&application_name=w", "unset"),
+            ("sslmode=verify-full&sslmode=require", "'require'"),
+            ("sslmode=require&sslmode=verify-full", "'require'"),
+        ],
+    )
+    def test_rejects_weaker_or_missing_sslmode(self, tmp_path, query, reported):
+        secret_file = _write_secret(
+            tmp_path, f"postgresql://user:s3cret-canary@host/db?{query}"
+        )
+
+        with (
+            patch(
+                "stravapipe.adapters.postgres._connection._SECRET_PATH",
+                str(secret_file),
+            ),
+            pytest.raises(ConnectionStringError) as exc_info,
+        ):
+            _read_raw_connection_string()
+
+        message = str(exc_info.value)
+        assert "sslmode=verify-full" in message
+        assert message.endswith(f"got sslmode {reported}")
+        assert "s3cret-canary" not in message
+
+    def test_env_var_fallback_is_not_checked(self):
+        """Local and CI Postgres run without TLS, so the env var path is unchanged."""
+        conn_str = "postgresql://env@localhost/db?sslmode=disable"
+        with (
+            patch(
+                "stravapipe.adapters.postgres._connection._SECRET_PATH",
+                "/nonexistent/path",
+            ),
+            patch.dict(os.environ, {"POSTGRES_CONNECTION_STRING": conn_str}),
+        ):
+            assert _read_raw_connection_string() == conn_str
 
 
 class TestValidateConnectionString:
@@ -199,6 +270,23 @@ class TestLoadConnectionString:
 
         assert result.startswith("postgresql+psycopg://")
         assert "application_name=postgres-writer" in result
+
+    def test_full_flow_from_secret_mount(self, tmp_path):
+        """Should load, check TLS, validate, and transform from the secret mount."""
+        secret_file = _write_secret(
+            tmp_path,
+            "postgresql://writer:pass@host/db?sslmode=verify-full&sslrootcert=system"
+            "&channel_binding=require&application_name=postgres-writer",
+        )
+
+        with patch(
+            "stravapipe.adapters.postgres._connection._SECRET_PATH",
+            str(secret_file),
+        ):
+            result = load_connection_string()
+
+        assert result.startswith("postgresql+psycopg://")
+        assert "sslmode=verify-full&sslrootcert=system" in result
 
     def test_raises_for_missing_application_name(self):
         """Should raise early if application_name is missing."""

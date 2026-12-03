@@ -184,17 +184,24 @@ def _read_raw_connection_string() -> str:
        (``/etc/secrets/INFISICAL_POSTGRES_CONN_WRITER/value``, Cloud Run / Infisical)
     2. ``POSTGRES_CONNECTION_STRING`` environment variable (local dev)
 
+    A secret-mounted connection string reaches the database over the public
+    internet, so it must also verify the server certificate (see
+    ``_require_verified_tls``). The env-var fallback serves local and CI
+    Postgres, which run without TLS.
+
     Returns:
         Raw connection string as stored.
 
     Raises:
-        ConnectionStringError: If no connection string found.
+        ConnectionStringError: If no connection string found, or a
+            secret-mounted one does not set ``sslmode=verify-full``.
     """
     # Try secret mount first (Cloud Run)
     secret_path = Path(_SECRET_PATH)
     if secret_path.exists():
         conn_str = secret_path.read_text(encoding="utf-8").strip()
         if conn_str:
+            _require_verified_tls(conn_str)
             return conn_str
 
     # Fallback to environment variable (local dev)
@@ -206,6 +213,38 @@ def _read_raw_connection_string() -> str:
         f"No PostgreSQL connection string found. "
         f"Set {_ENV_VAR} environment variable or mount secret at {_SECRET_PATH}"
     )
+
+
+def _require_verified_tls(conn_str: str) -> None:
+    """Reject a connection string unless every ``sslmode`` it sets is ``verify-full``.
+
+    Weaker modes encrypt without checking the server's certificate (libpq's
+    ``sslmode=require`` accepts any certificate), so an active
+    man-in-the-middle could terminate the session. Pair ``verify-full`` with
+    ``sslrootcert=system`` so libpq trusts the system CA bundle. Every
+    occurrence is checked so a duplicate parameter cannot slip a weaker mode
+    past whichever one libpq honors.
+
+    Args:
+        conn_str: PostgreSQL connection string to check.
+
+    Raises:
+        ConnectionStringError: If any ``sslmode`` is missing or not ``verify-full``.
+    """
+    try:
+        modes = parse_qs(urlparse(conn_str).query).get("sslmode", [])
+    except Exception as e:
+        raise ConnectionStringError(
+            "Invalid connection string URL format (details redacted for security)"
+        ) from e
+
+    weaker = [mode for mode in modes if mode != "verify-full"]
+    if not modes or weaker:
+        got = repr(weaker[0]) if weaker else "unset"
+        raise ConnectionStringError(
+            "Secret-mounted connection string must set sslmode=verify-full "
+            f"(with sslrootcert=system) so the server certificate is verified; got sslmode {got}"
+        )
 
 
 def _validate_connection_string(conn_str: str) -> None:
@@ -240,7 +279,7 @@ def _validate_connection_string(conn_str: str) -> None:
     if "application_name" not in params:
         raise ConnectionStringError(
             "Connection string must include 'application_name' parameter for observability. "
-            "Example: postgresql://user:pass@host/db?sslmode=require&application_name=my-service"
+            "Example: postgresql://user:pass@host/db?sslmode=verify-full&application_name=my-service"
         )
 
     # parse_qs never yields an empty value list for a key it reports, and the
