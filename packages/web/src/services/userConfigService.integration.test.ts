@@ -16,7 +16,7 @@ import { signInAnonymously, signOut } from "firebase/auth";
 import { doc, getDoc, deleteDoc } from "firebase/firestore";
 import type { GoalsForYear, AnnotationsForYear, Preferences } from "../types/generated/user_config";
 import { AnnotationType } from "../types/generated/user_config";
-import { testAuth, testDb } from "../test/integration-setup";
+import { seedFirestoreFixture, testAuth, testDb } from "../test/integration-setup";
 
 // Mock the firebase module to use our test emulator instances
 vi.mock("../lib/firebase", () => ({
@@ -35,6 +35,12 @@ const readAnnotations = async (service: UserConfigService, year: number) =>
   selectSection(await service.getConfig(), { section: "annotations", year });
 const readPreferences = async (service: UserConfigService) =>
   selectSection(await service.getConfig(), { section: "preferences" });
+
+async function signInAdmittedUser(): Promise<string> {
+  const uid = (await signInAnonymously(testAuth)).user.uid;
+  await seedFirestoreFixture(`allowlist/${uid}`);
+  return uid;
+}
 
 describe("UserConfigService Integration Tests", () => {
   let currentUserId: string | null = null;
@@ -67,8 +73,7 @@ describe("UserConfigService Integration Tests", () => {
   describe("Authentication and userId resolution", () => {
     it("should auto-resolve userId to authenticated user's UID", async () => {
       // Sign in anonymously (creates user with random UID)
-      const userCred = await signInAnonymously(testAuth);
-      currentUserId = userCred.user.uid;
+      currentUserId = await signInAdmittedUser();
 
       // Create service without explicit userId (should auto-resolve)
       const service = new UserConfigService();
@@ -99,8 +104,7 @@ describe("UserConfigService Integration Tests", () => {
 
     it("should throw error when explicit userId doesn't match authenticated user", async () => {
       // Sign in as user
-      const userCred = await signInAnonymously(testAuth);
-      currentUserId = userCred.user.uid;
+      currentUserId = await signInAdmittedUser();
 
       // Try to create service with different userId
       expect(() => {
@@ -120,8 +124,7 @@ describe("UserConfigService Integration Tests", () => {
 
   describe("CRUD operations", () => {
     it("should write and read goals configuration", async () => {
-      const userCred = await signInAnonymously(testAuth);
-      currentUserId = userCred.user.uid;
+      currentUserId = await signInAdmittedUser();
 
       const service = new UserConfigService();
 
@@ -155,8 +158,7 @@ describe("UserConfigService Integration Tests", () => {
     });
 
     it("should write and read annotations configuration", async () => {
-      const userCred = await signInAnonymously(testAuth);
-      currentUserId = userCred.user.uid;
+      currentUserId = await signInAdmittedUser();
 
       const service = new UserConfigService();
 
@@ -186,8 +188,7 @@ describe("UserConfigService Integration Tests", () => {
     });
 
     it("should write and read preferences configuration", async () => {
-      const userCred = await signInAnonymously(testAuth);
-      currentUserId = userCred.user.uid;
+      currentUserId = await signInAdmittedUser();
 
       const service = new UserConfigService();
 
@@ -212,8 +213,7 @@ describe("UserConfigService Integration Tests", () => {
     });
 
     it("should write the theme alone, creating the document and keeping other preferences", async () => {
-      const userCred = await signInAnonymously(testAuth);
-      currentUserId = userCred.user.uid;
+      currentUserId = await signInAdmittedUser();
 
       const service = new UserConfigService();
 
@@ -244,8 +244,7 @@ describe("UserConfigService Integration Tests", () => {
     });
 
     it("should update existing configuration", async () => {
-      const userCred = await signInAnonymously(testAuth);
-      currentUserId = userCred.user.uid;
+      currentUserId = await signInAdmittedUser();
 
       const service = new UserConfigService();
 
@@ -310,8 +309,7 @@ describe("UserConfigService Integration Tests", () => {
       // Each pair starts together, so a save that read the document first would read it
       // before the other's write, and put that stale copy back when it landed second.
       it("keeps both first saves of a new account", async () => {
-        const userCred = await signInAnonymously(testAuth);
-        currentUserId = userCred.user.uid;
+        currentUserId = await signInAdmittedUser();
         const service = new UserConfigService();
 
         await Promise.all([
@@ -324,8 +322,7 @@ describe("UserConfigService Integration Tests", () => {
       });
 
       it("keeps a preferences change saved alongside a goals save", async () => {
-        const userCred = await signInAnonymously(testAuth);
-        currentUserId = userCred.user.uid;
+        currentUserId = await signInAdmittedUser();
         const service = new UserConfigService();
         await service.updateConfigSection("preferences", prefs("miles"));
 
@@ -340,8 +337,7 @@ describe("UserConfigService Integration Tests", () => {
     });
 
     it("should return null for non-existent configuration", async () => {
-      const userCred = await signInAnonymously(testAuth);
-      currentUserId = userCred.user.uid;
+      currentUserId = await signInAdmittedUser();
 
       const service = new UserConfigService();
 
@@ -355,8 +351,7 @@ describe("UserConfigService Integration Tests", () => {
   describe("Cross-user isolation", () => {
     it("should not allow user A to see user B's data", async () => {
       // User A signs in and writes data
-      const userACredential = await signInAnonymously(testAuth);
-      const userAId = userACredential.user.uid;
+      const userAId = await signInAdmittedUser();
       currentUserId = userAId; // For cleanup
 
       const serviceA = new UserConfigService();
@@ -382,8 +377,7 @@ describe("UserConfigService Integration Tests", () => {
       await signOut(testAuth);
 
       // User B signs in
-      const userBCredential = await signInAnonymously(testAuth);
-      const userBId = userBCredential.user.uid;
+      const userBId = await signInAdmittedUser();
 
       const serviceB = new UserConfigService();
 
@@ -407,8 +401,7 @@ describe("UserConfigService Integration Tests", () => {
 
   describe("Real-time subscriptions", () => {
     it("should receive updates via subscription", async () => {
-      const userCred = await signInAnonymously(testAuth);
-      currentUserId = userCred.user.uid;
+      currentUserId = await signInAdmittedUser();
 
       const service = new UserConfigService();
 

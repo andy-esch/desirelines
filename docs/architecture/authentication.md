@@ -80,21 +80,21 @@ in the [ownership handoff](../guides/deauthorization-cleanup.md).
 - Firestore `allowlist/{uid}` — must exist for OAuth to succeed
 - Managed via Admin SDK (not client-accessible)
 - Strava tokens at `users/{uid}/private/strava_tokens` are denied to client SDKs
-  by [Firestore rules](../../firestore.rules). Profile metadata is owner-readable
-  and server-writable. Legacy profile/token fields were previously client-writable;
-  the [registry bootstrap](../guides/activity-connection-registry.md) never uses
-  them to establish ownership.
+  by [Firestore rules](../../firestore.rules). Admitted owners can read profile
+  metadata. Profile writes are server-only. The
+  [registry bootstrap](../guides/activity-connection-registry.md) excludes legacy
+  profile and token fields as evidence because clients could write them.
 
 ## Firestore User Config
 
 User settings (preferences, goals, annotations) stored in Firestore at `users/{userId}/config/v1`.
 
 **Security rules**: [firestore.rules](../../firestore.rules) owns the executable
-policy. Config reads/deletes require the matching Firebase UID; creates/updates
-also require `schemaVersion`, `userId` and `lastUpdated`, with a matching `userId`.
-Profile reads and config access still use owner UID without an admission check.
-API allowlist checks do not restrict direct Firestore access; independent sign-in
-must remain disabled until admission-aware rules are implemented and verified.
+policy. Profile reads and config access require the matching Firebase UID and a
+server-owned admission document. Config creates and updates also require
+`schemaVersion`, `userId` and `lastUpdated`, with a matching `userId`.
+Verify the published rules in the named database, including denial after admission
+removal, before enabling independent sign-in.
 
 The gateway requires verified, sealed bootstrap evidence through
 [`identity-rollout.json`](../../scripts/ci/identity-rollout.json). New independent
