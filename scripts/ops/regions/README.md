@@ -50,7 +50,7 @@ Uses [uv inline script dependencies](https://docs.astral.sh/uv/guides/scripts/#d
 
 ```bash
 # Set connection string (admin/owner role — this writes the regions reference table)
-export POSTGRES_CONNECTION_STRING="postgresql://user:pass@host/db?sslmode=require"
+export POSTGRES_CONNECTION_STRING="postgresql://user:pass@host/db?sslmode=verify-full&sslrootcert=system&channel_binding=require"
 
 # Dry run (download + parse, report metro/micro/county counts, insert nothing)
 uv run scripts/ops/regions/load_census_regions.py --dry-run
