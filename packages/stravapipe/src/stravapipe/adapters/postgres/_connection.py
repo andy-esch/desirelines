@@ -233,10 +233,11 @@ def _require_verified_tls(conn_str: str) -> None:
     """
     try:
         modes = parse_qs(urlparse(conn_str).query).get("sslmode", [])
-    except Exception as e:
+    except ValueError:
+        # `from None`: the chained error may carry credentials into tracebacks.
         raise ConnectionStringError(
             "Invalid connection string URL format (details redacted for security)"
-        ) from e
+        ) from None
 
     weaker = [mode for mode in modes if mode != "verify-full"]
     if not modes or weaker:
@@ -262,11 +263,11 @@ def _validate_connection_string(conn_str: str) -> None:
     """
     try:
         parsed = urlparse(conn_str)
-    except Exception as e:
-        # Don't include original exception - it may contain credentials
+    except ValueError:
+        # `from None`: the chained error may carry credentials into tracebacks.
         raise ConnectionStringError(
             "Invalid connection string URL format (details redacted for security)"
-        ) from e
+        ) from None
 
     # Validate scheme
     if parsed.scheme not in ("postgresql", "postgresql+psycopg"):

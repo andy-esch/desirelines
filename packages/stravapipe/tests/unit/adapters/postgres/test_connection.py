@@ -1,6 +1,7 @@
 """Unit tests for PostgreSQL connection string handling."""
 
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -17,7 +18,7 @@ from stravapipe.adapters.postgres._connection import (
 _VERIFIED_CONN = "postgresql://user:pass@host/db?sslmode=verify-full"
 
 
-def _write_secret(tmp_path, content: str):
+def _write_secret(tmp_path: Path, content: str) -> Path:
     secret_file = tmp_path / "connection_string"
     secret_file.write_text(content)
     secret_file.chmod(0o600)
@@ -166,6 +167,40 @@ class TestSecretMountRequiresVerifiedTls:
             patch.dict(os.environ, {"POSTGRES_CONNECTION_STRING": conn_str}),
         ):
             assert _read_raw_connection_string() == conn_str
+
+
+class TestUnparseableConnectionStringIsRedacted:
+    """A parse failure must not carry the connection string into the error or its cause."""
+
+    # An unclosed IPv6 bracket makes urlparse raise ValueError.
+    _UNPARSEABLE = "postgresql://user:s3cret-canary@[::1/db?sslmode=verify-full"
+
+    def _assert_redacted(
+        self, exc_info: pytest.ExceptionInfo[ConnectionStringError]
+    ) -> None:
+        assert "redacted" in str(exc_info.value)
+        assert "s3cret-canary" not in str(exc_info.value)
+        assert exc_info.value.__cause__ is None
+        assert exc_info.value.__suppress_context__
+
+    def test_secret_mount_tls_check(self, tmp_path):
+        secret_file = _write_secret(tmp_path, self._UNPARSEABLE)
+        with (
+            patch(
+                "stravapipe.adapters.postgres._connection._SECRET_PATH",
+                str(secret_file),
+            ),
+            pytest.raises(ConnectionStringError) as exc_info,
+        ):
+            _read_raw_connection_string()
+
+        self._assert_redacted(exc_info)
+
+    def test_validate_connection_string(self):
+        with pytest.raises(ConnectionStringError) as exc_info:
+            _validate_connection_string(self._UNPARSEABLE)
+
+        self._assert_redacted(exc_info)
 
 
 class TestValidateConnectionString:
