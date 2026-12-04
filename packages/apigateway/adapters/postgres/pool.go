@@ -72,6 +72,15 @@ var (
 	ErrInvalidScheme = errors.New(
 		"connection string must use 'postgresql' scheme")
 
+	// ErrInvalidURL carries no detail: url.Parse errors quote the raw input,
+	// password included.
+	ErrInvalidURL = errors.New("invalid connection string URL (details redacted)")
+
+	// ErrUnverifiedTLS indicates a connection string that would accept any
+	// server certificate.
+	ErrUnverifiedTLS = errors.New(
+		"connection string must set sslmode=verify-full so the server certificate is verified")
+
 	// ErrInvalidPoolConfig indicates pool configuration is invalid (e.g., MinConns > MaxConns).
 	ErrInvalidPoolConfig = errors.New(
 		"invalid pool configuration: DB_POOL_MIN_CONNS must be <= DB_POOL_MAX_CONNS")
@@ -184,7 +193,7 @@ func NewPool(ctx context.Context, connString string, logger *slog.Logger, tracer
 func validateConnectionString(connString string) error {
 	parsed, err := url.Parse(connString)
 	if err != nil {
-		return fmt.Errorf("invalid connection string URL: %w", err)
+		return ErrInvalidURL
 	}
 
 	// Validate scheme - must be postgresql (pgx doesn't use +driver suffix)
@@ -195,6 +204,29 @@ func validateConnectionString(connString string) error {
 	// Validate application_name is present for observability
 	if parsed.Query().Get("application_name") == "" {
 		return ErrMissingApplicationName
+	}
+
+	return nil
+}
+
+// RequireVerifiedTLS rejects a connection string unless every sslmode it sets
+// is verify-full. Weaker modes skip the server certificate check (pgx sets
+// InsecureSkipVerify for sslmode=require). Every occurrence is checked so a
+// duplicate cannot slip a weaker mode past the driver.
+func RequireVerifiedTLS(connString string) error {
+	parsed, err := url.Parse(connString)
+	if err != nil {
+		return ErrInvalidURL
+	}
+
+	modes := parsed.Query()["sslmode"]
+	if len(modes) == 0 {
+		return fmt.Errorf("%w: sslmode is unset", ErrUnverifiedTLS)
+	}
+	for _, mode := range modes {
+		if mode != "verify-full" {
+			return fmt.Errorf("%w: got sslmode=%q", ErrUnverifiedTLS, mode)
+		}
 	}
 
 	return nil

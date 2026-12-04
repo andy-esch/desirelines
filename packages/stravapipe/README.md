@@ -138,6 +138,12 @@ and backfill `roles/datastore.user` permission support these transactions.
 the activity repository. PostgreSQL stores the app UID as owner and the Strava
 subject in the external mapping. Independent enrollment remains disabled.
 
+### PostgreSQL Connection Security
+
+A secret-mounted connection string must set `sslmode=verify-full` or the
+service refuses to start; the local `POSTGRES_CONNECTION_STRING` fallback is
+not checked. Formats: [database setup guide](../../docs/guides/database-setup.md#5-store-credentials-in-infisical).
+
 ### PostgreSQL Connection Pooling
 
 The postgres-writer auto-detects whether to use client-side pooling based on your database provider:

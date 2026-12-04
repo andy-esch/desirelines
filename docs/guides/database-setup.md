@@ -6,13 +6,15 @@ Step-by-step guide for setting up a new PostgreSQL database (Neon).
 
 - Neon account with project created
 - `gcloud` CLI authenticated
-- `psql` installed locally
+- `psql` from libpq 16 or later (needed for `sslrootcert=system`)
 
 ## 1. Create Database in Neon Console
 
 1. Go to [Neon Console](https://console.neon.tech)
 2. Create new project or use existing
-3. Note the **pooled connection string** (ends in `-pooler`)
+3. Note the **pooled** connection string (hostname ends in `-pooler`) for the
+   services and the **direct** one (same hostname without it) for Flyway and
+   admin
 4. Copy the `neondb_owner` password
 
 ## 2. Create Role Groups (as neondb_owner)
@@ -92,11 +94,21 @@ Connection strings are stored in Infisical and synced to GCP Secret Manager.
 
    | Secret Name | Value Format |
    |-------------|--------------|
-   | `POSTGRES_CONN_FLYWAY` | `postgres://flyway:PASSWORD@HOST-pooler/desirelines?sslmode=require&channel_binding=require&application_name=flyway` |
-   | `POSTGRES_CONN_WRITER` | `postgres://writer:PASSWORD@HOST-pooler/desirelines?sslmode=require&channel_binding=require&application_name=postgres-writer` |
-   | `POSTGRES_CONN_APIGATEWAY` | `postgres://apigateway:PASSWORD@HOST-pooler/desirelines?sslmode=require&channel_binding=require&application_name=apigateway` |
-   | `POSTGRES_CONN_READER` | `postgres://reader:PASSWORD@HOST-pooler/desirelines?sslmode=require&channel_binding=require&application_name=reader` |
-   | `POSTGRES_CONN_ADMIN` | `postgres://admin:PASSWORD@HOST-pooler/desirelines?sslmode=require&channel_binding=require&application_name=admin` |
+   | `POSTGRES_CONN_FLYWAY` | `postgresql://flyway:PASSWORD@HOST/desirelines?sslmode=require&channel_binding=require&application_name=flyway` |
+   | `POSTGRES_CONN_WRITER` | `postgresql://writer:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=postgres-writer` |
+   | `POSTGRES_CONN_APIGATEWAY` | `postgresql://apigateway:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=apigateway` |
+   | `POSTGRES_CONN_READER` | `postgresql://reader:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=reader` |
+   | `POSTGRES_CONN_ADMIN` | `postgresql://admin:PASSWORD@HOST/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=admin` |
+
+   - **Scheme:** `postgresql://`; the services and scripts reject `postgres://`.
+   - **Endpoint:** `HOST-pooler` is pooled, `HOST` direct (see
+     [Connection Pooling](#connection-pooling)).
+   - **TLS:** `sslmode=verify-full` checks Neon's certificate and hostname
+     (`require` accepts any certificate); `sslrootcert=system` trusts the OS CA
+     bundle. Outside local dev the services refuse to start with anything weaker.
+   - **Flyway:** stays on `sslmode=require` until the JDBC conversion
+     (`scripts/database/migrate.sh` and the deploy pipeline) emits pgjdbc's
+     parameters; pgjdbc reads `sslrootcert` only as a file path.
 
 2. **Verify sync to GCP Secret Manager**:
 
@@ -124,11 +136,11 @@ just db-connect dev
 
 ```bash
 # Test apigateway role (read-only)
-psql "postgres://apigateway:PASSWORD@HOST-pooler/desirelines?sslmode=require" \
+psql "postgresql://apigateway:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require" \
   -c "SELECT count(*) FROM desirelines.activities;"
 
 # Test writer role (should be able to insert)
-psql "postgres://writer:PASSWORD@HOST-pooler/desirelines?sslmode=require" \
+psql "postgresql://writer:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require" \
   -c "SELECT count(*) FROM desirelines.activities;"
 ```
 
@@ -152,6 +164,12 @@ psql "postgres://writer:PASSWORD@HOST-pooler/desirelines?sslmode=require" \
 ## Connection Pooling
 
 Neon's `-pooler` endpoints have built-in PgBouncer. The `postgres-writer` service auto-detects this and disables client-side pooling to avoid the "pool on pool" anti-pattern.
+
+The pooler runs PgBouncer in transaction mode, so session state (`SET`,
+session advisory locks, SQL `PREPARE`) doesn't persist between transactions.
+Migrations, `pg_dump`/`pg_restore` and interactive admin work need a real
+session, so the `flyway` and `admin` connection strings use the direct
+endpoint, as Neon recommends.
 
 **How it works:**
 

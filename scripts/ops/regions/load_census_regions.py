@@ -26,7 +26,9 @@ existing rows first (the activity_regions FK is ON DELETE CASCADE, so any tag ro
 referencing them drop too, which a re-tag restores).
 
 Usage:
-    export POSTGRES_CONNECTION_STRING="postgresql://user:pass@host/db?sslmode=require"
+    export POSTGRES_CONNECTION_STRING="postgresql://user:pass@host/db?sslmode=verify-full&sslrootcert=system&channel_binding=require"
+    # psycopg-binary's bundled OpenSSL can't find the system CA bundle on its own
+    export SSL_CERT_FILE=/etc/ssl/cert.pem  # macOS; /etc/ssl/certs/ca-certificates.crt on Debian
 
     # Dry run (download + parse, report counts, insert nothing)
     uv run scripts/ops/regions/load_census_regions.py --dry-run

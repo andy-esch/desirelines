@@ -744,5 +744,13 @@ func getConnectionString(cfg *config.Config) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("load postgres connection string: %w", err)
 	}
+
+	// Deployed connections reach Neon over the public internet, so the server
+	// certificate must be verified. Local Postgres runs without TLS.
+	if !cfg.Environment.IsLocal() {
+		if tlsErr := postgres.RequireVerifiedTLS(conn); tlsErr != nil {
+			return "", fmt.Errorf("postgres connection string: %w", tlsErr)
+		}
+	}
 	return conn, nil
 }

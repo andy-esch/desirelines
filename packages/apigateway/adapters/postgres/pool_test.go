@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -122,6 +123,58 @@ func TestSentinelErrors(t *testing.T) {
 			t.Error("error should include actual scheme in message")
 		}
 	})
+}
+
+func TestRequireVerifiedTLS(t *testing.T) {
+	tests := []struct {
+		name    string
+		query   string
+		wantErr error
+	}{
+		{name: "verify-full with system roots and channel binding", query: "sslmode=verify-full&sslrootcert=system&channel_binding=require"},
+		{name: "verify-full alone", query: "sslmode=verify-full"},
+		{name: "require encrypts without verifying", query: "sslmode=require&channel_binding=require", wantErr: ErrUnverifiedTLS},
+		{name: "verify-ca skips the hostname check", query: "sslmode=verify-ca", wantErr: ErrUnverifiedTLS},
+		{name: "disable", query: "sslmode=disable", wantErr: ErrUnverifiedTLS},
+		{name: "unset falls back to the driver default prefer", query: "application_name=apigateway", wantErr: ErrUnverifiedTLS},
+		{name: "empty value", query: "sslmode=", wantErr: ErrUnverifiedTLS},
+		{name: "case matters to the driver", query: "sslmode=VERIFY-FULL", wantErr: ErrUnverifiedTLS},
+		{name: "weaker duplicate after verify-full", query: "sslmode=verify-full&sslmode=require", wantErr: ErrUnverifiedTLS},
+		{name: "weaker duplicate before verify-full", query: "sslmode=require&sslmode=verify-full", wantErr: ErrUnverifiedTLS},
+		{name: "unparseable URL", query: "sslmode=verify-full\x7f", wantErr: ErrInvalidURL},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// errors.Is(nil, nil) is true, so this covers the accepted cases too.
+			err := RequireVerifiedTLS("postgresql://user:pass@host/db?" + tt.query) // #nosec G101 - dummy credentials.
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("RequireVerifiedTLS() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestConnectionStringErrorsRedactCredentials(t *testing.T) {
+	// A control character makes url.Parse fail with an error that quotes the
+	// whole input, password included.
+	const password = "s3cret-canary"                                          // #nosec G101 - dummy credential.
+	const connStr = "postgresql://user:" + password + "@host/db?sslmode=\x7f" // #nosec G101 - dummy credential.
+
+	for name, validate := range map[string]func(string) error{
+		"validateConnectionString": validateConnectionString,
+		"RequireVerifiedTLS":       RequireVerifiedTLS,
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := validate(connStr)
+			if !errors.Is(err, ErrInvalidURL) {
+				t.Fatalf("error = %v, want %v", err, ErrInvalidURL)
+			}
+			if strings.Contains(err.Error(), password) {
+				t.Fatalf("error leaks the password: %q", err)
+			}
+		})
+	}
 }
 
 func TestGetInt32Env(t *testing.T) {
