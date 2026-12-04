@@ -140,13 +140,9 @@ subject in the external mapping. Independent enrollment remains disabled.
 
 ### PostgreSQL Connection Security
 
-A connection string read from the Cloud Run secret mount must set
-`sslmode=verify-full`, or the service refuses to start. Use
-`sslrootcert=system` alongside it; the image sets `SSL_CERT_FILE` so
-psycopg-binary's bundled OpenSSL can find the system CA bundle. The
-`POSTGRES_CONNECTION_STRING` fallback for local dev and CI is not checked.
-See the [database setup guide](../../docs/guides/database-setup.md) for the full
-connection string format.
+A secret-mounted connection string must set `sslmode=verify-full` or the
+service refuses to start; the local `POSTGRES_CONNECTION_STRING` fallback is
+not checked. Formats: [database setup guide](../../docs/guides/database-setup.md#5-store-credentials-in-infisical).
 
 ### PostgreSQL Connection Pooling
 

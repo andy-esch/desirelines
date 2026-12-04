@@ -12,9 +12,9 @@ Step-by-step guide for setting up a new PostgreSQL database (Neon).
 
 1. Go to [Neon Console](https://console.neon.tech)
 2. Create new project or use existing
-3. Note both connection strings: the **pooled** one (hostname ends in
-   `-pooler`) for the services, and the **direct** one (same hostname without
-   `-pooler`) for Flyway and admin access. See [Connection Pooling](#connection-pooling).
+3. Note the **pooled** connection string (hostname ends in `-pooler`) for the
+   services and the **direct** one (same hostname without it) for Flyway and
+   admin
 4. Copy the `neondb_owner` password
 
 ## 2. Create Role Groups (as neondb_owner)
@@ -100,30 +100,15 @@ Connection strings are stored in Infisical and synced to GCP Secret Manager.
    | `POSTGRES_CONN_READER` | `postgresql://reader:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=reader` |
    | `POSTGRES_CONN_ADMIN` | `postgresql://admin:PASSWORD@HOST/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=admin` |
 
-   - **Scheme:** use `postgresql://`. The services and the database scripts
-     reject `postgres://`.
-   - **Endpoint:** `HOST-pooler` is Neon's pooled hostname and `HOST` the
-     direct one. Flyway and admin use the direct endpoint, since migrations,
-     `pg_dump` and other manual DDL need a real session (see
+   - **Scheme:** `postgresql://`; the services and scripts reject `postgres://`.
+   - **Endpoint:** `HOST-pooler` is pooled, `HOST` direct (see
      [Connection Pooling](#connection-pooling)).
-   - **TLS:** `sslmode=verify-full` checks Neon's certificate and hostname;
-     `sslmode=require` encrypts but accepts any certificate, so an attacker
-     on the network path could intercept the session. `sslrootcert=system`
-     trusts the operating system's CA bundle (Neon's certificates are
-     publicly issued) and needs libpq 16+ when used with `psql`. The API
-     gateway and the Python services refuse to start with any weaker
-     `sslmode` outside local development.
-   - **psycopg-binary:** its bundled OpenSSL looks for the system CA bundle
-     at a path that doesn't exist outside its build machine, so a Python
-     client using it with `sslrootcert=system` also needs `SSL_CERT_FILE`
-     pointing at a real bundle (`/etc/ssl/cert.pem` on macOS,
-     `/etc/ssl/certs/ca-certificates.crt` on Debian). The stravapipe image
-     sets it.
-   - **Flyway exception:** the Flyway value is converted to a JDBC URL
-     (`scripts/database/migrate.sh` and the deploy pipeline's Flyway step),
-     and pgjdbc reads `sslrootcert` only as a file path and spells channel
-     binding `channelBinding`. Keep that row as shown until the conversion
-     emits pgjdbc's own TLS parameters.
+   - **TLS:** `sslmode=verify-full` checks Neon's certificate and hostname
+     (`require` accepts any certificate); `sslrootcert=system` trusts the OS CA
+     bundle. Outside local dev the services refuse to start with anything weaker.
+   - **Flyway:** stays on `sslmode=require` until the JDBC conversion
+     (`scripts/database/migrate.sh` and the deploy pipeline) emits pgjdbc's
+     parameters; pgjdbc reads `sslrootcert` only as a file path.
 
 2. **Verify sync to GCP Secret Manager**:
 
@@ -181,12 +166,10 @@ psql "postgresql://writer:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&s
 Neon's `-pooler` endpoints have built-in PgBouncer. The `postgres-writer` service auto-detects this and disables client-side pooling to avoid the "pool on pool" anti-pattern.
 
 The pooler runs PgBouncer in transaction mode, so session state (`SET`,
-session-level advisory locks, SQL-level `PREPARE`) does not survive from one
-transaction to the next. That is fine for the services, which work in short
-transactions. Schema migrations, `pg_dump`/`pg_restore` and interactive admin
-work need a real session, so the `flyway` and `admin` connection strings point
-at the direct endpoint, as Neon recommends. Direct connections count against
-the compute's `max_connections`, which these few one-off sessions don't strain.
+session advisory locks, SQL `PREPARE`) doesn't persist between transactions.
+Migrations, `pg_dump`/`pg_restore` and interactive admin work need a real
+session, so the `flyway` and `admin` connection strings use the direct
+endpoint, as Neon recommends.
 
 **How it works:**
 

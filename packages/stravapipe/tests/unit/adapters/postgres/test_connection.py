@@ -1,7 +1,9 @@
 """Unit tests for PostgreSQL connection string handling."""
 
+from collections.abc import Callable
 import os
 from pathlib import Path
+import traceback
 from unittest.mock import patch
 
 import pytest
@@ -10,6 +12,7 @@ from stravapipe.adapters.postgres._connection import (
     ConnectionStringError,
     PoolConfig,
     _read_raw_connection_string,
+    _require_verified_tls,
     _transform_dialect,
     _validate_connection_string,
     load_connection_string,
@@ -17,40 +20,42 @@ from stravapipe.adapters.postgres._connection import (
 
 _VERIFIED_CONN = "postgresql://user:pass@host/db?sslmode=verify-full"
 
+# NFKC folds the fullwidth number sign to '#', so urlparse rejects the netloc
+# with a ValueError that quotes it, password included.
+_UNPARSEABLE = "postgresql://user:s3cret-canary\uff03@host/db?sslmode=verify-full"
 
-def _write_secret(tmp_path: Path, content: str) -> Path:
-    secret_file = tmp_path / "connection_string"
-    secret_file.write_text(content)
-    secret_file.chmod(0o600)
-    return secret_file
+
+@pytest.fixture
+def mount_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str], None]:
+    """Return a function that writes a connection string to the secret mount."""
+
+    def mount(content: str) -> None:
+        secret_file = tmp_path / "connection_string"
+        secret_file.write_text(content)
+        secret_file.chmod(0o600)
+        monkeypatch.setattr(
+            "stravapipe.adapters.postgres._connection._SECRET_PATH", str(secret_file)
+        )
+
+    return mount
 
 
 class TestReadRawConnectionString:
     """Tests for _read_raw_connection_string."""
 
-    def test_reads_from_secret_file_when_exists(self, tmp_path):
+    def test_reads_from_secret_file_when_exists(self, mount_secret):
         """Should read from secret file when it exists."""
-        secret_file = _write_secret(tmp_path, _VERIFIED_CONN)
+        mount_secret(_VERIFIED_CONN)
 
-        with patch(
-            "stravapipe.adapters.postgres._connection._SECRET_PATH",
-            str(secret_file),
-        ):
-            result = _read_raw_connection_string()
+        assert _read_raw_connection_string() == _VERIFIED_CONN
 
-        assert result == _VERIFIED_CONN
-
-    def test_strips_whitespace_from_secret_file(self, tmp_path):
+    def test_strips_whitespace_from_secret_file(self, mount_secret):
         """Should strip leading/trailing whitespace from secret file."""
-        secret_file = _write_secret(tmp_path, f"  {_VERIFIED_CONN}\n\n")
+        mount_secret(f"  {_VERIFIED_CONN}\n\n")
 
-        with patch(
-            "stravapipe.adapters.postgres._connection._SECRET_PATH",
-            str(secret_file),
-        ):
-            result = _read_raw_connection_string()
-
-        assert result == _VERIFIED_CONN
+        assert _read_raw_connection_string() == _VERIFIED_CONN
 
     def test_falls_back_to_env_var_when_no_secret_file(self):
         """Should fall back to env var when secret file doesn't exist."""
@@ -82,25 +87,15 @@ class TestReadRawConnectionString:
 
         assert "No PostgreSQL connection string found" in str(exc_info.value)
 
-    def test_prefers_secret_file_over_env_var(self, tmp_path):
+    def test_prefers_secret_file_over_env_var(self, mount_secret):
         """Should prefer secret file when both are available."""
-        secret_file = _write_secret(
-            tmp_path, "postgresql://secret@host/db?sslmode=verify-full"
-        )
+        mount_secret(_VERIFIED_CONN)
 
-        with (
-            patch(
-                "stravapipe.adapters.postgres._connection._SECRET_PATH",
-                str(secret_file),
-            ),
-            patch.dict(
-                os.environ,
-                {"POSTGRES_CONNECTION_STRING": "postgresql://env@host/db"},
-            ),
+        with patch.dict(
+            os.environ,
+            {"POSTGRES_CONNECTION_STRING": "postgresql://env@host/db"},
         ):
-            result = _read_raw_connection_string()
-
-        assert result == "postgresql://secret@host/db?sslmode=verify-full"
+            assert _read_raw_connection_string() == _VERIFIED_CONN
 
 
 class TestSecretMountRequiresVerifiedTls:
@@ -114,15 +109,11 @@ class TestSecretMountRequiresVerifiedTls:
             "application_name=w&sslmode=verify-full&sslmode=verify-full",
         ],
     )
-    def test_accepts_verify_full(self, tmp_path, query):
+    def test_accepts_verify_full(self, mount_secret, query):
         conn_str = f"postgresql://user:pass@host/db?{query}"
-        secret_file = _write_secret(tmp_path, conn_str)
+        mount_secret(conn_str)
 
-        with patch(
-            "stravapipe.adapters.postgres._connection._SECRET_PATH",
-            str(secret_file),
-        ):
-            assert _read_raw_connection_string() == conn_str
+        assert _read_raw_connection_string() == conn_str
 
     @pytest.mark.parametrize(
         ("query", "reported"),
@@ -137,18 +128,10 @@ class TestSecretMountRequiresVerifiedTls:
             ("sslmode=require&sslmode=verify-full", "'require'"),
         ],
     )
-    def test_rejects_weaker_or_missing_sslmode(self, tmp_path, query, reported):
-        secret_file = _write_secret(
-            tmp_path, f"postgresql://user:s3cret-canary@host/db?{query}"
-        )
+    def test_rejects_weaker_or_missing_sslmode(self, mount_secret, query, reported):
+        mount_secret(f"postgresql://user:s3cret-canary@host/db?{query}")
 
-        with (
-            patch(
-                "stravapipe.adapters.postgres._connection._SECRET_PATH",
-                str(secret_file),
-            ),
-            pytest.raises(ConnectionStringError) as exc_info,
-        ):
+        with pytest.raises(ConnectionStringError) as exc_info:
             _read_raw_connection_string()
 
         message = str(exc_info.value)
@@ -169,38 +152,16 @@ class TestSecretMountRequiresVerifiedTls:
             assert _read_raw_connection_string() == conn_str
 
 
-class TestUnparseableConnectionStringIsRedacted:
-    """A parse failure must not carry the connection string into the error or its cause."""
+@pytest.mark.parametrize("check", [_require_verified_tls, _validate_connection_string])
+def test_unparseable_connection_string_is_redacted(
+    check: Callable[[str], None],
+) -> None:
+    """A parse failure must keep the password out of the error and its traceback."""
+    with pytest.raises(ConnectionStringError, match="redacted") as exc_info:
+        check(_UNPARSEABLE)
 
-    # An unclosed IPv6 bracket makes urlparse raise ValueError.
-    _UNPARSEABLE = "postgresql://user:s3cret-canary@[::1/db?sslmode=verify-full"
-
-    def _assert_redacted(
-        self, exc_info: pytest.ExceptionInfo[ConnectionStringError]
-    ) -> None:
-        assert "redacted" in str(exc_info.value)
-        assert "s3cret-canary" not in str(exc_info.value)
-        assert exc_info.value.__cause__ is None
-        assert exc_info.value.__suppress_context__
-
-    def test_secret_mount_tls_check(self, tmp_path):
-        secret_file = _write_secret(tmp_path, self._UNPARSEABLE)
-        with (
-            patch(
-                "stravapipe.adapters.postgres._connection._SECRET_PATH",
-                str(secret_file),
-            ),
-            pytest.raises(ConnectionStringError) as exc_info,
-        ):
-            _read_raw_connection_string()
-
-        self._assert_redacted(exc_info)
-
-    def test_validate_connection_string(self):
-        with pytest.raises(ConnectionStringError) as exc_info:
-            _validate_connection_string(self._UNPARSEABLE)
-
-        self._assert_redacted(exc_info)
+    rendered = "".join(traceback.format_exception(exc_info.value))
+    assert "s3cret-canary" not in rendered
 
 
 class TestValidateConnectionString:
@@ -306,19 +267,14 @@ class TestLoadConnectionString:
         assert result.startswith("postgresql+psycopg://")
         assert "application_name=postgres-writer" in result
 
-    def test_full_flow_from_secret_mount(self, tmp_path):
+    def test_full_flow_from_secret_mount(self, mount_secret):
         """Should load, check TLS, validate, and transform from the secret mount."""
-        secret_file = _write_secret(
-            tmp_path,
+        mount_secret(
             "postgresql://writer:pass@host/db?sslmode=verify-full&sslrootcert=system"
-            "&channel_binding=require&application_name=postgres-writer",
+            "&channel_binding=require&application_name=postgres-writer"
         )
 
-        with patch(
-            "stravapipe.adapters.postgres._connection._SECRET_PATH",
-            str(secret_file),
-        ):
-            result = load_connection_string()
+        result = load_connection_string()
 
         assert result.startswith("postgresql+psycopg://")
         assert "sslmode=verify-full&sslrootcert=system" in result

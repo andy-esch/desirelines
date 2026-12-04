@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 from typing import NamedTuple
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import ParseResult, parse_qs, urlparse
 
 
 class ConnectionStringError(Exception):
@@ -184,10 +184,8 @@ def _read_raw_connection_string() -> str:
        (``/etc/secrets/INFISICAL_POSTGRES_CONN_WRITER/value``, Cloud Run / Infisical)
     2. ``POSTGRES_CONNECTION_STRING`` environment variable (local dev)
 
-    A secret-mounted connection string reaches the database over the public
-    internet, so it must also verify the server certificate (see
-    ``_require_verified_tls``). The env-var fallback serves local and CI
-    Postgres, which run without TLS.
+    A secret-mounted connection string must set ``sslmode=verify-full``; the
+    env-var fallback serves local and CI Postgres, which run without TLS.
 
     Returns:
         Raw connection string as stored.
@@ -215,15 +213,26 @@ def _read_raw_connection_string() -> str:
     )
 
 
+def _parse_url(conn_str: str) -> ParseResult:
+    """Parse a connection string, raising a redacted error on failure.
+
+    Some ``urlparse`` errors quote the netloc, password included, so the
+    original is suppressed (``from None``) rather than chained.
+    """
+    try:
+        return urlparse(conn_str)
+    except ValueError:
+        raise ConnectionStringError(
+            "Invalid connection string URL format (details redacted for security)"
+        ) from None
+
+
 def _require_verified_tls(conn_str: str) -> None:
     """Reject a connection string unless every ``sslmode`` it sets is ``verify-full``.
 
-    Weaker modes encrypt without checking the server's certificate (libpq's
-    ``sslmode=require`` accepts any certificate), so an active
-    man-in-the-middle could terminate the session. Pair ``verify-full`` with
-    ``sslrootcert=system`` so libpq trusts the system CA bundle. Every
-    occurrence is checked so a duplicate parameter cannot slip a weaker mode
-    past whichever one libpq honors.
+    Weaker modes skip the server certificate check (``require`` accepts any
+    certificate). Every occurrence is checked so a duplicate cannot slip a
+    weaker mode past libpq.
 
     Args:
         conn_str: PostgreSQL connection string to check.
@@ -231,14 +240,7 @@ def _require_verified_tls(conn_str: str) -> None:
     Raises:
         ConnectionStringError: If any ``sslmode`` is missing or not ``verify-full``.
     """
-    try:
-        modes = parse_qs(urlparse(conn_str).query).get("sslmode", [])
-    except ValueError:
-        # `from None`: the chained error may carry credentials into tracebacks.
-        raise ConnectionStringError(
-            "Invalid connection string URL format (details redacted for security)"
-        ) from None
-
+    modes = parse_qs(_parse_url(conn_str).query).get("sslmode", [])
     weaker = [mode for mode in modes if mode != "verify-full"]
     if not modes or weaker:
         got = repr(weaker[0]) if weaker else "unset"
@@ -261,13 +263,7 @@ def _validate_connection_string(conn_str: str) -> None:
     Raises:
         ConnectionStringError: If validation fails.
     """
-    try:
-        parsed = urlparse(conn_str)
-    except ValueError:
-        # `from None`: the chained error may carry credentials into tracebacks.
-        raise ConnectionStringError(
-            "Invalid connection string URL format (details redacted for security)"
-        ) from None
+    parsed = _parse_url(conn_str)
 
     # Validate scheme
     if parsed.scheme not in ("postgresql", "postgresql+psycopg"):

@@ -126,76 +126,28 @@ func TestSentinelErrors(t *testing.T) {
 }
 
 func TestRequireVerifiedTLS(t *testing.T) {
-	// #nosec G101 - test connection strings use dummy credentials.
 	tests := []struct {
 		name    string
-		connStr string
+		query   string
 		wantErr error
 	}{
-		{
-			name:    "verify-full with system roots and channel binding",
-			connStr: "postgresql://user:pass@host/db?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=apigateway",
-		},
-		{
-			name:    "verify-full alone",
-			connStr: "postgresql://user:pass@host/db?sslmode=verify-full&application_name=apigateway",
-		},
-		{
-			name:    "require encrypts without verifying",
-			connStr: "postgresql://user:pass@host/db?sslmode=require&channel_binding=require&application_name=apigateway",
-			wantErr: ErrUnverifiedTLS,
-		},
-		{
-			name:    "verify-ca skips the hostname check",
-			connStr: "postgresql://user:pass@host/db?sslmode=verify-ca&application_name=apigateway",
-			wantErr: ErrUnverifiedTLS,
-		},
-		{
-			name:    "disable",
-			connStr: "postgresql://user:pass@host/db?sslmode=disable&application_name=apigateway",
-			wantErr: ErrUnverifiedTLS,
-		},
-		{
-			name:    "unset falls back to the driver default prefer",
-			connStr: "postgresql://user:pass@host/db?application_name=apigateway",
-			wantErr: ErrUnverifiedTLS,
-		},
-		{
-			name:    "empty value",
-			connStr: "postgresql://user:pass@host/db?sslmode=&application_name=apigateway",
-			wantErr: ErrUnverifiedTLS,
-		},
-		{
-			name:    "case matters to the driver",
-			connStr: "postgresql://user:pass@host/db?sslmode=VERIFY-FULL&application_name=apigateway",
-			wantErr: ErrUnverifiedTLS,
-		},
-		{
-			name:    "weaker duplicate after verify-full",
-			connStr: "postgresql://user:pass@host/db?sslmode=verify-full&sslmode=require&application_name=apigateway",
-			wantErr: ErrUnverifiedTLS,
-		},
-		{
-			name:    "weaker duplicate before verify-full",
-			connStr: "postgresql://user:pass@host/db?sslmode=require&sslmode=verify-full&application_name=apigateway",
-			wantErr: ErrUnverifiedTLS,
-		},
-		{
-			name:    "unparseable URL",
-			connStr: "postgresql://user:pass@host/db?sslmode=verify-full\x7f",
-			wantErr: ErrInvalidURL,
-		},
+		{name: "verify-full with system roots and channel binding", query: "sslmode=verify-full&sslrootcert=system&channel_binding=require"},
+		{name: "verify-full alone", query: "sslmode=verify-full"},
+		{name: "require encrypts without verifying", query: "sslmode=require&channel_binding=require", wantErr: ErrUnverifiedTLS},
+		{name: "verify-ca skips the hostname check", query: "sslmode=verify-ca", wantErr: ErrUnverifiedTLS},
+		{name: "disable", query: "sslmode=disable", wantErr: ErrUnverifiedTLS},
+		{name: "unset falls back to the driver default prefer", query: "application_name=apigateway", wantErr: ErrUnverifiedTLS},
+		{name: "empty value", query: "sslmode=", wantErr: ErrUnverifiedTLS},
+		{name: "case matters to the driver", query: "sslmode=VERIFY-FULL", wantErr: ErrUnverifiedTLS},
+		{name: "weaker duplicate after verify-full", query: "sslmode=verify-full&sslmode=require", wantErr: ErrUnverifiedTLS},
+		{name: "weaker duplicate before verify-full", query: "sslmode=require&sslmode=verify-full", wantErr: ErrUnverifiedTLS},
+		{name: "unparseable URL", query: "sslmode=verify-full\x7f", wantErr: ErrInvalidURL},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := RequireVerifiedTLS(tt.connStr)
-			if tt.wantErr == nil {
-				if err != nil {
-					t.Fatalf("RequireVerifiedTLS() unexpected error: %v", err)
-				}
-				return
-			}
+			// errors.Is(nil, nil) is true, so this covers the accepted cases too.
+			err := RequireVerifiedTLS("postgresql://user:pass@host/db?" + tt.query) // #nosec G101 - dummy credentials.
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("RequireVerifiedTLS() error = %v, want %v", err, tt.wantErr)
 			}

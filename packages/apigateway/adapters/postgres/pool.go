@@ -72,9 +72,8 @@ var (
 	ErrInvalidScheme = errors.New(
 		"connection string must use 'postgresql' scheme")
 
-	// ErrInvalidURL indicates the connection string is not a parseable URL. It
-	// deliberately carries no detail: url.Parse errors quote the raw input,
-	// password included, and these errors end up in startup logs.
+	// ErrInvalidURL carries no detail: url.Parse errors quote the raw input,
+	// password included.
 	ErrInvalidURL = errors.New("invalid connection string URL (details redacted)")
 
 	// ErrUnverifiedTLS indicates a connection string that would accept any
@@ -211,13 +210,9 @@ func validateConnectionString(connString string) error {
 }
 
 // RequireVerifiedTLS rejects a connection string unless every sslmode it sets
-// is verify-full. Weaker modes encrypt without checking the server's
-// certificate (pgx sets InsecureSkipVerify for sslmode=require), so an active
-// man-in-the-middle could terminate the session. Apply it wherever the
-// connection crosses an untrusted network; pair verify-full with
-// sslrootcert=system to trust the system CA pool. Every occurrence is checked
-// so a duplicate parameter cannot slip a weaker mode past whichever one the
-// driver honors.
+// is verify-full. Weaker modes skip the server certificate check (pgx sets
+// InsecureSkipVerify for sslmode=require). Every occurrence is checked so a
+// duplicate cannot slip a weaker mode past the driver.
 func RequireVerifiedTLS(connString string) error {
 	parsed, err := url.Parse(connString)
 	if err != nil {
