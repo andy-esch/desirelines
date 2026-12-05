@@ -94,7 +94,7 @@ Connection strings are stored in Infisical and synced to GCP Secret Manager.
 
    | Secret Name | Value Format |
    |-------------|--------------|
-   | `POSTGRES_CONN_FLYWAY` | `postgresql://flyway:PASSWORD@HOST/desirelines?sslmode=require&channel_binding=require&application_name=flyway` |
+   | `POSTGRES_CONN_FLYWAY` | `postgresql://flyway:PASSWORD@HOST/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=flyway` |
    | `POSTGRES_CONN_WRITER` | `postgresql://writer:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=postgres-writer` |
    | `POSTGRES_CONN_APIGATEWAY` | `postgresql://apigateway:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=apigateway` |
    | `POSTGRES_CONN_READER` | `postgresql://reader:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=reader` |
@@ -106,9 +106,10 @@ Connection strings are stored in Infisical and synced to GCP Secret Manager.
    - **TLS:** `sslmode=verify-full` checks Neon's certificate and hostname
      (`require` accepts any certificate); `sslrootcert=system` trusts the OS CA
      bundle. Outside local dev the services refuse to start with anything weaker.
-   - **Flyway:** stays on `sslmode=require` until the JDBC conversion
-     (`scripts/database/migrate.sh` and the deploy pipeline) emits pgjdbc's
-     parameters; pgjdbc reads `sslrootcert` only as a file path.
+   - **Flyway:** `migrate.sh` and the deploy pipeline translate these
+     parameters to pgjdbc's names (`scripts/database/jdbc-url.sh`), mapping
+     `sslrootcert=system` to the JVM's trust store, and refuse any they can't
+     translate.
 
 2. **Verify sync to GCP Secret Manager**:
 
