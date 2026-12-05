@@ -6,6 +6,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# shellcheck source=scripts/database/jdbc-url.sh
+source "${SCRIPT_DIR}/jdbc-url.sh"
 
 # Colors for output
 RED='\033[0;31m'
@@ -70,7 +72,10 @@ fi
 DB_USER=$(echo "$CONNECTION_STRING" | sed -E 's|^postgresql://([^:]+):.*|\1|')
 DB_PASSWORD=$(echo "$CONNECTION_STRING" | sed -E 's|^postgresql://[^:]+:(.+)@.*|\1|')
 URL_WITHOUT_CREDS=$(echo "$CONNECTION_STRING" | sed -E 's|^postgresql://.+@|postgresql://|')
-JDBC_URL="jdbc:${URL_WITHOUT_CREDS}"
+if ! JDBC_URL=$(jdbc_url_from_libpq "${URL_WITHOUT_CREDS}"); then
+  echo -e "${RED}❌ ${SECRET_NAME} cannot be converted to a JDBC URL (reason above)${NC}"
+  exit 1
+fi
 
 # Intentionally do not echo DB_USER, DB_PASSWORD, or JDBC_URL — they contain
 # credentials. Per docs/guides/secure-scripting.md ("No Echoing Secrets").
