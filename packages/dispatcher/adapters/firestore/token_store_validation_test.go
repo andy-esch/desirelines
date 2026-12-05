@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/andy-esch/desirelines/packages/dispatcher/ports"
-	"github.com/andy-esch/desirelines/packages/dispatcher/ports/portstest"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/otel"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
@@ -31,7 +30,7 @@ func TestInvalidCredentialInputsNeverReachFirestore(t *testing.T) {
 			}
 		}
 	}
-	owner := portstest.LegacyOwner(123)
+	owner := ports.CredentialOwner{UID: "valid-uid", Subject: 123}
 	for _, tokens := range []*stravatoken.Data{nil, {}, {AccessToken: "access"}} {
 		version, got := store.WriteTokensIfUnmodified(ctx, owner, tokens, time.Time{})
 		if !errors.Is(got, stravatoken.ErrIncompleteTokens) || !version.IsZero() {

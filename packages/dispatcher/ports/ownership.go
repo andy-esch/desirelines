@@ -16,16 +16,13 @@ type CredentialOwner struct {
 	Generation string
 }
 
-// Validate checks the UID, Strava subject and presence of a generation.
+// Validate checks the UID and Strava subject used to address credentials and handoffs.
 func (o CredentialOwner) Validate() error {
 	if err := activityconnection.ValidateUID(o.UID); err != nil {
 		return fmt.Errorf("%w: invalid credential UID", activityconnection.ErrConflict)
 	}
 	if o.Subject <= 0 {
 		return fmt.Errorf("%w: invalid Strava subject", activityconnection.ErrConflict)
-	}
-	if o.Generation == "" {
-		return fmt.Errorf("%w: missing connection generation", activityconnection.ErrConflict)
 	}
 	return nil
 }

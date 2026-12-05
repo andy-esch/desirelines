@@ -22,7 +22,7 @@ const DefaultTokenCacheMaxEntries = 10_000
 // TokenStore caches credential values by their captured connection identity.
 // Hits revalidate the live generation; misses read ownership and credentials together.
 // Writes invalidate on every outcome, including ambiguous failures and conflicts.
-// The cache's invalidation counter prevents an in-flight read from refilling an evicted entry.
+// Invalidation prevents in-flight reads from refilling stale entries.
 // TTL bounds out-of-process credential changes, such as gateway reauthorization.
 type TokenStore struct {
 	inner ports.TokenStore

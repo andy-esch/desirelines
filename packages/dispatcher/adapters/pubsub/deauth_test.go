@@ -14,7 +14,6 @@ import (
 
 	webhookproto "github.com/andy-esch/desirelines/packages/dispatcher/adapters/proto"
 	"github.com/andy-esch/desirelines/packages/dispatcher/ports"
-	"github.com/andy-esch/desirelines/packages/dispatcher/ports/portstest"
 	"github.com/andy-esch/desirelines/packages/dispatcher/types/generated"
 	"google.golang.org/protobuf/proto"
 )
@@ -59,7 +58,7 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 			p, server := newTestPublisher(t)
 			ctx := WithWebhookReceivedAt(context.Background(), time.UnixMilli(1234))
 			event.AspectType = test.aspect
-			owner := ports.CredentialOwner{UID: test.uid, Subject: event.OwnerId, Generation: portstest.FixtureGeneration}
+			owner := ports.CredentialOwner{UID: test.uid, Subject: event.OwnerId}
 			enriched := &generated.EnrichedEvent{Event: event}
 			if err := p.PublishDeauth(ctx, enriched, owner, "confirmed-grant"); err != nil {
 				t.Fatal(err)
@@ -107,7 +106,7 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 }
 
 func TestPublishDeauthRejectsUnboundEvents(t *testing.T) {
-	owner := ports.CredentialOwner{UID: "independent-uid", Subject: 98765, Generation: portstest.FixtureGeneration}
+	owner := ports.CredentialOwner{UID: "independent-uid", Subject: 98765}
 	for _, aspect := range []generated.AspectType{generated.AspectType_ASPECT_TYPE_UPDATE, generated.AspectType_ASPECT_TYPE_DELETE} {
 		event := &generated.EnrichedEvent{Event: &generated.WebhookEvent{
 			ObjectType: generated.ObjectType_OBJECT_TYPE_ATHLETE, AspectType: aspect, OwnerId: owner.Subject,

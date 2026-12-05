@@ -40,11 +40,10 @@ through credential reads, refresh retries, row re-fetches and local token
 deletion. Webhook envelopes and Strava calls retain provider IDs.
 
 The [token cache](adapters/cache/token_store.go) and refresh deduplication key by
-the full connection identity. Cache hits validate the live generation. Firestore
-checks that generation when reading, refreshing or deleting credentials on every
-transaction attempt. Primary-path mapping failures return 500 for redelivery.
-A missing credential document under a valid generation is a token orphan.
-See `webhook/owner_check` for activity outcomes.
+connection identity. [Firestore](adapters/firestore/token_store.go) rechecks the
+generation on cache hits and each credential transaction attempt. Mapping failures
+return 500 on the primary path. A missing credential document under a valid
+generation is a token orphan. See `webhook/owner_check` for activity outcomes.
 
 Gateway and dispatcher images require verified, sealed bootstrap evidence through
 [the release declaration](../../scripts/ci/identity-rollout.json). See

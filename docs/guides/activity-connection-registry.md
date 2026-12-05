@@ -65,19 +65,18 @@ independent enrollment nor performs a bootstrap.
 
 ### Connection generation
 
-The first claim creates both registry documents atomically. The generation is
-the lookup document's Firestore `createTime`, scoped to the provider subject and
-encoded as UTC RFC 3339 with full precision. Repeated claims, metadata updates,
-and token rotation retain it. After cleanup removes the old pair and credentials,
-reconnect must activate a fresh pair and its credentials together, even for the
-same UID and subject. Firestore advances
-[`createTime`](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents#Document)
-on recreation.
+The generation is the lookup document's Firestore
+[`createTime`](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents#Document),
+encoded as UTC RFC 3339 at full precision and scoped to the provider and subject.
+Repeated claims and token rotations retain it. Reconnect must activate a fresh
+pair and credentials together after cleanup. A recreated lookup gets a new
+generation even when the UID and subject match.
 
-The [dispatcher](../../packages/dispatcher/README.md#architecture) captures the
-generation from the verified pair and compares it inside each credential
-transaction. Before enabling reconnect, carry the generation through trusted
-queued work and enforce it at the remaining writer and purge boundaries.
+The [dispatcher credential path](../../packages/dispatcher/README.md#architecture)
+enforces this generation. Reconnect activation also requires generation checks
+on queued work, writers, and purges. The current
+[V1 deauthorization handoff](deauthorization-cleanup.md) carries the UID and
+provider subject.
 
 ## Inventory and review
 

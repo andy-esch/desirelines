@@ -37,12 +37,7 @@ func (s Store) refs(uid, subject string) (*firestore.DocumentRef, *firestore.Doc
 	return s.Client.Collection(LookupsCollection).Doc(Provider + ":" + subject), s.Client.Collection(stravatoken.UsersCollection).Doc(uid).Collection(ConnectionsCollection).Doc(Provider)
 }
 
-func readRecord(tx *firestore.Transaction, ref *firestore.DocumentRef) (*Record, error) {
-	record, _, err := readRecordWithCreateTime(tx, ref)
-	return record, err
-}
-
-func readRecordWithCreateTime(tx *firestore.Transaction, ref *firestore.DocumentRef) (*Record, time.Time, error) {
+func readRecord(tx *firestore.Transaction, ref *firestore.DocumentRef) (*Record, time.Time, error) {
 	snap, getErr := tx.Get(ref)
 	if status.Code(getErr) == codes.NotFound {
 		return nil, time.Time{}, nil
@@ -116,11 +111,11 @@ func (s Store) CheckLegacyAdmission(tx *firestore.Transaction, subject string) e
 		return migrationErr
 	}
 	lookup, connection := s.refs(subject, subject)
-	a, lookupErr := readRecord(tx, lookup)
+	a, _, lookupErr := readRecord(tx, lookup)
 	if lookupErr != nil {
 		return lookupErr
 	}
-	b, connectionErr := readRecord(tx, connection)
+	b, _, connectionErr := readRecord(tx, connection)
 	if connectionErr != nil {
 		return connectionErr
 	}
@@ -165,11 +160,11 @@ func (s Store) Claim(ctx context.Context, record *Record) (bool, error) {
 			return bootstrapErr
 		}
 		lookup, connection := s.refs(record.UID, record.Subject)
-		a, lookupErr := readRecord(tx, lookup)
+		a, _, lookupErr := readRecord(tx, lookup)
 		if lookupErr != nil {
 			return lookupErr
 		}
-		b, connectionErr := readRecord(tx, connection)
+		b, _, connectionErr := readRecord(tx, connection)
 		if connectionErr != nil {
 			return connectionErr
 		}
@@ -229,7 +224,7 @@ func (s Store) ResolveConnectionInTransaction(tx *firestore.Transaction, subject
 	if keyErr != nil {
 		return ResolvedConnection{}, keyErr
 	}
-	a, createdAt, lookupErr := readRecordWithCreateTime(tx, s.Client.Collection(LookupsCollection).Doc(key))
+	a, createdAt, lookupErr := readRecord(tx, s.Client.Collection(LookupsCollection).Doc(key))
 	if lookupErr != nil {
 		return ResolvedConnection{}, lookupErr
 	}
@@ -237,7 +232,7 @@ func (s Store) ResolveConnectionInTransaction(tx *firestore.Transaction, subject
 		return ResolvedConnection{}, ErrNotFound
 	}
 	_, connection := s.refs(a.UID, subject)
-	b, connectionErr := readRecord(tx, connection)
+	b, _, connectionErr := readRecord(tx, connection)
 	if connectionErr != nil {
 		return ResolvedConnection{}, connectionErr
 	}
@@ -281,11 +276,11 @@ func (s Store) Rollback(ctx context.Context, record *Record) (RollbackOutcome, e
 			return errors.New("bootstrap rollback is not enabled")
 		}
 		lookup, connection := s.refs(record.UID, record.Subject)
-		a, lookupErr := readRecord(tx, lookup)
+		a, _, lookupErr := readRecord(tx, lookup)
 		if lookupErr != nil {
 			return lookupErr
 		}
-		b, connectionErr := readRecord(tx, connection)
+		b, _, connectionErr := readRecord(tx, connection)
 		if connectionErr != nil {
 			return connectionErr
 		}

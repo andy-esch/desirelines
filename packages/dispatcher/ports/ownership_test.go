@@ -61,13 +61,7 @@ func TestResolveOwnerRejectsUnusableRecords(t *testing.T) {
 }
 
 func TestCredentialOwnerRejectsUnsafeKeys(t *testing.T) {
-	for _, owner := range []ports.CredentialOwner{
-		{UID: "", Subject: 1, Generation: portstest.FixtureGeneration},
-		{UID: "../x", Subject: 1, Generation: portstest.FixtureGeneration},
-		{UID: "uid", Subject: 0, Generation: portstest.FixtureGeneration},
-		{UID: "uid", Subject: -1, Generation: portstest.FixtureGeneration},
-		{UID: "uid", Subject: 1},
-	} {
+	for _, owner := range []ports.CredentialOwner{{UID: "", Subject: 1}, {UID: "../x", Subject: 1}, {UID: "uid", Subject: 0}, {UID: "uid", Subject: -1}} {
 		if !errors.Is(owner.Validate(), activityconnection.ErrConflict) {
 			t.Fatalf("accepted %+v", owner)
 		}
