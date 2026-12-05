@@ -1,3 +1,11 @@
+codecov:
+  # Pants caches the step that writes coverage.xml, and CI restores that cache
+  # between runs. When a commit's tests are all cache hits, the upload is the
+  # earlier XML with its original timestamp, and Codecov would drop it as
+  # expired (REPORT_EXPIRED) once it is 12 hours old. Pants reuses the XML only
+  # when its inputs are unchanged, so it is still accurate for the commit.
+  max_report_age: off
+
 coverage:
   precision: 2
   round: down
