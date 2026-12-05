@@ -12,27 +12,28 @@ import (
 
 func TestResolveOwnerRejectsUnusableRecords(t *testing.T) {
 	ctx := context.Background()
-	base, fixtureErr := (&portstest.MockConnectionResolver{}).Resolve(ctx, "123")
+	base, fixtureErr := (&portstest.MockConnectionResolver{}).ResolveConnection(ctx, "123")
 	if fixtureErr != nil {
 		t.Fatal(fixtureErr)
 	}
 	base.UID, base.Provenance, base.BootstrapID = "independent-uid", "oauth", ""
 	for _, tc := range []struct {
 		name   string
-		change func(*activityconnection.Record)
+		change func(*activityconnection.ResolvedConnection)
 		err    error
 	}{
-		{"opaque UID", func(*activityconnection.Record) {}, nil},
-		{"wrong subject", func(r *activityconnection.Record) { r.Subject = "456" }, nil},
-		{"inactive", func(r *activityconnection.Record) { r.Status = "disconnected" }, nil},
-		{"invalid UID", func(r *activityconnection.Record) { r.UID = "a/b" }, nil},
-		{"absent", func(*activityconnection.Record) {}, activityconnection.ErrNotFound},
-		{"backend", func(*activityconnection.Record) {}, context.DeadlineExceeded},
+		{"opaque UID", func(*activityconnection.ResolvedConnection) {}, nil},
+		{"wrong subject", func(r *activityconnection.ResolvedConnection) { r.Subject = "456" }, nil},
+		{"inactive", func(r *activityconnection.ResolvedConnection) { r.Status = "disconnected" }, nil},
+		{"invalid UID", func(r *activityconnection.ResolvedConnection) { r.UID = "a/b" }, nil},
+		{"missing generation", func(r *activityconnection.ResolvedConnection) { r.Generation = "" }, nil},
+		{"absent", func(*activityconnection.ResolvedConnection) {}, activityconnection.ErrNotFound},
+		{"backend", func(*activityconnection.ResolvedConnection) {}, context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := base
 			tc.change(&r)
-			resolver := &portstest.MockConnectionResolver{ResolveFunc: func(_ context.Context, subject string) (activityconnection.Record, error) {
+			resolver := &portstest.MockConnectionResolver{ResolveFunc: func(_ context.Context, subject string) (activityconnection.ResolvedConnection, error) {
 				if subject != "123" {
 					t.Fatalf("subject=%q", subject)
 				}
@@ -40,7 +41,7 @@ func TestResolveOwnerRejectsUnusableRecords(t *testing.T) {
 			}}
 			got, err := ports.ResolveOwner(ctx, resolver, 123)
 			if tc.name == "opaque UID" {
-				if err != nil || got != (ports.CredentialOwner{UID: base.UID, Subject: 123}) {
+				if err != nil || got != (ports.CredentialOwner{UID: base.UID, Subject: 123, Generation: base.Generation}) {
 					t.Fatalf("owner=%+v, %v", got, err)
 				}
 			} else {

@@ -63,6 +63,21 @@ the same PR that wires its runtime consumers. The release producer validates
 the declaration and includes it in every image's build inputs; it neither enables
 independent enrollment nor performs a bootstrap.
 
+### Connection generation
+
+The generation is the lookup document's Firestore
+[`createTime`](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents#Document),
+encoded as UTC RFC 3339 at full precision and scoped to the provider and subject.
+Repeated claims and token rotations retain it. Reconnect must activate a fresh
+pair and credentials together after cleanup. A recreated lookup gets a new
+generation even when the UID and subject match.
+
+The [dispatcher credential path](../../packages/dispatcher/README.md#architecture)
+enforces this generation. Reconnect activation also requires generation checks
+on queued work, writers, and purges. The current
+[V1 deauthorization handoff](deauthorization-cleanup.md) carries the UID and
+provider subject.
+
 ## Inventory and review
 
 The [operator command](../../packages/apigateway/cmd/connection-registry/main.go)

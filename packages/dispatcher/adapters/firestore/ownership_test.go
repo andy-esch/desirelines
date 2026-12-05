@@ -33,7 +33,7 @@ func ownerRecord(owner ports.CredentialOwner) activityconnection.Record {
 	return activityconnection.Record{SchemaVersion: 1, UID: owner.UID, Subject: strconv.FormatInt(owner.Subject, 10), Provider: activityconnection.Provider, Scopes: []string{}, Status: activityconnection.Active, Provenance: "oauth"}
 }
 
-func seedOwner(t *testing.T, store *TokenStore, owner ports.CredentialOwner) {
+func seedOwner(t *testing.T, store *TokenStore, owner ports.CredentialOwner) ports.CredentialOwner {
 	t.Helper()
 	r := ownerRecord(owner)
 	if err := writeFixture(context.Background(), store.client, map[string]any{
@@ -41,6 +41,16 @@ func seedOwner(t *testing.T, store *TokenStore, owner ports.CredentialOwner) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
+	return resolveTestOwner(t, store, owner.Subject)
+}
+
+func resolveTestOwner(t *testing.T, store *TokenStore, subject int64) ports.CredentialOwner {
+	t.Helper()
+	owner, err := ports.ResolveOwner(context.Background(), activityconnection.Store{Client: store.client}, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owner
 }
 
 func writeFixture(ctx context.Context, client *firestore.Client, sets map[string]any, deletes []string) error {
@@ -70,8 +80,7 @@ func TestCredentialsUseUIDAndPreserveOtherNamespaces(t *testing.T) {
 	for _, uid := range []string{"opaque-app-owner", "987654", "321"} {
 		t.Run(uid, func(t *testing.T) {
 			store := newTestStore(t)
-			owner := ports.CredentialOwner{UID: uid, Subject: 321}
-			seedOwner(t, store, owner)
+			owner := seedOwner(t, store, ports.CredentialOwner{UID: uid, Subject: 321})
 			data := tokenFixture()
 			if _, err := store.tokensRef(owner).Set(context.Background(), data); err != nil {
 				t.Fatal(err)
@@ -111,8 +120,7 @@ func TestCredentialsRejectChangedOwnershipWithoutOrphanClassification(t *testing
 		t.Run(change, func(t *testing.T) {
 			store := newTestStore(t)
 			ctx := context.Background()
-			owner := ports.CredentialOwner{UID: "original-owner", Subject: 654}
-			seedOwner(t, store, owner)
+			owner := seedOwner(t, store, ports.CredentialOwner{UID: "original-owner", Subject: 654})
 			original := tokenFixture()
 			if _, err := store.tokensRef(owner).Set(ctx, original); err != nil {
 				t.Fatal(err)
@@ -154,6 +162,51 @@ func TestCredentialsRejectChangedOwnershipWithoutOrphanClassification(t *testing
 				t.Fatal("rejected operation mutated original credentials")
 			}
 		})
+	}
+}
+
+func TestCredentialsRejectAnEarlierGenerationAfterReconnect(t *testing.T) {
+	base := newTestStore(t)
+	ctx := context.Background()
+	owner := seedOwner(t, base, ports.CredentialOwner{UID: "reconnecting-owner", Subject: 901})
+	if _, err := base.tokensRef(owner).Set(ctx, tokenFixture()); err != nil {
+		t.Fatal(err)
+	}
+	cached := cache.NewTokenStore(base, time.Hour, 10)
+	before, err := cached.GetTokens(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An existing claim leaves the generation intact.
+	registry := activityconnection.Store{Client: base.client}
+	record := ownerRecord(owner)
+	if created, claimErr := registry.Claim(ctx, &record); created || claimErr != nil {
+		t.Fatalf("existing claim created=%v err=%v", created, claimErr)
+	}
+	if stillConnected := resolveTestOwner(t, base, owner.Subject); stillConnected != owner {
+		t.Fatal("repeated claim advanced the generation")
+	}
+	if err := recreateConnection(ctx, base, owner); err != nil {
+		t.Fatal(err)
+	}
+	current := resolveTestOwner(t, base, owner.Subject)
+	if current.UID != owner.UID || current.Generation == owner.Generation {
+		t.Fatalf("same-pair reconnect did not issue a fresh generation: %v -> %v", owner, current)
+	}
+	if got, err := cached.GetTokens(ctx, owner); got != nil || !errors.Is(err, activityconnection.ErrConflict) {
+		t.Fatalf("old cached read escaped generation check: %v %v", got, err)
+	}
+	// Reuse the old token version to isolate the connection generation check.
+	if _, err := cached.WriteTokensIfUnmodified(ctx, owner, before, before.LastRefreshed); !errors.Is(err, activityconnection.ErrConflict) {
+		t.Fatalf("stale refresh error=%v, want registry conflict", err)
+	}
+	newTokens, err := cached.GetTokens(ctx, current)
+	if err != nil || newTokens.AccessToken != "reconnected-access" || !newTokens.LastRefreshed.Equal(before.LastRefreshed) {
+		t.Fatalf("current generation lost its credentials: %v %v", newTokens, err)
+	}
+	newTokens.AccessToken = "new-generation-refresh"
+	if _, err := cached.WriteTokensIfUnmodified(ctx, current, newTokens, newTokens.LastRefreshed); err != nil {
+		t.Fatalf("current generation refresh: %v", err)
 	}
 }
 
@@ -210,12 +263,11 @@ func retryStore(t *testing.T, change func(context.Context) error) (*TokenStore, 
 
 func TestCredentialMutationRetryKeepsOriginalOwner(t *testing.T) {
 	for _, operation := range []string{"refresh", "delete"} {
-		for _, change := range []string{"unchanged", "reassigned", "disconnected", "deleted"} {
+		for _, change := range []string{"unchanged", "reassigned", "disconnected", "deleted", "reconnected"} {
 			t.Run(operation+"/"+change, func(t *testing.T) {
 				base := newTestStore(t)
 				ctx := context.Background()
-				owner := ports.CredentialOwner{UID: "retry-original", Subject: 765}
-				seedOwner(t, base, owner)
+				owner := seedOwner(t, base, ports.CredentialOwner{UID: "retry-original", Subject: 765})
 				before := tokenFixture()
 				if _, err := base.tokensRef(owner).Set(ctx, before); err != nil {
 					t.Fatal(err)
@@ -246,8 +298,7 @@ func TestCredentialMutationRetryKeepsOriginalOwner(t *testing.T) {
 
 func TestCredentialReadRetryDoesNotRetainAbsentFields(t *testing.T) {
 	base := newTestStore(t)
-	owner := ports.CredentialOwner{UID: "read-retry-owner", Subject: 876}
-	seedOwner(t, base, owner)
+	owner := seedOwner(t, base, ports.CredentialOwner{UID: "read-retry-owner", Subject: 876})
 	if _, err := base.tokensRef(owner).Set(context.Background(), tokenFixture()); err != nil {
 		t.Fatal(err)
 	}
@@ -266,8 +317,7 @@ func TestCredentialReadRetryDoesNotRetainAbsentFields(t *testing.T) {
 
 func TestCachedCredentialsObserveLiveRegistryRevocation(t *testing.T) {
 	base := newTestStore(t)
-	owner := ports.CredentialOwner{UID: "cached-live-owner", Subject: 987}
-	seedOwner(t, base, owner)
+	owner := seedOwner(t, base, ports.CredentialOwner{UID: "cached-live-owner", Subject: 987})
 	if _, err := base.tokensRef(owner).Set(context.Background(), tokenFixture()); err != nil {
 		t.Fatal(err)
 	}
@@ -301,15 +351,45 @@ func changeRetryOwnership(ctx context.Context, base *TokenStore, owner, target p
 		sets["provider_accounts/strava:"+r.Subject] = r
 		sets["users/"+r.UID+"/connections/strava"] = r
 	case "deleted":
-		deletes = []string{"provider_accounts/strava:" + r.Subject, "users/" + r.UID + "/connections/strava", "users/" + r.UID + "/private/strava_tokens"}
+		return deleteConnectionFixture(ctx, base, r)
+	case "reconnected":
+		return recreateConnection(ctx, base, owner)
 	}
 	return writeFixture(ctx, base.client, sets, deletes)
+}
+
+func deleteConnectionFixture(ctx context.Context, base *TokenStore, r activityconnection.Record) error {
+	return writeFixture(ctx, base.client, nil, []string{
+		"provider_accounts/strava:" + r.Subject, "users/" + r.UID + "/connections/strava", "users/" + r.UID + "/private/strava_tokens",
+	})
+}
+
+func recreateConnection(ctx context.Context, base *TokenStore, owner ports.CredentialOwner) error {
+	r := ownerRecord(owner)
+	if err := deleteConnectionFixture(ctx, base, r); err != nil {
+		return err
+	}
+	registry := activityconnection.Store{Client: base.client}
+	created, err := registry.Claim(ctx, &r)
+	if err != nil {
+		return err
+	}
+	if !created {
+		return errors.New("fixture reconnect did not create a new pair")
+	}
+	tokens := tokenFixture()
+	tokens.AccessToken = "reconnected-access"
+	_, err = base.tokensRef(owner).Set(ctx, tokens)
+	return err
 }
 
 func assertRetryOutcome(t *testing.T, base *TokenStore, owner, target ports.CredentialOwner, operation, change string, err error) {
 	t.Helper()
 	ctx := context.Background()
-	wantErr := map[string]error{"unchanged": nil, "reassigned": activityconnection.ErrConflict, "disconnected": activityconnection.ErrNotFound, "deleted": activityconnection.ErrNotFound}[change]
+	wantErr := map[string]error{
+		"unchanged": nil, "reassigned": activityconnection.ErrConflict, "disconnected": activityconnection.ErrNotFound,
+		"deleted": activityconnection.ErrNotFound, "reconnected": activityconnection.ErrConflict,
+	}[change]
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("error=%v want=%v", err, wantErr)
 	}
@@ -327,8 +407,11 @@ func assertRetryOutcome(t *testing.T, base *TokenStore, owner, target ports.Cred
 		}
 	} else {
 		want := "old-access"
-		if change == "unchanged" {
+		switch change {
+		case "unchanged":
 			want = "refreshed"
+		case "reconnected":
+			want = "reconnected-access"
 		}
 		if getErr != nil || snap.Data()["access_token"] != want {
 			t.Fatalf("original credentials changed incorrectly: %v %v", snap, getErr)

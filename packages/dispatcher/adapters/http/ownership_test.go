@@ -21,9 +21,9 @@ func TestWebhookOwnershipRouting(t *testing.T) {
 			strava := &portstest.MockStravaClient{FetchResult: rowPublishTestActivity, VerifyStatus: ports.GrantRevoked}
 			tokens, admission := &portstest.MockTokenStore{}, portstest.NewAllowAllMockAllowlist()
 			calls := 0
-			resolver := &portstest.MockConnectionResolver{ResolveFunc: func(ctx context.Context, subject string) (activityconnection.Record, error) {
+			resolver := &portstest.MockConnectionResolver{ResolveFunc: func(ctx context.Context, subject string) (activityconnection.ResolvedConnection, error) {
 				calls++
-				r, err := (&portstest.MockConnectionResolver{}).Resolve(ctx, subject)
+				r, err := (&portstest.MockConnectionResolver{}).ResolveConnection(ctx, subject)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -32,7 +32,7 @@ func TestWebhookOwnershipRouting(t *testing.T) {
 			}}
 			rows := &portstest.MockRawPublisher{}
 			h := NewHandler(primary, deauth, &portstest.MockSecretProvider{}, strava, tokens, resolver, admission, gcplog.NewNoOpLogger(), &HandlerConfig{RowPublisher: rows})
-			owner := ports.CredentialOwner{UID: uid, Subject: testOwnerID}
+			owner := ports.CredentialOwner{UID: uid, Subject: testOwnerID, Generation: portstest.FixtureGeneration}
 			// Metadata-only update exercises the secondary fetch after primary publish.
 			event := &generated.WebhookEvent{OwnerId: testOwnerID, ObjectId: testObjectID, EventTime: testEventTime, AspectType: generated.AspectType_ASPECT_TYPE_UPDATE, ObjectType: generated.ObjectType_OBJECT_TYPE_ACTIVITY}
 			w := httptest.NewRecorder()
@@ -56,8 +56,8 @@ func TestWebhookMappingFailuresRetryWithoutOrphanAcknowledgement(t *testing.T) {
 		for _, athlete := range []bool{false, true} {
 			primary, deauth := &portstest.MockPublisher{}, &portstest.MockPublisher{}
 			strava, tokens, admission := &portstest.MockStravaClient{}, &portstest.MockTokenStore{}, portstest.NewAllowAllMockAllowlist()
-			resolver := &portstest.MockConnectionResolver{ResolveFunc: func(context.Context, string) (activityconnection.Record, error) {
-				return activityconnection.Record{}, mappingErr
+			resolver := &portstest.MockConnectionResolver{ResolveFunc: func(context.Context, string) (activityconnection.ResolvedConnection, error) {
+				return activityconnection.ResolvedConnection{}, mappingErr
 			}}
 			h := NewHandler(primary, deauth, &portstest.MockSecretProvider{}, strava, tokens, resolver, admission, gcplog.NewNoOpLogger(), nil)
 			event := &generated.WebhookEvent{OwnerId: testOwnerID, AspectType: generated.AspectType_ASPECT_TYPE_DELETE}
@@ -88,11 +88,11 @@ func TestWebhookMappingFailuresRetryWithoutOrphanAcknowledgement(t *testing.T) {
 }
 
 func TestDeauthHandoffRetainsOwnerAfterGrantConfirmation(t *testing.T) {
-	original := ports.CredentialOwner{UID: "original-app-uid", Subject: testOwnerID}
+	original := ports.CredentialOwner{UID: "original-app-uid", Subject: testOwnerID, Generation: portstest.FixtureGeneration}
 	currentUID, resolutions := original.UID, 0
-	resolver := &portstest.MockConnectionResolver{ResolveFunc: func(ctx context.Context, subject string) (activityconnection.Record, error) {
+	resolver := &portstest.MockConnectionResolver{ResolveFunc: func(ctx context.Context, subject string) (activityconnection.ResolvedConnection, error) {
 		resolutions++
-		record, err := (&portstest.MockConnectionResolver{}).Resolve(ctx, subject)
+		record, err := (&portstest.MockConnectionResolver{}).ResolveConnection(ctx, subject)
 		if err != nil {
 			t.Fatal(err)
 		}

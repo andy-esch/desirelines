@@ -22,7 +22,7 @@ import (
 
 const dbSystem = "firestore"
 
-// TokenStore binds credential reads and mutations to a live ownership pair.
+// TokenStore binds credential reads and mutations to the active connection generation.
 type TokenStore struct {
 	client    *firestore.Client
 	histogram metric.Float64Histogram
@@ -36,7 +36,7 @@ func NewTokenStore(client *firestore.Client, histogram metric.Float64Histogram, 
 	return &TokenStore{client: client, histogram: histogram, tracer: tracer}
 }
 
-// ValidateOwner is uncached. Cache hits must still prove the original binding.
+// ValidateOwner is uncached. Cache hits must still prove the original generation.
 func (s *TokenStore) ValidateOwner(ctx context.Context, owner ports.CredentialOwner) error {
 	if validationErr := owner.Validate(); validationErr != nil {
 		return fmt.Errorf("credential owner: %w", validationErr)
@@ -50,17 +50,17 @@ func (s *TokenStore) ValidateOwner(ctx context.Context, owner ports.CredentialOw
 }
 
 func (s *TokenStore) checkOwner(tx *firestore.Transaction, owner ports.CredentialOwner) error {
-	record, err := (activityconnection.Store{Client: s.client}).ResolveInTransaction(tx, strconv.FormatInt(owner.Subject, 10))
+	connection, err := (activityconnection.Store{Client: s.client}).ResolveConnectionInTransaction(tx, strconv.FormatInt(owner.Subject, 10))
 	if err != nil {
 		return fmt.Errorf("resolve credential owner: %w", err)
 	}
-	if record.UID != owner.UID {
+	if connection.UID != owner.UID || connection.Generation != owner.Generation {
 		return activityconnection.ErrConflict
 	}
 	return nil
 }
 
-// GetTokens reads the active pair and UID-keyed credentials in one snapshot.
+// GetTokens reads the active generation and UID-keyed credentials in one snapshot.
 // Only a missing credential document is ErrTokenNotFound; registry failures retry.
 func (s *TokenStore) GetTokens(ctx context.Context, owner ports.CredentialOwner) (_ *stravatoken.Data, err error) {
 	ctx, finish := s.observe(ctx, "get_tokens", owner.Subject)
@@ -98,7 +98,7 @@ func (s *TokenStore) GetTokens(ctx context.Context, owner ports.CredentialOwner)
 	return &tokens, nil
 }
 
-// WriteTokensIfUnmodified revalidates the captured binding on every transaction
+// WriteTokensIfUnmodified revalidates the captured generation on every transaction
 // attempt. Update cannot recreate a deleted credential document. External OAuth
 // refresh happens before this method, never inside the retryable callback.
 func (s *TokenStore) WriteTokensIfUnmodified(ctx context.Context, owner ports.CredentialOwner, tokens *stravatoken.Data, expectedLastRefreshed time.Time) (_ time.Time, err error) {
@@ -155,7 +155,7 @@ func (s *TokenStore) WriteTokensIfUnmodified(ctx context.Context, owner ports.Cr
 	return now, nil
 }
 
-// DeleteTokens removes credentials only while the original pair is still active.
+// DeleteTokens removes credentials only while the captured generation is active.
 // Admission is deliberately irrelevant to grant-confirmed deauthorization.
 func (s *TokenStore) DeleteTokens(ctx context.Context, owner ports.CredentialOwner) (err error) {
 	ctx, finish := s.observe(ctx, "delete_tokens", owner.Subject)

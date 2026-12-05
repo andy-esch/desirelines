@@ -35,17 +35,15 @@ packages/dispatcher/
 The [handler](adapters/http/handler.go) resolves the Strava subject through the
 [connection registry](../../docs/guides/activity-connection-registry.md) before
 checking the **app UID** allowlist. [CredentialOwner](ports/ownership.go) carries
-that fixed UID/subject pair through credential reads, refresh retries, row
-re-fetches and cleanup. Webhook envelopes and Strava calls retain provider IDs;
-no UID is inferred from a subject.
+the UID, subject and [connection generation](../../docs/guides/activity-connection-registry.md#connection-generation)
+through credential reads, refresh retries, row re-fetches and local token
+deletion. Webhook envelopes and Strava calls retain provider IDs.
 
-The [token cache](adapters/cache/token_store.go) keys by the full pair and checks
-live ownership on every hit. Misses read ownership and UID-keyed credentials in
-one Firestore transaction; refresh writes and deletion recheck the pair on every
-SDK retry. Cache TTLs bound out-of-process credential/admission changes, not
-ownership changes. Primary-path mapping failures return 500 for redelivery; only
-a missing credential document under a valid pair is a token orphan. See `webhook/owner_check`
-for activity outcomes.
+The [token cache](adapters/cache/token_store.go) and refresh deduplication key by
+connection identity. [Firestore](adapters/firestore/token_store.go) rechecks the
+generation on cache hits and each credential transaction attempt. Mapping failures
+return 500 on the primary path. A missing credential document under a valid
+generation is a token orphan. See `webhook/owner_check` for activity outcomes.
 
 Gateway and dispatcher images require verified, sealed bootstrap evidence through
 [the release declaration](../../scripts/ci/identity-rollout.json). See

@@ -69,17 +69,17 @@ type SecretProvider interface {
 
 // TokenStore defines the outbound port for reading and writing per-user Strava tokens.
 type TokenStore interface {
-	// ValidateOwner rechecks authoritative ownership even when credentials are cached.
+	// ValidateOwner rechecks the active connection generation even on cache hits.
 	// Registry failures must remain distinct from ErrTokenNotFound.
 	ValidateOwner(context.Context, CredentialOwner) error
 	GetTokens(ctx context.Context, owner CredentialOwner) (*stravatoken.Data, error)
-	// WriteTokensIfUnmodified atomically writes tokens only if last_refreshed
-	// matches expectedLastRefreshed, and returns the last_refreshed it stored:
+	// WriteTokensIfUnmodified atomically checks the active generation and expected
+	// last_refreshed before writing. It returns the last_refreshed it stored:
 	// the version a later write of these tokens must pass. Returns
 	// ErrTokenConflict if another goroutine has already refreshed the tokens
 	// (optimistic concurrency).
 	WriteTokensIfUnmodified(ctx context.Context, owner CredentialOwner, tokens *stravatoken.Data, expectedLastRefreshed time.Time) (time.Time, error)
-	// DeleteTokens removes all stored tokens for the captured owner.
+	// DeleteTokens removes tokens for the captured connection generation.
 	// Returns nil if the tokens do not exist (idempotent).
 	DeleteTokens(ctx context.Context, owner CredentialOwner) error
 }
@@ -128,7 +128,7 @@ func (s GrantStatus) String() string {
 // StravaClient defines the outbound port for fetching activity data from the Strava API.
 type StravaClient interface {
 	// FetchActivity retrieves the raw JSON for a Strava activity by ID,
-	// using tokens for the captured owner pair.
+	// using tokens for the captured connection generation.
 	FetchActivity(ctx context.Context, owner CredentialOwner, activityID int64) ([]byte, error)
 	// VerifyGrant reports whether the athlete's Strava authorization is still
 	// active, positively revoked, or unconfirmable, by exercising their stored

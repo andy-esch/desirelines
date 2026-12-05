@@ -16,14 +16,13 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// DefaultTokenCacheMaxEntries bounds memory. Keyed by UID/subject pair, so cardinality
-// is the user count. A ceiling, not a tuning knob.
+// DefaultTokenCacheMaxEntries bounds memory across connection generations.
 const DefaultTokenCacheMaxEntries = 10_000
 
-// TokenStore caches credential values by their captured owner pair. Every hit
-// revalidates live ownership; misses read the pair and credentials together.
+// TokenStore caches credential values by their captured connection identity.
+// Hits revalidate the live generation; misses read ownership and credentials together.
 // Writes invalidate on every outcome, including ambiguous failures and conflicts.
-// Generation-checked fills cannot restore an entry invalidated during a read.
+// Invalidation prevents in-flight reads from refilling stale entries.
 // TTL bounds out-of-process credential changes, such as gateway reauthorization.
 type TokenStore struct {
 	inner ports.TokenStore

@@ -178,7 +178,7 @@ type Client struct {
 	// now is the clock token-expiry checks read: time.Now outside tests, so a
 	// test can pin the expiry boundary.
 	now func() time.Time
-	// refreshGroup collapses concurrent token refreshes for the same athlete
+	// refreshGroup collapses concurrent token refreshes for the same connection
 	// onto a single outbound /oauth/token call. See refreshAndPersist.
 	refreshGroup singleflight.Group
 }
@@ -635,30 +635,14 @@ func (c *Client) doFetchActivity(ctx context.Context, activityID int64, accessTo
 	}
 }
 
-// refreshAndPersist serializes refreshes per captured UID/subject pair, then delegates to
-// refreshAndPersistOnce.
-//
-// The optimistic write-back guards the *write*; it does nothing about the
-// *call*. Two webhooks for one athlete can both read the same stored tokens,
-// both decide to refresh, and both POST the same refresh_token to Strava before
-// either write-back runs. Strava rotates refresh tokens, and replaying a
-// just-consumed one is the canonical OAuth rotation hazard (RFC 6819 §5.2.2.3):
-// at best the loser's result is discarded by the write conflict, at worst the
-// provider treats the replay as theft and revokes the grant.
-//
-// singleflight closes that window by collapsing concurrent callers onto one
-// call and sharing its result. In-process state is sufficient for the same
-// reason the token cache is: the dispatcher runs single-instance. Raising
-// max_instance_count would reopen this across instances — see the checklist in
-// cloud_run.tf.
-//
-// Caveat worth knowing: sharers inherit the winner's outcome, including a
-// cancellation. A caller whose own context is still live can therefore see the
-// winner's context error. That is preferable to the replay it prevents, and the
-// next webhook redelivery retries.
+// refreshAndPersist shares one Strava refresh per connection generation within
+// the dispatcher process. This prevents concurrent callers from replaying the
+// same rotating refresh token. Callers share the result, including cancellation,
+// and webhook redelivery retries failures. See cloud_run.tf before scaling out.
 func (c *Client) refreshAndPersist(ctx context.Context, owner ports.CredentialOwner, tokens *stravatoken.Data, reason string) (*stravatoken.Data, error) {
 	ownerID := owner.Subject
-	v, err, shared := c.refreshGroup.Do(owner.UID+":"+strconv.FormatInt(ownerID, 10), func() (any, error) {
+	key := fmt.Sprintf("%q:%d:%s", owner.UID, ownerID, owner.Generation)
+	v, err, shared := c.refreshGroup.Do(key, func() (any, error) {
 		return c.refreshAndPersistOnce(ctx, owner, tokens, reason)
 	})
 	if shared {

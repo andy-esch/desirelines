@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	"cloud.google.com/go/firestore"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
@@ -36,45 +37,45 @@ func (s Store) refs(uid, subject string) (*firestore.DocumentRef, *firestore.Doc
 	return s.Client.Collection(LookupsCollection).Doc(Provider + ":" + subject), s.Client.Collection(stravatoken.UsersCollection).Doc(uid).Collection(ConnectionsCollection).Doc(Provider)
 }
 
-func readRecord(tx *firestore.Transaction, ref *firestore.DocumentRef) (*Record, error) {
+func readRecord(tx *firestore.Transaction, ref *firestore.DocumentRef) (*Record, time.Time, error) {
 	snap, getErr := tx.Get(ref)
 	if status.Code(getErr) == codes.NotFound {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
 	if getErr != nil {
-		return nil, registryError("read", getErr)
+		return nil, time.Time{}, registryError("read", getErr)
 	}
 	data := snap.Data()
 	typ := reflect.TypeOf(Record{})
 	if len(data) != typ.NumField() {
-		return nil, ErrConflict
+		return nil, time.Time{}, ErrConflict
 	}
 	for i := range typ.NumField() {
 		value, present := data[typ.Field(i).Tag.Get("firestore")]
 		if !present {
-			return nil, ErrConflict
+			return nil, time.Time{}, ErrConflict
 		}
 		if typ.Field(i).Type.Kind() == reflect.String {
 			if _, isString := value.(string); !isString {
-				return nil, ErrConflict
+				return nil, time.Time{}, ErrConflict
 			}
 		}
 	}
 	if _, isInteger := data["schema_version"].(int64); !isInteger {
-		return nil, ErrConflict
+		return nil, time.Time{}, ErrConflict
 	}
 	var record Record
 	if decodeErr := snap.DataTo(&record); decodeErr != nil {
-		return nil, fmt.Errorf("%w at %s: %w", ErrConflict, ref.Path, decodeErr)
+		return nil, time.Time{}, fmt.Errorf("%w at %s: %w", ErrConflict, ref.Path, decodeErr)
 	}
 	// DataTo leaves an explicit empty array as a nil slice; null remains invalid.
 	if scopes, ok := data["scopes"].([]any); ok && len(scopes) == 0 {
 		record.Scopes = []string{}
 	}
 	if validationErr := record.Validate(); validationErr != nil {
-		return nil, fmt.Errorf("%w at %s: %w", ErrConflict, ref.Path, validationErr)
+		return nil, time.Time{}, fmt.Errorf("%w at %s: %w", ErrConflict, ref.Path, validationErr)
 	}
-	return &record, nil
+	return &record, snap.CreateTime, nil
 }
 
 func (s Store) migration(tx *firestore.Transaction) (Migration, error) {
@@ -110,11 +111,11 @@ func (s Store) CheckLegacyAdmission(tx *firestore.Transaction, subject string) e
 		return migrationErr
 	}
 	lookup, connection := s.refs(subject, subject)
-	a, lookupErr := readRecord(tx, lookup)
+	a, _, lookupErr := readRecord(tx, lookup)
 	if lookupErr != nil {
 		return lookupErr
 	}
-	b, connectionErr := readRecord(tx, connection)
+	b, _, connectionErr := readRecord(tx, connection)
 	if connectionErr != nil {
 		return connectionErr
 	}
@@ -159,11 +160,11 @@ func (s Store) Claim(ctx context.Context, record *Record) (bool, error) {
 			return bootstrapErr
 		}
 		lookup, connection := s.refs(record.UID, record.Subject)
-		a, lookupErr := readRecord(tx, lookup)
+		a, _, lookupErr := readRecord(tx, lookup)
 		if lookupErr != nil {
 			return lookupErr
 		}
-		b, connectionErr := readRecord(tx, connection)
+		b, _, connectionErr := readRecord(tx, connection)
 		if connectionErr != nil {
 			return connectionErr
 		}
@@ -187,17 +188,23 @@ func (s Store) Claim(ctx context.Context, record *Record) (bool, error) {
 
 // Resolve returns ownership only when both active records agree.
 func (s Store) Resolve(ctx context.Context, subject string) (Record, error) {
+	connection, err := s.ResolveConnection(ctx, subject)
+	return connection.Record, err
+}
+
+// ResolveConnection returns the verified active pair and its generation.
+func (s Store) ResolveConnection(ctx context.Context, subject string) (ResolvedConnection, error) {
 	if _, keyErr := LookupKey(subject); keyErr != nil {
-		return Record{}, keyErr
+		return ResolvedConnection{}, keyErr
 	}
-	var result Record
+	var result ResolvedConnection
 	transactionErr := s.transact(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		var resolveErr error
-		result, resolveErr = s.ResolveInTransaction(tx, subject)
+		result, resolveErr = s.ResolveConnectionInTransaction(tx, subject)
 		return resolveErr
 	})
 	if transactionErr != nil {
-		return Record{}, transactionErr
+		return ResolvedConnection{}, transactionErr
 	}
 	return result, nil
 }
@@ -206,26 +213,33 @@ func (s Store) Resolve(ctx context.Context, subject string) (Record, error) {
 // callers can read ownership and tokens in one transaction; finish all reads
 // before scheduling writes. External OAuth/Auth calls stay outside retries.
 func (s Store) ResolveInTransaction(tx *firestore.Transaction, subject string) (Record, error) {
+	connection, err := s.ResolveConnectionInTransaction(tx, subject)
+	return connection.Record, err
+}
+
+// ResolveConnectionInTransaction captures the generation in the same snapshot
+// as the ownership pair. A retry must compare it again before writing credentials.
+func (s Store) ResolveConnectionInTransaction(tx *firestore.Transaction, subject string) (ResolvedConnection, error) {
 	key, keyErr := LookupKey(subject)
 	if keyErr != nil {
-		return Record{}, keyErr
+		return ResolvedConnection{}, keyErr
 	}
-	a, lookupErr := readRecord(tx, s.Client.Collection(LookupsCollection).Doc(key))
+	a, createdAt, lookupErr := readRecord(tx, s.Client.Collection(LookupsCollection).Doc(key))
 	if lookupErr != nil {
-		return Record{}, lookupErr
+		return ResolvedConnection{}, lookupErr
 	}
 	if a == nil || a.Status != Active {
-		return Record{}, ErrNotFound
+		return ResolvedConnection{}, ErrNotFound
 	}
 	_, connection := s.refs(a.UID, subject)
-	b, connectionErr := readRecord(tx, connection)
+	b, _, connectionErr := readRecord(tx, connection)
 	if connectionErr != nil {
-		return Record{}, connectionErr
+		return ResolvedConnection{}, connectionErr
 	}
-	if !samePair(a, b) || a.Subject != subject {
-		return Record{}, ErrConflict
+	if !samePair(a, b) || a.Subject != subject || createdAt.IsZero() {
+		return ResolvedConnection{}, ErrConflict
 	}
-	return *a, nil
+	return ResolvedConnection{Record: *a, Generation: createdAt.UTC().Format(time.RFC3339Nano)}, nil
 }
 
 // RollbackOutcome reports the committed disposition of one operation's pair.
@@ -262,11 +276,11 @@ func (s Store) Rollback(ctx context.Context, record *Record) (RollbackOutcome, e
 			return errors.New("bootstrap rollback is not enabled")
 		}
 		lookup, connection := s.refs(record.UID, record.Subject)
-		a, lookupErr := readRecord(tx, lookup)
+		a, _, lookupErr := readRecord(tx, lookup)
 		if lookupErr != nil {
 			return lookupErr
 		}
-		b, connectionErr := readRecord(tx, connection)
+		b, _, connectionErr := readRecord(tx, connection)
 		if connectionErr != nil {
 			return connectionErr
 		}
