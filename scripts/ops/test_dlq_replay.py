@@ -137,7 +137,8 @@ def test_attributes_and_ordering_key_preserved_without_stale_validation_metadata
     ]
 
 
-def test_deletion_ownership_survives_replay_without_rebinding() -> None:
+@pytest.mark.parametrize("version", ["1", "2"])
+def test_deletion_ownership_survives_replay_without_rebinding(version: str) -> None:
     fixture_path = (
         Path(__file__).parents[2] / "schemas/test-fixtures/deletion_ownership.json"
     )
@@ -148,6 +149,8 @@ def test_deletion_ownership_survives_replay_without_rebinding() -> None:
     # from the provider's numeric ID, or refresh it from today's registry.
     for uid in ("98765", "independent-uid", "67890"):
         attributes = {**fixture["attributes"], "deletion_owner_uid": uid}
+        if version == "2":
+            attributes.update(fixture["v2_overrides"])
         data = json.dumps(fixture["event"]).encode()
         project, topic, subscription = dlq.destinations("deletion-service", "dev")
         transport = Transport([received(data, attributes=attributes)])
@@ -166,8 +169,13 @@ def test_deletion_ownership_survives_replay_without_rebinding() -> None:
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-@pytest.mark.parametrize("version", [None, "2"])
-def test_unbound_deletion_stays_on_the_dlq(dry_run: bool, version: str | None) -> None:
+@pytest.mark.parametrize(
+    ("version", "generation"),
+    [(None, None), ("2", None), ("2", ""), ("1", "2026-10-02T00:00:00Z"), ("3", None)],
+)
+def test_unbound_deletion_stays_on_the_dlq(
+    dry_run: bool, version: str | None, generation: str | None
+) -> None:
     _, topic, subscription = dlq.destinations("deletion-service", "dev")
     attrs = (
         {}
@@ -179,8 +187,10 @@ def test_unbound_deletion_stays_on_the_dlq(dry_run: bool, version: str | None) -
             "deletion_owner_subject": "98765",
         }
     )
+    if generation is not None:
+        attrs["deletion_owner_generation"] = generation
     transport = Transport([received(b'{"owner_id":98765}', attributes=attrs)])
-    with pytest.raises(dlq.ReplayError, match="requires V1 ownership"):
+    with pytest.raises(dlq.ReplayError, match="complete versioned ownership"):
         dlq.replay(transport, topic, subscription, "JSON", dry_run=dry_run)
     assert not transport.bodies("publish")
     assert not transport.bodies("acknowledge")

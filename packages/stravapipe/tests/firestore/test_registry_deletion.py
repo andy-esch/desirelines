@@ -6,6 +6,7 @@ from google.cloud.firestore_v1 import Client, Transaction, transactional
 import pytest
 
 from stravapipe.adapters.firestore.activity_connection import (
+    PENDING_DEAUTH_COLLECTION,
     ConnectionConflictError,
     delete_user_documents,
     verify_deletion_owner,
@@ -54,6 +55,76 @@ def test_deletion_is_idempotent_and_preserves_other_owner(client: Client) -> Non
     assert client.document("users/111/private/strava_tokens").get().to_dict() == {
         "canary": "private"
     }
+
+
+def _generation(client: Client, subject: str) -> str:
+    snapshot = client.document(f"provider_accounts/strava:{subject}").get()
+    assert snapshot.create_time is not None
+    return str(snapshot.create_time.rfc3339()).replace(".000000Z", "Z")
+
+
+def test_v2_partial_cleanup_resumes_from_its_receipt(client: Client) -> None:
+    seed(client, "app-user", "111")
+    generation = _generation(client, "111")
+    receipt = client.collection(PENDING_DEAUTH_COLLECTION).document("app-user")
+    assert verify_deletion_owner(client, "app-user", "111", generation=generation)
+
+    assert (
+        delete_user_documents(
+            client, "app-user", "111", generation=generation, retry_pending=True
+        )
+        == 6
+    )
+    assert not client.document("provider_accounts/strava:111").get().exists
+    assert not client.document("users/app-user/connections/strava").get().exists
+    assert receipt.get().to_dict() == {"subject": "111", "generation": generation}
+    with pytest.raises(ConnectionConflictError):
+        verify_deletion_owner(
+            client, "app-user", "111", generation="2026-10-02T00:00:00.123456789Z"
+        )
+
+    assert verify_deletion_owner(client, "app-user", "111", generation=generation)
+    assert delete_user_documents(client, "app-user", "111", generation=generation) == 0
+    assert not receipt.get().exists
+    # A lost ACK after completion has no authority to perform another purge.
+    assert not verify_deletion_owner(client, "app-user", "111", generation=generation)
+    assert (
+        delete_user_documents(
+            client, "app-user", "111", generation=generation, retry_pending=True
+        )
+        == 0
+    )
+    assert not receipt.get().exists
+
+
+def test_v2_pending_receipt_cannot_authorize_cleanup_of_replacement(
+    client: Client,
+) -> None:
+    seed(client, "app-user", "111")
+    old_generation = _generation(client, "111")
+    delete_user_documents(
+        client, "app-user", "111", generation=old_generation, retry_pending=True
+    )
+    # Install a replacement directly to exercise a race or manual repair.
+    seed(client, "app-user", "111")
+    assert _generation(client, "111") != old_generation
+
+    with pytest.raises(ConnectionConflictError, match="connection generation"):
+        verify_deletion_owner(client, "app-user", "111", generation=old_generation)
+    with pytest.raises(ConnectionConflictError, match="connection generation"):
+        delete_user_documents(client, "app-user", "111", generation=old_generation)
+    assert client.document("users/app-user/private/strava_tokens").get().exists
+    assert client.document("allowlist/app-user").get().exists
+
+
+def test_v2_requires_both_registry_records_on_initial_delivery(client: Client) -> None:
+    seed(client, "app-user", "111")
+    generation = _generation(client, "111")
+    client.document("provider_accounts/strava:111").delete()
+
+    with pytest.raises(ConnectionConflictError, match="incomplete registry pair"):
+        verify_deletion_owner(client, "app-user", "111", generation=generation)
+    assert client.document("users/app-user/private/strava_tokens").get().exists
 
 
 @pytest.mark.parametrize(

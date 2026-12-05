@@ -12,6 +12,7 @@ from stravapipe.exceptions import StravaPipeError
 
 LOOKUPS_COLLECTION = "provider_accounts"
 CONNECTIONS_COLLECTION = "connections"
+PENDING_DEAUTH_COLLECTION = "deauthorization_cleanup_pending"
 PROVIDER = "strava"
 MAX_UID_LENGTH = 128
 MAX_STRAVA_SUBJECT_LENGTH = 19
@@ -158,6 +159,7 @@ def _owned_registry_refs(
     client: Client,
     uid: str,
     subject: str,
+    generation: str | None,
 ) -> list[DocumentReference]:
     lookup = client.collection(LOOKUPS_COLLECTION).document(lookup_key(subject))
     connection = client.document(f"users/{uid}/{CONNECTIONS_COLLECTION}/{PROVIDER}")
@@ -173,30 +175,83 @@ def _owned_registry_refs(
                 raise ConnectionConflictError(
                     "deletion conflicts with registry ownership"
                 )
+            if ref is lookup and generation is not None:
+                created_at = snapshot.create_time
+                # The SDK pads whole seconds, while Go's RFC3339Nano omits them.
+                if (
+                    created_at is None
+                    or created_at.rfc3339().replace(".000000Z", "Z") != generation
+                ):
+                    raise ConnectionConflictError(
+                        "deletion conflicts with the connection generation"
+                    )
             matched = record
             refs.append(ref)
+    if generation is not None and len(refs) == 1:
+        raise ConnectionConflictError("incomplete registry pair for deauthorization")
     return refs
 
 
-def verify_deletion_owner(client: Client, uid: str, subject: str) -> None:
-    """Check for a conflicting owner before starting cross-store cleanup."""
+def _deletion_targets(
+    transaction: Transaction,
+    client: Client,
+    uid: str,
+    subject: str,
+    generation: str | None,
+) -> tuple[list[DocumentReference], DocumentReference | None] | None:
+    refs = _owned_registry_refs(transaction, client, uid, subject, generation)
+    if generation is None:
+        return refs, None
+
+    pending = client.collection(PENDING_DEAUTH_COLLECTION).document(uid)
+    receipt = pending.get(transaction=transaction)
+    if receipt.exists:
+        if refs or receipt.to_dict() != {"subject": subject, "generation": generation}:
+            raise ConnectionConflictError("deletion conflicts with a pending cleanup")
+    elif not refs:
+        return None
+    return refs, pending
+
+
+def verify_deletion_owner(
+    client: Client, uid: str, subject: str, *, generation: str | None = None
+) -> bool:
+    """Authorize cross-store cleanup from the captured binding and live state."""
     validate_uid(uid)
-    check = transactional(_owned_registry_refs)
-    check(client.transaction(read_only=True), client, uid, subject)
+    check = transactional(_deletion_targets)
+    return (
+        check(client.transaction(read_only=True), client, uid, subject, generation)
+        is not None
+    )
 
 
-def delete_user_documents(client: Client, uid: str, subject: str) -> int:
+def delete_user_documents(
+    client: Client,
+    uid: str,
+    subject: str,
+    *,
+    generation: str | None = None,
+    retry_pending: bool = False,
+) -> int:
     """Purge app documents and matching registry records in one transaction.
 
-    Admission is deleted in the same commit to fence concurrent bootstrap.
-    An absent record is expected on retries after a successful Firestore purge.
+    A V2 partial purge records its retry authority in the same commit. Once
+    Firestore is purged, retries only need to clear that receipt on success.
     """
     validate_uid(uid)
     user = client.collection("users").document(uid)
 
     @transactional
     def purge(transaction: Transaction) -> int:
-        registry_refs = _owned_registry_refs(transaction, client, uid, subject)
+        targets = _deletion_targets(transaction, client, uid, subject, generation)
+        if targets is None:
+            return 0
+        registry_refs, pending = targets
+        if pending is not None and not registry_refs:
+            if not retry_pending:
+                transaction.delete(pending)
+            return 0
+
         refs = [
             user.collection("private").document("profile"),
             user.collection("private").document("strava_tokens"),
@@ -206,6 +261,8 @@ def delete_user_documents(client: Client, uid: str, subject: str) -> int:
         ]
         for ref in refs:
             transaction.delete(ref)
+        if pending is not None and retry_pending:
+            transaction.set(pending, {"subject": subject, "generation": generation})
         return len(refs)
 
     return int(purge(client.transaction()))

@@ -22,6 +22,8 @@ with a simpler flow: validate the captured owner → delete from all stores.
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
+import re
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -67,6 +69,9 @@ from stravapipe.shared.tracing import (
 )
 
 logger = setup_logging(__name__)
+_GENERATION = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{0,8}[1-9])?Z", re.ASCII
+)
 
 
 @dataclass
@@ -136,6 +141,7 @@ def _delete_all_stores(
     subject: str,
     correlation_id: str,
     event_time: int,
+    generation: str | None,
 ) -> None:
     """Run each idempotent deletion step and collect failures for retry."""
     user_id = result.user_id
@@ -159,7 +165,11 @@ def _delete_all_stores(
 
     def _do_firestore_docs() -> None:
         result.firestore_user_docs_deleted = delete_user_documents(
-            deps.firestore_client, user_id, subject
+            deps.firestore_client,
+            user_id,
+            subject,
+            generation=generation,
+            retry_pending=result.has_errors,
         )
 
     _try_delete_step(result, deps.tracer, deps.deletion_hist, "postgres", _do_postgres)
@@ -173,25 +183,32 @@ def _delete_all_stores(
     )
 
 
-def _captured_owner(req: PubSubRequestContext) -> tuple[str, str]:
+def _captured_owner(req: PubSubRequestContext) -> tuple[str, str, str | None]:
     event = req.event_data
     if not isinstance(event, dict):
         raise HTTPException(422, "Expected a deauthorization event object")
     attrs = req.message_attributes
     uid = attrs.get("deletion_owner_uid", "")
     subject = attrs.get("deletion_owner_subject", "")
+    version = attrs.get("deletion_owner_version")
+    generation = attrs.get("deletion_owner_generation")
+    if version not in {"1", "2"} or attrs.get("deletion_owner_provider") != PROVIDER:
+        raise HTTPException(422, "Unsupported deauthorization ownership")
+    if (version == "1" and generation is not None) or (
+        version == "2"
+        and (generation is None or _GENERATION.fullmatch(generation) is None)
+    ):
+        raise HTTPException(422, "Invalid deauthorization generation")
     try:
         validate_uid(uid)
         lookup_key(subject)
+        if generation is not None:
+            # Validate the date and preserve the original nanosecond string.
+            datetime.fromisoformat(generation)
     except ValueError as error:
         raise HTTPException(
             422, "Missing or invalid deauthorization ownership"
         ) from error
-    if (
-        attrs.get("deletion_owner_version") != "1"
-        or attrs.get("deletion_owner_provider") != PROVIDER
-    ):
-        raise HTTPException(422, "Unsupported deauthorization ownership")
     owner_id = event.get("owner_id")
     if (
         type(owner_id) is not int
@@ -203,7 +220,7 @@ def _captured_owner(req: PubSubRequestContext) -> tuple[str, str]:
         raise HTTPException(
             422, "Deauthorization event does not match captured owner_id"
         )
-    return uid, subject
+    return uid, subject, generation
 
 
 @asynccontextmanager
@@ -335,8 +352,25 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                 },
             )
 
-            user_id, subject = _captured_owner(req)
-            verify_deletion_owner(request.app.state.firestore_client, user_id, subject)
+            user_id, subject, generation = _captured_owner(req)
+            if not verify_deletion_owner(
+                request.app.state.firestore_client,
+                user_id,
+                subject,
+                generation=generation,
+            ):
+                logger.info(
+                    "No active generation or pending receipt for deauthorization"
+                )
+                return UserDeletionResponse(
+                    status=ResponseStatus.SKIPPED,
+                    correlation_id=correlation_id,
+                    user_id=user_id,
+                    pg_deleted=0,
+                    bq_activities_deleted=0,
+                    bq_staging_deleted=0,
+                    bq_live_deleted=0,
+                )
             event_time = event_data.get("event_time", 0)
             result = DeletionResult(user_id=user_id)
 
@@ -350,7 +384,9 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                 tracer=tracer,
                 deletion_hist=request.app.state.deletion_histogram,
             )
-            _delete_all_stores(result, deps, subject, correlation_id, event_time)
+            _delete_all_stores(
+                result, deps, subject, correlation_id, event_time, generation
+            )
 
             # Record metric
             if request.app.state.deletion_counter:

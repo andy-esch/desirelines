@@ -32,17 +32,34 @@ grants before rollout, including the
 ## Consumer behavior
 
 The [deletion consumer](../../packages/stravapipe/src/stravapipe/cloudrun/deletion_service_app.py)
-requires the V1 binding and a matching athlete event before writes. PostgreSQL
+requires a captured binding and a matching athlete event before writes. PostgreSQL
 and Firestore use the captured UID. BigQuery uses the captured Strava subject.
 The [Firestore adapter](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py)
 checks for conflicts before cleanup. If both registry records exist, they must
 agree. The transaction rechecks ownership before deleting tokens, user
 documents, admission and matching registry records.
 
-Known conflicts and unbound events retry and can reach the DLQ. A valid captured
+Known conflicts and unbound events retry and can reach the DLQ. A valid V1
 binding remains usable after the registry records are deleted, including when
 another store failed or an ACK was lost. Each store gets a cleanup attempt and
 the consumer acknowledges success only after every store succeeds.
+
+### Generation-aware delivery
+
+V2 uses `deletion_owner_version=2` and adds `deletion_owner_generation` from the
+[verified lookup](activity-connection-registry.md#connection-generation). The
+consumer checks the generation before cross-store cleanup and again in the
+Firestore purge transaction. A partial purge stores a server-only retry
+receipt under `deauthorization_cleanup_pending/{uid}` when it removes the pair.
+A retry can resume from the matching receipt
+after registry removal. Completion clears it; a delivery with neither a live
+pair nor a receipt is acknowledged without writes. An incomplete or conflicting
+pair is sent through the normal retry path.
+
+The [DLQ replay tool](../../scripts/ops/dlq_replay.py) preserves V1 and V2
+bindings. Deploy V2 consumer and replay support before changing the dispatcher
+publisher. Before enabling reconnect, gate it on pending cleanup, fence
+cross-store mutations, and drain older deliveries and workers.
 
 Strava's [API Policy §7.4](https://www.strava.com/legal/api_policy)
 requires prompt purging of the revoked user's Strava data and derived personal
