@@ -42,6 +42,13 @@ type Record struct {
 	BootstrapID   string   `firestore:"bootstrap_id" json:"bootstrap_id"`
 }
 
+// ResolvedConnection pairs the registry record with the lookup document's
+// creation timestamp. Generation is opaque and scoped to the provider/subject.
+type ResolvedConnection struct {
+	Record
+	Generation string
+}
+
 // ValidateUID accepts an opaque Firebase UID usable as one Firestore key.
 func ValidateUID(uid string) error {
 	if uid == "" || !utf8.ValidString(uid) || utf8.RuneCountInString(uid) > 128 || uid == "." || uid == ".." || strings.Contains(uid, "/") || strings.ContainsFunc(uid, unicode.IsControl) {

@@ -63,6 +63,22 @@ the same PR that wires its runtime consumers. The release producer validates
 the declaration and includes it in every image's build inputs; it neither enables
 independent enrollment nor performs a bootstrap.
 
+### Connection generation
+
+The first claim creates both registry documents atomically. The generation is
+the lookup document's Firestore `createTime`, scoped to the provider subject and
+encoded as UTC RFC 3339 with full precision. Repeated claims, metadata updates,
+and token rotation retain it. After cleanup removes the old pair and credentials,
+reconnect must activate a fresh pair and its credentials together, even for the
+same UID and subject. Firestore advances
+[`createTime`](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents#Document)
+on recreation.
+
+The [dispatcher](../../packages/dispatcher/README.md#architecture) captures the
+generation from the verified pair and compares it inside each credential
+transaction. Before enabling reconnect, carry the generation through trusted
+queued work and enforce it at the remaining writer and purge boundaries.
+
 ## Inventory and review
 
 The [operator command](../../packages/apigateway/cmd/connection-registry/main.go)

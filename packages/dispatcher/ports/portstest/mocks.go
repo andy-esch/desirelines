@@ -285,14 +285,14 @@ func (m *MockStravaClient) FetchedCount() int {
 // Safe for concurrent use.
 type MockTokenStore struct {
 	mu sync.Mutex
-	// Tokens maps captured owner pairs to their token data. Set during test setup.
+	// Tokens maps captured connection identities to their token data. Set during test setup.
 	Tokens map[ports.CredentialOwner]*stravatoken.Data
 	// GetErr is returned by GetTokens (overrides Tokens lookup). Set during test setup.
 	GetErr error
 	// WriteErr is returned by WriteTokensIfUnmodified. Set during test setup.
 	WriteErr error
 	// WrittenTokens records a copy of the tokens passed to each
-	// WriteTokensIfUnmodified call, keyed by owner pair.
+	// WriteTokensIfUnmodified call, keyed by connection identity.
 	WrittenTokens map[ports.CredentialOwner]*stravatoken.Data
 	// Versioned makes WriteTokensIfUnmodified enforce optimistic concurrency
 	// like the real store: a missing entry returns ErrTokenNotFound, and an
@@ -312,7 +312,7 @@ type MockTokenStore struct {
 	// (delete only records the call); turn it on to model the real store's state
 	// transition, e.g. for deauth replay/retry regressions.
 	DeleteRemoves bool
-	// DeletedOwners tracks the owner pairs used for token deletion.
+	// DeletedOwners tracks the connection identities used for token deletion.
 	DeletedOwners []ports.CredentialOwner
 }
 
@@ -443,21 +443,27 @@ func (m *MockAllowlist) Invalidate(athleteID string) {
 
 // LegacyOwner is an explicit test fixture, never a runtime identity fallback.
 func LegacyOwner(subject int64) ports.CredentialOwner {
-	return ports.CredentialOwner{UID: strconv.FormatInt(subject, 10), Subject: subject}
+	return ports.CredentialOwner{UID: strconv.FormatInt(subject, 10), Subject: subject, Generation: FixtureGeneration}
 }
+
+// FixtureGeneration is the creation timestamp used by the in-memory fixtures.
+const FixtureGeneration = "2026-10-01T00:00:00Z"
 
 // ValidateOwner accepts the ownership fixtures used by this token-store fake.
 func (m *MockTokenStore) ValidateOwner(context.Context, ports.CredentialOwner) error { return nil }
 
 // MockConnectionResolver supplies legacy-shaped fixtures unless a test overrides it.
 type MockConnectionResolver struct {
-	ResolveFunc func(context.Context, string) (activityconnection.Record, error)
+	ResolveFunc func(context.Context, string) (activityconnection.ResolvedConnection, error)
 }
 
-// Resolve returns a fixture or delegates to the test-supplied resolver.
-func (m *MockConnectionResolver) Resolve(ctx context.Context, subject string) (activityconnection.Record, error) {
+// ResolveConnection returns a fixture or delegates to the test-supplied resolver.
+func (m *MockConnectionResolver) ResolveConnection(ctx context.Context, subject string) (activityconnection.ResolvedConnection, error) {
 	if m.ResolveFunc != nil {
 		return m.ResolveFunc(ctx, subject)
 	}
-	return activityconnection.Record{SchemaVersion: 1, UID: subject, Provider: activityconnection.Provider, Subject: subject, Scopes: []string{}, Status: activityconnection.Active, Provenance: activityconnection.LegacyUID, BootstrapID: "test-fixture"}, nil
+	return activityconnection.ResolvedConnection{
+		Record:     activityconnection.Record{SchemaVersion: 1, UID: subject, Provider: activityconnection.Provider, Subject: subject, Scopes: []string{}, Status: activityconnection.Active, Provenance: activityconnection.LegacyUID, BootstrapID: "test-fixture"},
+		Generation: FixtureGeneration,
+	}, nil
 }

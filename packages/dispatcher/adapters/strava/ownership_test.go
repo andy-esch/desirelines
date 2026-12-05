@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestGrantVerificationUsesProviderSubjectWithOpaqueUID(t *testing.T) {
-	owner := ports.CredentialOwner{UID: "independent-app-user", Subject: testOwnerID}
+	owner := ports.CredentialOwner{UID: "independent-app-user", Subject: testOwnerID, Generation: portstest.FixtureGeneration}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v3/athlete" || r.Header.Get("Authorization") != "Bearer access" {
 			t.Errorf("unexpected grant verification %s", r.URL.Path)
@@ -35,13 +36,17 @@ func TestGrantVerificationUsesProviderSubjectWithOpaqueUID(t *testing.T) {
 	}
 }
 
-func TestRefreshSingleflightSeparatesOwnersSharingSubject(t *testing.T) {
-	owners := []ports.CredentialOwner{{UID: "app-a", Subject: testOwnerID}, {UID: "app-b", Subject: testOwnerID}}
-	store := &portstest.MockTokenStore{Tokens: map[ports.CredentialOwner]*stravatoken.Data{}}
-	for _, owner := range owners {
-		store.Tokens[owner] = &stravatoken.Data{AccessToken: "expired", RefreshToken: owner.UID, ExpiresAt: pastExpiry()}
+func TestRefreshSingleflightSeparatesConnectionsSharingSubject(t *testing.T) {
+	owners := []ports.CredentialOwner{
+		{UID: "app-a", Subject: testOwnerID, Generation: portstest.FixtureGeneration},
+		{UID: "app-b", Subject: testOwnerID, Generation: portstest.FixtureGeneration},
+		{UID: "app-a", Subject: testOwnerID, Generation: "2026-10-02T00:00:00Z"},
 	}
-	entered := make(chan struct{}, 2)
+	store := &portstest.MockTokenStore{Tokens: map[ports.CredentialOwner]*stravatoken.Data{}}
+	for i, owner := range owners {
+		store.Tokens[owner] = &stravatoken.Data{AccessToken: "expired", RefreshToken: strconv.Itoa(i), ExpiresAt: pastExpiry()}
+	}
+	entered := make(chan struct{}, len(owners))
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != testTokenPath {
@@ -69,7 +74,7 @@ func TestRefreshSingleflightSeparatesOwnersSharingSubject(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
-	errs := make(chan error, 2)
+	errs := make(chan error, len(owners))
 	for _, owner := range owners {
 		wg.Go(func() { _, err := client.FetchActivity(ctx, owner, testActivityID); errs <- err })
 	}
@@ -82,9 +87,9 @@ func TestRefreshSingleflightSeparatesOwnersSharingSubject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, owner := range owners {
+	for i, owner := range owners {
 		got := store.WrittenTokens[owner]
-		if got == nil || got.AccessToken != "next-"+owner.UID {
+		if got == nil || got.AccessToken != "next-"+strconv.Itoa(i) {
 			t.Fatalf("refresh adopted another owner: %+v = %v", owner, got)
 		}
 	}
@@ -104,7 +109,7 @@ func (s *ownershipWriteStore) WriteTokensIfUnmodified(_ context.Context, owner p
 func TestRefreshStopsOnOwnershipChange(t *testing.T) {
 	for _, registryErr := range []error{activityconnection.ErrConflict, activityconnection.ErrNotFound} {
 		t.Run(registryErr.Error(), func(t *testing.T) {
-			owner := ports.CredentialOwner{UID: "captured-app-owner", Subject: testOwnerID}
+			owner := ports.CredentialOwner{UID: "captured-app-owner", Subject: testOwnerID, Generation: portstest.FixtureGeneration}
 			store := &ownershipWriteStore{MockTokenStore: &portstest.MockTokenStore{Tokens: map[ports.CredentialOwner]*stravatoken.Data{owner: {AccessToken: "expired", RefreshToken: "refresh", ExpiresAt: pastExpiry()}}}, failure: registryErr}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != testTokenPath {
@@ -135,7 +140,7 @@ func awaitRefreshCalls(t *testing.T, entered <-chan struct{}, count int) {
 		select {
 		case <-entered:
 		case <-timer.C:
-			t.Error("different owners shared one provider refresh")
+			t.Error("different connections shared one provider refresh")
 			return
 		}
 	}

@@ -36,21 +36,22 @@ func newTestStore(t *testing.T) *TokenStore {
 // seedTokens writes a full token document directly via Set, simulating what
 // apigateway does during OAuth. This ensures the document exists before
 // WriteTokensIfUnmodified (which uses Update inside a transaction) is called.
-func seedTokens(t *testing.T, store *TokenStore, athleteID int64, tokens *stravatoken.Data) {
+func seedTokens(t *testing.T, store *TokenStore, athleteID int64, tokens *stravatoken.Data) ports.CredentialOwner {
 	t.Helper()
 	ctx := context.Background()
-	seedOwner(t, store, portstest.LegacyOwner(athleteID))
-	if _, err := store.tokensRef(portstest.LegacyOwner(athleteID)).Set(ctx, tokens); err != nil {
+	owner := seedOwner(t, store, portstest.LegacyOwner(athleteID))
+	if _, err := store.tokensRef(owner).Set(ctx, tokens); err != nil {
 		t.Fatalf("seedTokens() error = %v", err)
 	}
+	return owner
 }
 
 func TestTokenStore_GetTokens_NotFound(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 
-	seedOwner(t, store, portstest.LegacyOwner(999999))
-	_, err := store.GetTokens(ctx, portstest.LegacyOwner(999999))
+	owner := seedOwner(t, store, portstest.LegacyOwner(999999))
+	_, err := store.GetTokens(ctx, owner)
 	if err == nil {
 		t.Fatal("expected error for non-existent athlete")
 	}
@@ -74,7 +75,7 @@ func TestTokenStore_WriteIfUnmodifiedAndRead(t *testing.T) {
 		ConnectedAt:   time.Now().Truncate(time.Millisecond),
 		LastRefreshed: seedTime,
 	}
-	seedTokens(t, store, athleteID, initial)
+	owner := seedTokens(t, store, athleteID, initial)
 
 	// WriteTokensIfUnmodified updates only the dispatcher-owned fields.
 	refreshed := &stravatoken.Data{
@@ -83,12 +84,12 @@ func TestTokenStore_WriteIfUnmodifiedAndRead(t *testing.T) {
 		ExpiresAt:    time.Now().Add(6 * time.Hour).Unix(),
 	}
 
-	version, err := store.WriteTokensIfUnmodified(ctx, portstest.LegacyOwner(athleteID), refreshed, seedTime)
+	version, err := store.WriteTokensIfUnmodified(ctx, owner, refreshed, seedTime)
 	if err != nil {
 		t.Fatalf("WriteTokensIfUnmodified() error = %v", err)
 	}
 
-	got, err := store.GetTokens(ctx, portstest.LegacyOwner(athleteID))
+	got, err := store.GetTokens(ctx, owner)
 	if err != nil {
 		t.Fatalf("GetTokens() error = %v", err)
 	}
@@ -112,7 +113,7 @@ func TestTokenStore_WriteIfUnmodifiedAndRead(t *testing.T) {
 		RefreshToken: "second-refresh",
 		ExpiresAt:    time.Now().Add(6 * time.Hour).Unix(),
 	}
-	if _, writeErr := store.WriteTokensIfUnmodified(ctx, portstest.LegacyOwner(athleteID), again, version); writeErr != nil {
+	if _, writeErr := store.WriteTokensIfUnmodified(ctx, owner, again, version); writeErr != nil {
 		t.Fatalf("second write based on the returned version: %v", writeErr)
 	}
 }
@@ -122,11 +123,11 @@ func TestTokenStore_WriteIfUnmodified_FailureReturnsNoVersion(t *testing.T) {
 	store := newTestStore(t)
 	athleteID := int64(55555)
 	seedTime := time.Now().Add(-1 * time.Hour).Truncate(time.Millisecond)
-	seedTokens(t, store, athleteID, &stravatoken.Data{AccessToken: "access", LastRefreshed: seedTime})
+	owner := seedTokens(t, store, athleteID, &stravatoken.Data{AccessToken: "access", LastRefreshed: seedTime})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	version, err := store.WriteTokensIfUnmodified(ctx, portstest.LegacyOwner(athleteID), &stravatoken.Data{AccessToken: "new", RefreshToken: "refresh", ExpiresAt: 2000000000}, seedTime)
+	version, err := store.WriteTokensIfUnmodified(ctx, owner, &stravatoken.Data{AccessToken: "new", RefreshToken: "refresh", ExpiresAt: 2000000000}, seedTime)
 
 	if err == nil || errors.Is(err, ports.ErrTokenConflict) || errors.Is(err, ports.ErrTokenNotFound) {
 		t.Fatalf("error = %v, want a non-sentinel failure", err)
@@ -152,7 +153,7 @@ func TestTokenStore_WriteIfUnmodified_PreservesOAuthFields(t *testing.T) {
 		ConnectedAt:   connectedAt,
 		LastRefreshed: seedTime,
 	}
-	seedTokens(t, store, athleteID, initial)
+	owner := seedTokens(t, store, athleteID, initial)
 
 	// Dispatcher refreshes tokens — only access_token, refresh_token,
 	// expires_at, and last_refreshed should change.
@@ -164,11 +165,11 @@ func TestTokenStore_WriteIfUnmodified_PreservesOAuthFields(t *testing.T) {
 		// simulating what the dispatcher passes after a Strava token refresh.
 	}
 
-	if _, err := store.WriteTokensIfUnmodified(ctx, portstest.LegacyOwner(athleteID), refreshed, seedTime); err != nil {
+	if _, err := store.WriteTokensIfUnmodified(ctx, owner, refreshed, seedTime); err != nil {
 		t.Fatalf("WriteTokensIfUnmodified() error = %v", err)
 	}
 
-	got, err := store.GetTokens(ctx, portstest.LegacyOwner(athleteID))
+	got, err := store.GetTokens(ctx, owner)
 	if err != nil {
 		t.Fatalf("GetTokens() error = %v", err)
 	}
@@ -207,9 +208,9 @@ func TestTokenStore_WriteTokensIfUnmodified_NotFoundReturnsErrTokenNotFound(t *t
 	ctx := context.Background()
 	athleteID := int64(33333)
 	// Ownership survives, but credentials were deleted mid-refresh.
-	seedOwner(t, store, portstest.LegacyOwner(athleteID))
+	owner := seedOwner(t, store, portstest.LegacyOwner(athleteID))
 
-	_, err := store.WriteTokensIfUnmodified(ctx, portstest.LegacyOwner(athleteID), &stravatoken.Data{
+	_, err := store.WriteTokensIfUnmodified(ctx, owner, &stravatoken.Data{
 		AccessToken:   "new-access",
 		RefreshToken:  "new-refresh",
 		ExpiresAt:     time.Now().Add(6 * time.Hour).Unix(),
@@ -229,19 +230,19 @@ func TestTokenStore_DeleteTokens(t *testing.T) {
 	athleteID := int64(22222)
 
 	// Seed tokens, then delete them.
-	seedTokens(t, store, athleteID, &stravatoken.Data{
+	owner := seedTokens(t, store, athleteID, &stravatoken.Data{
 		AccessToken:   "to-delete",
 		RefreshToken:  "to-delete",
 		ExpiresAt:     time.Now().Add(6 * time.Hour).Unix(),
 		LastRefreshed: time.Now().Truncate(time.Millisecond),
 	})
 
-	if err := store.DeleteTokens(ctx, portstest.LegacyOwner(athleteID)); err != nil {
+	if err := store.DeleteTokens(ctx, owner); err != nil {
 		t.Fatalf("DeleteTokens() error = %v", err)
 	}
 
 	// Verify tokens are gone.
-	_, err := store.GetTokens(ctx, portstest.LegacyOwner(athleteID))
+	_, err := store.GetTokens(ctx, owner)
 	if !errors.Is(err, ports.ErrTokenNotFound) {
 		t.Errorf("expected ErrTokenNotFound after delete, got %v", err)
 	}
@@ -252,8 +253,8 @@ func TestTokenStore_DeleteTokens_NotFound(t *testing.T) {
 	ctx := context.Background()
 
 	// Deleting non-existent tokens with valid ownership is idempotent.
-	seedOwner(t, store, portstest.LegacyOwner(999998))
-	if err := store.DeleteTokens(ctx, portstest.LegacyOwner(999998)); err != nil {
+	owner := seedOwner(t, store, portstest.LegacyOwner(999998))
+	if err := store.DeleteTokens(ctx, owner); err != nil {
 		t.Errorf("DeleteTokens() for non-existent athlete should return nil, got %v", err)
 	}
 }
@@ -270,7 +271,7 @@ func TestTokenStore_WriteIfUnmodified_Conflict(t *testing.T) {
 		ExpiresAt:     time.Now().Add(6 * time.Hour).Unix(),
 		LastRefreshed: seedTime,
 	}
-	seedTokens(t, store, athleteID, initial)
+	owner := seedTokens(t, store, athleteID, initial)
 
 	// Write with a stale version stamp — should conflict.
 	staleTime := seedTime.Add(-10 * time.Minute)
@@ -280,7 +281,7 @@ func TestTokenStore_WriteIfUnmodified_Conflict(t *testing.T) {
 		ExpiresAt:    time.Now().Add(6 * time.Hour).Unix(),
 	}
 
-	_, err := store.WriteTokensIfUnmodified(ctx, portstest.LegacyOwner(athleteID), refreshed, staleTime)
+	_, err := store.WriteTokensIfUnmodified(ctx, owner, refreshed, staleTime)
 	if err == nil {
 		t.Fatal("expected ErrTokenConflict for stale version stamp")
 	}
@@ -289,7 +290,7 @@ func TestTokenStore_WriteIfUnmodified_Conflict(t *testing.T) {
 	}
 
 	// Verify original tokens are unchanged.
-	got, err := store.GetTokens(ctx, portstest.LegacyOwner(athleteID))
+	got, err := store.GetTokens(ctx, owner)
 	if err != nil {
 		t.Fatalf("GetTokens() error = %v", err)
 	}

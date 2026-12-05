@@ -178,7 +178,7 @@ type Client struct {
 	// now is the clock token-expiry checks read: time.Now outside tests, so a
 	// test can pin the expiry boundary.
 	now func() time.Time
-	// refreshGroup collapses concurrent token refreshes for the same athlete
+	// refreshGroup collapses concurrent token refreshes for the same connection
 	// onto a single outbound /oauth/token call. See refreshAndPersist.
 	refreshGroup singleflight.Group
 }
@@ -658,7 +658,8 @@ func (c *Client) doFetchActivity(ctx context.Context, activityID int64, accessTo
 // next webhook redelivery retries.
 func (c *Client) refreshAndPersist(ctx context.Context, owner ports.CredentialOwner, tokens *stravatoken.Data, reason string) (*stravatoken.Data, error) {
 	ownerID := owner.Subject
-	v, err, shared := c.refreshGroup.Do(owner.UID+":"+strconv.FormatInt(ownerID, 10), func() (any, error) {
+	key := fmt.Sprintf("%q:%d:%s", owner.UID, ownerID, owner.Generation)
+	v, err, shared := c.refreshGroup.Do(key, func() (any, error) {
 		return c.refreshAndPersistOnce(ctx, owner, tokens, reason)
 	})
 	if shared {

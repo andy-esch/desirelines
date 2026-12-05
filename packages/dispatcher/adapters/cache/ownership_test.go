@@ -8,24 +8,26 @@ import (
 	"time"
 
 	"github.com/andy-esch/desirelines/packages/dispatcher/ports"
+	"github.com/andy-esch/desirelines/packages/dispatcher/ports/portstest"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 )
 
-func TestTokenCacheSeparatesUIDAndSubjectAndRevalidatesHits(t *testing.T) {
+func TestTokenCacheSeparatesConnectionOwnersAndRevalidatesHits(t *testing.T) {
 	ctx := context.Background()
-	a := ports.CredentialOwner{UID: "app-a", Subject: 123}
-	b := ports.CredentialOwner{UID: "app-b", Subject: 123}
-	c := ports.CredentialOwner{UID: "app-a", Subject: 456}
+	a := ports.CredentialOwner{UID: "app-a", Subject: 123, Generation: portstest.FixtureGeneration}
+	b := ports.CredentialOwner{UID: "app-b", Subject: 123, Generation: a.Generation}
+	c := ports.CredentialOwner{UID: a.UID, Subject: 456, Generation: a.Generation}
+	d := ports.CredentialOwner{UID: a.UID, Subject: a.Subject, Generation: "2026-10-02T00:00:00Z"}
 	inner := newCountingStore(nil)
-	inner.tokens[a], inner.tokens[b], inner.tokens[c] = tokenData("a"), tokenData("b"), tokenData("c")
+	inner.tokens[a], inner.tokens[b], inner.tokens[c], inner.tokens[d] = tokenData("a"), tokenData("b"), tokenData("c"), tokenData("d")
 	store := newStore(t, inner, time.Hour)
-	for _, owner := range []ports.CredentialOwner{a, b, c, a, b, c} {
+	for _, owner := range []ports.CredentialOwner{a, b, c, d, a, b, c, d} {
 		got, err := store.GetTokens(ctx, owner)
 		if err != nil || got.AccessToken != inner.tokens[owner].AccessToken {
 			t.Fatalf("owner=%+v tokens=%v err=%v", owner, got, err)
 		}
 	}
-	if get, _, _ := inner.counts(); get != 3 || !slices.Equal(inner.validated, []ports.CredentialOwner{a, b, c}) {
+	if get, _, _ := inner.counts(); get != 4 || !slices.Equal(inner.validated, []ports.CredentialOwner{a, b, c, d}) {
 		t.Fatalf("reads=%d validations=%v", get, inner.validated)
 	}
 	for _, err := range []error{activityconnection.ErrConflict, activityconnection.ErrNotFound, context.DeadlineExceeded} {
