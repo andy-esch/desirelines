@@ -5,11 +5,11 @@
 // The primary middleware is [AuthMiddleware], which validates Firebase ID tokens
 // and injects the authenticated user's ID into the request context.
 //
-// Production creates the middleware with [NewAuthMiddlewareWithAccessCheck] so
-// removing an athlete from the Firestore allowlist takes effect no later than
+// [NewAuthMiddleware] requires an access checker, which re-checks the Firestore
+// allowlist on every request, so removing an athlete takes effect no later than
 // the configured short positive-cache TTL:
 //
-//	auth := middleware.NewAuthMiddlewareWithAccessCheck(authClient, allowlist, logger, histogram, tracer)
+//	auth, err := middleware.NewAuthMiddleware(authClient, allowlist, logger, authHist, accessHist, tracer)
 //
 // Apply it to protected routes:
 //

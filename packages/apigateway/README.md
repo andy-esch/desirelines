@@ -209,11 +209,11 @@ POSTGRES_CONNECTION_STRING=postgresql://user:pass@host:port/db?application_name=
 
 # Authentication (Firebase)
 GCP_PROJECT_ID=your-project-id     # Google Cloud project ID (or GOOGLE_CLOUD_PROJECT)
-# For local development with Firebase emulator:
+# Required for local development (boot fails without it), the Firebase emulator:
 FIREBASE_AUTH_EMULATOR_HOST=localhost:9099
 
 # Operational readiness
-ENVIRONMENT=local                 # local (also the default), dev, or prod
+ENVIRONMENT=local                 # local (the default, except on Cloud Run), dev, or prod
 # Required in dev/prod; omitted in local development:
 # READINESS_AUDIENCE=https://desirelines.andyes.ch/api/ready  # Exact OIDC aud claim
 # READINESS_CALLER_SUBJECT=123456789012345678901  # Service account's immutable numeric ID

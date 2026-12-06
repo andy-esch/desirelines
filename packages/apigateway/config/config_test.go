@@ -9,22 +9,29 @@ import (
 
 func TestParseEnvironment(t *testing.T) {
 	cases := []struct {
-		in     string
-		want   Environment
-		wantOK bool
+		in         string
+		onCloudRun bool
+		want       Environment
+		wantOK     bool
 	}{
-		{"", EnvLocal, true},
-		{"local", EnvLocal, true},
-		{"dev", EnvDev, true},
-		{"prod", EnvProd, true},
-		{"production", "", false}, // typo guard — must not silently map to prod
-		{"PROD", "", false},       // case-sensitive
-		{"prouction", "", false},  // typo guard
-		{"staging", "", false},    // unknown env
+		{"", false, EnvLocal, true},
+		{"local", false, EnvLocal, true},
+		{"dev", false, EnvDev, true},
+		{"prod", false, EnvProd, true},
+		{"production", false, "", false}, // typo guard: must not silently map to prod
+		{"PROD", false, "", false},       // case-sensitive
+		{"prouction", false, "", false},  // typo guard
+		{"staging", false, "", false},    // unknown env
+		// On Cloud Run the local posture is never valid, set or defaulted.
+		{"", true, "", false},
+		{"local", true, "", false},
+		{"dev", true, EnvDev, true},
+		{"prod", true, EnvProd, true},
+		{"staging", true, "", false},
 	}
 	for _, tc := range cases {
-		t.Run(tc.in, func(t *testing.T) {
-			got, err := parseEnvironment(tc.in)
+		t.Run(fmt.Sprintf("%q/cloudrun=%v", tc.in, tc.onCloudRun), func(t *testing.T) {
+			got, err := parseEnvironment(tc.in, tc.onCloudRun)
 			if tc.wantOK && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -35,6 +42,19 @@ func TestParseEnvironment(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadConfig_RefusesLocalPostureOnCloudRun(t *testing.T) {
+	setMinimumLocalEnv(t)
+	t.Setenv("K_SERVICE", "desirelines-api-gateway")
+
+	for _, env := range []string{"", "local"} {
+		t.Setenv("ENVIRONMENT", env)
+		_, err := LoadConfig()
+		if err == nil || !strings.Contains(err.Error(), "K_SERVICE is set") {
+			t.Errorf("ENVIRONMENT=%q on Cloud Run: LoadConfig() error = %v, want refusal", env, err)
+		}
 	}
 }
 
@@ -140,6 +160,7 @@ func setMinimumLocalEnv(t *testing.T) {
 	t.Setenv("FRONTEND_URL", "http://localhost:5173")
 	t.Setenv("AUTH_CALLBACK_URL", "http://localhost:8084/api/auth/callback")
 	t.Setenv("ENVIRONMENT", "local")
+	t.Setenv("K_SERVICE", "") // as off Cloud Run, even if the test host sets it
 }
 
 func TestConfig_LogAttrs_OmitsSecrets(t *testing.T) {

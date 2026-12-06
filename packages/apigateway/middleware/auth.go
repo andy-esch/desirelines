@@ -64,8 +64,8 @@ type AccessChecker interface {
 	IsAllowed(ctx context.Context, userID string) (bool, error)
 }
 
-// AuthMiddleware validates Firebase ID tokens, optionally re-checks current
-// allowlist access, and injects the user ID into the request context.
+// AuthMiddleware validates Firebase ID tokens, re-checks current allowlist
+// access, and injects the user ID into the request context.
 type AuthMiddleware struct {
 	verifier  TokenVerifier
 	access    AccessChecker
@@ -74,43 +74,39 @@ type AuthMiddleware struct {
 	// accessHistogram times the allowlist re-check. Separate from `histogram`
 	// (Firebase verification) because the two answer different questions and a
 	// shared instrument would blur a slow allowlist into token-verify latency.
-	// Nil when there is no access checker, or from callers that don't meter.
+	// Nil from callers that don't meter.
 	accessHistogram metric.Float64Histogram
 	tracer          otelTrace.Tracer
 }
 
-// NewAuthMiddleware creates authentication middleware with a pre-initialized token verifier.
-// The Firebase app and auth client should be initialized in main.go and passed here.
+// NewAuthMiddleware creates authentication middleware from a pre-initialized
+// token verifier (the Firebase auth client) and the checker that re-authorizes
+// every verified user on each request. Both are required: there is no mode
+// that authenticates without authorizing, so a missing checker fails at
+// construction instead of letting every verified user through.
 //
-// The tracer is used to emit an `auth.verify_id_token` span around the
-// Firebase token verification call. Pass nil to disable (span no-ops);
-// production callers thread providers.Tracer through from the OTel setup.
-func NewAuthMiddleware(verifier TokenVerifier, logger *slog.Logger, histogram metric.Float64Histogram, tracer otelTrace.Tracer) *AuthMiddleware {
-	return newAuthMiddleware(verifier, nil, logger, histogram, tracer)
-}
-
-// NewAuthMiddlewareWithAccessCheck creates authentication middleware that also
-// re-checks the user's current authorization after token verification. Production
-// and local composition roots should use this constructor; the shorter constructor
-// remains useful for focused verifier tests and examples.
-func NewAuthMiddlewareWithAccessCheck(verifier TokenVerifier, access AccessChecker, logger *slog.Logger, histogram, accessHistogram metric.Float64Histogram, tracer otelTrace.Tracer) *AuthMiddleware {
-	m := newAuthMiddleware(verifier, access, logger, histogram, tracer)
-	m.accessHistogram = accessHistogram
-	return m
-}
-
-func newAuthMiddleware(verifier TokenVerifier, access AccessChecker, logger *slog.Logger, histogram metric.Float64Histogram, tracer otelTrace.Tracer) *AuthMiddleware {
+// The histograms time token verification and the access check; pass nil for
+// either to skip metering. The tracer emits `auth.verify_id_token` and
+// `auth.check_access` spans; pass nil to disable (spans no-op).
+func NewAuthMiddleware(verifier TokenVerifier, access AccessChecker, logger *slog.Logger, histogram, accessHistogram metric.Float64Histogram, tracer otelTrace.Tracer) (*AuthMiddleware, error) {
+	if verifier == nil {
+		return nil, errors.New("auth middleware: token verifier is required")
+	}
+	if access == nil {
+		return nil, errors.New("auth middleware: access checker is required")
+	}
 	if tracer == nil {
 		tracer = tracenoop.NewTracerProvider().Tracer("")
 	}
 	logger.Info("Auth middleware initialized successfully")
 	return &AuthMiddleware{
-		verifier:  verifier,
-		access:    access,
-		logger:    logger,
-		histogram: histogram,
-		tracer:    tracer,
-	}
+		verifier:        verifier,
+		access:          access,
+		logger:          logger,
+		histogram:       histogram,
+		accessHistogram: accessHistogram,
+		tracer:          tracer,
+	}, nil
 }
 
 // Middleware is the HTTP middleware function that validates authentication.
@@ -163,29 +159,26 @@ func (m *AuthMiddleware) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		if m.access != nil {
-			accessCtx, cancel := context.WithTimeout(r.Context(), accessCheckTimeout)
-			// Span + histogram pairing, matching auth.verify_id_token above: the
-			// span shows one request's latency, the histogram gives the
-			// alertable time-series. The check was previously traced only, so a
-			// degraded allowlist backend had no metric to alert on.
-			spanCtx, accessSpanDone := otel.StartSpan(accessCtx, m.tracer, "auth.check_access")
-			accessDone := otel.RecordDuration(spanCtx, m.accessHistogram)
-			allowed, accessErr := m.access.IsAllowed(spanCtx, token.UID)
-			accessDone(accessErr)
-			accessSpanDone(accessErr)
-			cancel()
-			if accessErr != nil {
-				m.logger.Error("Auth: Access check failed", "error", accessErr, "uid", token.UID)
-				apierrors.WriteCoded(w, r, m.logger, http.StatusServiceUnavailable,
-					"AUTHORIZATION_UNAVAILABLE", "Authorization temporarily unavailable", "access check failed")
-				return
-			}
-			if !allowed {
-				m.logger.Warn("Auth: User no longer authorized", "uid", token.UID)
-				apierrors.WriteError(w, r, apierrors.ErrForbidden, m.logger)
-				return
-			}
+		accessCtx, cancel := context.WithTimeout(r.Context(), accessCheckTimeout)
+		// Span + histogram pairing, matching auth.verify_id_token above: the
+		// span shows one request's latency, the histogram gives the alertable
+		// time-series for a degraded allowlist backend.
+		spanCtx, accessSpanDone := otel.StartSpan(accessCtx, m.tracer, "auth.check_access")
+		accessDone := otel.RecordDuration(spanCtx, m.accessHistogram)
+		allowed, accessErr := m.access.IsAllowed(spanCtx, token.UID)
+		accessDone(accessErr)
+		accessSpanDone(accessErr)
+		cancel()
+		if accessErr != nil {
+			m.logger.Error("Auth: Access check failed", "error", accessErr, "uid", token.UID)
+			apierrors.WriteCoded(w, r, m.logger, http.StatusServiceUnavailable,
+				"AUTHORIZATION_UNAVAILABLE", "Authorization temporarily unavailable", "access check failed")
+			return
+		}
+		if !allowed {
+			m.logger.Warn("Auth: User no longer authorized", "uid", token.UID)
+			apierrors.WriteError(w, r, apierrors.ErrForbidden, m.logger)
+			return
 		}
 
 		// Token verified — inject UID into context and proceed. We base

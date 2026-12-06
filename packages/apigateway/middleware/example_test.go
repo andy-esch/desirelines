@@ -49,7 +49,7 @@ func Example_authMiddlewareSetup() {
 	})
 
 	// In production, you would use:
-	// auth := middleware.NewAuthMiddleware(authClient, []string{"user@example.com"}, logger)
+	// auth, err := middleware.NewAuthMiddleware(authClient, allowlist, logger, nil, nil, nil)
 	// r.Route("/api", func(r chi.Router) {
 	//     r.Use(auth.Middleware)
 	//     r.Get("/activities", handleActivities)
