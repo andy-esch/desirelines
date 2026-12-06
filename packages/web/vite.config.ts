@@ -310,6 +310,12 @@ export default defineConfig(({ mode }) => {
           // Exclude generated protobuf code - machine-generated, tested via usage
           "src/types/generated/**",
         ],
+        thresholds: {
+          statements: 77,
+          branches: 63,
+          functions: 80,
+          lines: 85,
+        },
       },
     },
   };
