@@ -12,12 +12,14 @@ variable "project_name" {
 }
 
 variable "environment" {
-  description = "Environment name (local, dev, prod)"
+  description = "Environment name (dev, prod)"
   type        = string
 
+  # The api-gateway refuses ENVIRONMENT=local on Cloud Run, so a "local"
+  # deploy would only produce a revision that never boots.
   validation {
-    condition     = contains(["local", "dev", "prod"], var.environment)
-    error_message = "Environment must be one of: local, dev, prod."
+    condition     = contains(["dev", "prod"], var.environment)
+    error_message = "Environment must be one of: dev, prod."
   }
 }
 
