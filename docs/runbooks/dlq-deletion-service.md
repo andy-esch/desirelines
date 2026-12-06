@@ -26,3 +26,30 @@ missing or unsupported binding attributes. The consumer checks the body and
 registry on delivery. Confirm cleanup across PostgreSQL, BigQuery and Firestore
 after replay. See [Python readiness failures](python-readiness-failing.md) if
 the service is unhealthy.
+
+## Recover a pending cleanup receipt
+
+In the affected environment, open the `desirelines-user-configs` Firestore
+database and inspect `deauthorization_cleanup_pending`. Each document records
+cleanup the consumer already started. Use the document ID as the UID and copy
+its `subject` and `generation`. Review the deletion logs and resolve the store
+failure. If the original message is still on the DLQ, use the replay above.
+
+If the original message is unrecoverable, confirm the V2 consumer is serving in
+the same project and both `provider_accounts/strava:<subject>` and
+`users/<uid>/connections/strava` are absent. If the receipt is missing,
+malformed, or coexists with either registry document, stop for owner review.
+
+Publish one message to `desirelines_deauth_events` in that project. Use the
+[V2 ownership attributes](../guides/deauthorization-cleanup.md), taking the UID,
+subject, and generation from the receipt. Add a fresh UUID as `correlation_id`
+for log lookup. Replace `123` with the exact, unquoted subject in the message
+body. [Publish message with attributes](https://docs.cloud.google.com/pubsub/docs/publisher#use_attributes_to_publish_a_message)
+
+```json
+{"object_type":"athlete","aspect_type":"update","owner_id":123}
+```
+
+Use the correlation ID to confirm successful cleanup in the deletion service
+logs and verify the receipt disappeared. The consumer clears it after success.
+Leave a remaining receipt in place and investigate the failure before retrying.
