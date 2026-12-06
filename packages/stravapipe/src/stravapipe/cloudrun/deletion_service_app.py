@@ -389,7 +389,7 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
     except HTTPException:
         raise
     except ConnectionConflictError as err:
-        logger.warning("Deauthorization ownership conflicts with the registry")
+        logger.warning("Deauthorization ownership conflict (%s)", err)
         raise HTTPException(409, "Deauthorization ownership conflict") from err
     except Exception as err:
         logger.exception("Unexpected error")

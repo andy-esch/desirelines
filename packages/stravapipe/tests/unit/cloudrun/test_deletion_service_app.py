@@ -330,7 +330,7 @@ class TestDeauthEndpoint:
         [("1", 409, False), ("2", 409, False), ("2", 200, True)],
     )
     def test_ownership_check_precedes_all_writes(
-        self, client, mock_services, version, status, whole_second
+        self, client, mock_services, caplog, version, status, whole_second
     ):
         if status == 409:
             mock_services["verify_owner"].side_effect = ConnectionConflictError(
@@ -349,7 +349,10 @@ class TestDeauthEndpoint:
             json=make_pubsub_body(_make_deauth_payload(), attributes=attributes),
         )
         assert response.status_code == status
-        if status == 200:
+        if status == 409:
+            assert response.json()["detail"] == "Deauthorization ownership conflict"
+            assert "Deauthorization ownership conflict (remapped)" in caplog.messages
+        else:
             assert response.json()["status"] == "skipped"
         mock_services["verify_owner"].assert_called_once_with(
             mock_services["firestore_client"],
