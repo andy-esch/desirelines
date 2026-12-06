@@ -55,10 +55,11 @@ preserves the captured binding.
 ## Deployment and rollback
 
 Verify V2 consumer and replay support in each environment before switching the
-dispatcher from V1. After V2 publication starts, any rollback must retain support
-for V2 deliveries on the source subscription and DLQ, even if the dispatcher
-returns to V1. Triage unresolved messages using the
-[deletion DLQ runbook](../runbooks/dlq-deletion-service.md).
+dispatcher from V1. Triage unresolved messages and review receipt recovery in
+the [deletion DLQ runbook](../runbooks/dlq-deletion-service.md).
+
+After V2 publication starts, any rollback must retain support for V2 deliveries
+on the source subscription and DLQ, even if the dispatcher returns to V1.
 
 Strava deauthorization still triggers full-account cleanup. Before enabling
 independent enrollment or reconnect, gate claims on pending cleanup, fence
