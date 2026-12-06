@@ -34,7 +34,7 @@
 //
 //  1. Extract Bearer token from Authorization header
 //  2. Verify token with Firebase Admin SDK
-//  3. Re-check the athlete allowlist (when configured)
+//  3. Re-check the athlete allowlist (required; see [NewAuthMiddleware])
 //  4. Inject UID into request context
 //
 // # Failure Reason Codes
