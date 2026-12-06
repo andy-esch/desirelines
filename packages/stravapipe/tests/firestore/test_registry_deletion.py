@@ -60,7 +60,10 @@ def test_deletion_is_idempotent_and_preserves_other_owner(client: Client) -> Non
 def _generation(client: Client, subject: str) -> str:
     snapshot = client.document(f"provider_accounts/strava:{subject}").get()
     assert snapshot.create_time is not None
-    return str(snapshot.create_time.rfc3339()).replace(".000000Z", "Z")
+    stamp = snapshot.create_time.timestamp_pb().ToJsonString().removesuffix("Z")
+    seconds, _, fraction = stamp.partition(".")
+    fraction = fraction.rstrip("0")
+    return f"{seconds}.{fraction}Z" if fraction else f"{seconds}Z"
 
 
 def test_v2_partial_cleanup_resumes_from_its_receipt(client: Client) -> None:
@@ -84,6 +87,13 @@ def test_v2_partial_cleanup_resumes_from_its_receipt(client: Client) -> None:
         )
 
     assert verify_deletion_owner(client, "app-user", "111", generation=generation)
+    assert (
+        delete_user_documents(
+            client, "app-user", "111", generation=generation, retry_pending=True
+        )
+        == 0
+    )
+    assert receipt.get().exists
     assert delete_user_documents(client, "app-user", "111", generation=generation) == 0
     assert not receipt.get().exists
     # A lost ACK after completion has no authority to perform another purge.
@@ -107,12 +117,17 @@ def test_v2_pending_receipt_cannot_authorize_cleanup_of_replacement(
     )
     # Install a replacement directly to exercise a race or manual repair.
     seed(client, "app-user", "111")
-    assert _generation(client, "111") != old_generation
+    replacement_generation = _generation(client, "111")
+    assert replacement_generation != old_generation
 
     with pytest.raises(ConnectionConflictError, match="connection generation"):
         verify_deletion_owner(client, "app-user", "111", generation=old_generation)
     with pytest.raises(ConnectionConflictError, match="connection generation"):
         delete_user_documents(client, "app-user", "111", generation=old_generation)
+    with pytest.raises(ConnectionConflictError, match="pending cleanup"):
+        verify_deletion_owner(
+            client, "app-user", "111", generation=replacement_generation
+        )
     assert client.document("users/app-user/private/strava_tokens").get().exists
     assert client.document("allowlist/app-user").get().exists
 

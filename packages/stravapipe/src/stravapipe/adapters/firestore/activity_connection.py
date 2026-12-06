@@ -5,6 +5,7 @@ import re
 from typing import Any, cast
 from unicodedata import category
 
+from google.api_core.datetime_helpers import DatetimeWithNanoseconds
 from google.cloud.firestore_v1 import Client, Transaction, transactional
 from google.cloud.firestore_v1.document import DocumentReference
 
@@ -43,6 +44,19 @@ def lookup_key(subject: str) -> str:
     ):
         raise ValueError("Strava subject must be a canonical positive int64")
     return f"{PROVIDER}:{subject}"
+
+
+def _format_generation(created_at: DatetimeWithNanoseconds) -> str:
+    # The SDK pads whole seconds, while Go's RFC3339Nano omits them.
+    stamp = cast(str, created_at.rfc3339())  # type: ignore[no-untyped-call]
+    return stamp.replace(".000000Z", "Z")
+
+
+def validate_generation(generation: str) -> None:
+    """Require the canonical timestamp used by the registry and dispatcher."""
+    created_at = DatetimeWithNanoseconds.from_rfc3339(generation)  # type: ignore[no-untyped-call]
+    if _format_generation(created_at) != generation:
+        raise ValueError("invalid activity connection generation")
 
 
 @dataclass(frozen=True)
@@ -177,11 +191,7 @@ def _owned_registry_refs(
                 )
             if ref is lookup and generation is not None:
                 created_at = snapshot.create_time
-                # The SDK pads whole seconds, while Go's RFC3339Nano omits them.
-                if (
-                    created_at is None
-                    or created_at.rfc3339().replace(".000000Z", "Z") != generation
-                ):
+                if created_at is None or _format_generation(created_at) != generation:
                     raise ConnectionConflictError(
                         "deletion conflicts with the connection generation"
                     )

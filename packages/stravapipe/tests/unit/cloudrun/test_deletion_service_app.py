@@ -305,6 +305,11 @@ class TestDeauthEndpoint:
                 "deletion_owner_version": "2",
                 "deletion_owner_generation": "2026-02-30T00:00:00Z",
             },
+            {
+                **_ownership(),
+                "deletion_owner_version": "2",
+                "deletion_owner_generation": "2026-10-02T00:00:00.123456780Z",
+            },
             {**_ownership(), "deletion_owner_provider": "other"},
         ],
     )
@@ -321,10 +326,11 @@ class TestDeauthEndpoint:
         mock_services["purge"].assert_not_called()
 
     @pytest.mark.parametrize(
-        ("version", "status"), [("1", 409), ("2", 409), ("2", 200)]
+        ("version", "status", "whole_second"),
+        [("1", 409, False), ("2", 409, False), ("2", 200, True)],
     )
     def test_ownership_check_precedes_all_writes(
-        self, client, mock_services, version, status
+        self, client, mock_services, version, status, whole_second
     ):
         if status == 409:
             mock_services["verify_owner"].side_effect = ConnectionConflictError(
@@ -335,6 +341,8 @@ class TestDeauthEndpoint:
         attributes = _ownership()
         if version == "2":
             attributes.update(_contract_fixture()["v2_overrides"])
+        if whole_second:
+            attributes["deletion_owner_generation"] = "2026-10-02T00:00:00Z"
         response = client.post(
             "/",
             headers=make_cloudevent_headers(),

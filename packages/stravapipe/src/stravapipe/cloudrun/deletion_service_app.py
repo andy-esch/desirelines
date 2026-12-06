@@ -1,29 +1,11 @@
-"""FastAPI application for the user deletion Cloud Run service.
+"""Consume athlete deauthorization events and purge the captured owner's data.
 
-See docs/guides/deauthorization-cleanup.md for cleanup scope and timing.
-
-Triggered by deauth events on the deauth_events Pub/Sub topic. When a user
-disconnects the app from Strava, this service deletes their data from all
-stores:
-
-- PostgreSQL: activities + routes (CASCADE)
-- BigQuery: delete from activities, activities_staging and activities_live.
-  The deletion record is the log line, not a retained copy of the data.
-- Firestore: OAuth tokens, user profile, config, admission and registry records
-
-All deletions are idempotent. On partial failure, returns 500 to trigger
-Pub/Sub retry via dead-letter redelivery.
-
-Does NOT use handle_webhook_cloudevent() since that function hardcodes
-object_type == ACTIVITY routing. This service handles athlete deauth events
-with a simpler flow: validate the captured owner → delete from all stores.
+See docs/guides/deauthorization-cleanup.md for scope, retries and rollout.
 """
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
-import re
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -37,6 +19,7 @@ from stravapipe.adapters.firestore.activity_connection import (
     ConnectionConflictError,
     delete_user_documents,
     lookup_key,
+    validate_generation,
     validate_uid,
     verify_deletion_owner,
 )
@@ -69,9 +52,6 @@ from stravapipe.shared.tracing import (
 )
 
 logger = setup_logging(__name__)
-_GENERATION = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{0,8}[1-9])?Z", re.ASCII
-)
 
 
 @dataclass
@@ -98,15 +78,7 @@ def _try_delete_step(
     store_name: str,
     work: Callable[[], None],
 ) -> None:
-    """Run one per-store deletion step with the shared span/duration/error frame.
-
-    Each store deletion follows the same shape: open a span tagged with
-    `deletion.<store>`, time it on the deletion histogram, run the store-
-    specific work, and on failure record the error onto the shared
-    DeletionResult so downstream stores still get a chance to run. Pulled out
-    of handle_deauth_event so the orchestrator stays under ruff's branch /
-    statement caps and per-store logic is unit-testable in isolation.
-    """
+    """Trace and time a store's cleanup, recording failures for retry."""
     try:
         with (
             record_span(
@@ -124,9 +96,7 @@ def _try_delete_step(
 
 @dataclass
 class _DeletionDeps:
-    """Bundles the per-store clients + telemetry handles needed by
-    _delete_all_stores. Exists only to keep the orchestrator's signature
-    short — there's no behavior here."""
+    """Store clients and telemetry for cleanup."""
 
     session_factory: sessionmaker[Session]
     bq_service: BQUserDeletionService
@@ -195,16 +165,14 @@ def _captured_owner(req: PubSubRequestContext) -> tuple[str, str, str | None]:
     if version not in {"1", "2"} or attrs.get("deletion_owner_provider") != PROVIDER:
         raise HTTPException(422, "Unsupported deauthorization ownership")
     if (version == "1" and generation is not None) or (
-        version == "2"
-        and (generation is None or _GENERATION.fullmatch(generation) is None)
+        version == "2" and generation is None
     ):
         raise HTTPException(422, "Invalid deauthorization generation")
     try:
         validate_uid(uid)
         lookup_key(subject)
         if generation is not None:
-            # Validate the date and preserve the original nanosecond string.
-            datetime.fromisoformat(generation)
+            validate_generation(generation)
     except ValueError as error:
         raise HTTPException(
             422, "Missing or invalid deauthorization ownership"
@@ -312,12 +280,7 @@ async def ready(request: Request) -> JSONResponse:
 
 @app.post("/")
 async def handle_deauth_event(request: Request) -> UserDeletionResponse:
-    """Handle deauth event from Pub/Sub.
-
-    Deletes user data from all stores. Proceeds through all stores even if
-    one fails — all deletions are idempotent, so retries are safe.
-    If any deletion fails, raises 500 to trigger Pub/Sub retry.
-    """
+    """Check the captured owner and retry incomplete cleanup via Pub/Sub."""
 
     try:
         # bootstrap_pubsub_request sets a fallback correlation_id on the
@@ -330,12 +293,7 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
 
         tracer = request.app.state.tracer
 
-        # IMPORTANT: The span must wrap ALL log statements below. The
-        # google-cloud-logging library reads the active OTel span and
-        # populates trace/spanId/traceSampled on each log entry. Logs
-        # emitted outside this block will not be linked to the trace in
-        # Cloud Trace and will be invisible when viewing "Show logs" on
-        # a trace. If you add new log lines, keep them inside this span.
+        # Cloud Logging uses the active span to link entries to the trace.
         with record_span(
             tracer,
             "deletion.process",
@@ -359,9 +317,7 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                 subject,
                 generation=generation,
             ):
-                logger.info(
-                    "No active generation or pending receipt for deauthorization"
-                )
+                logger.info("No registry pair or retry receipt for deauthorization")
                 return UserDeletionResponse(
                     status=ResponseStatus.SKIPPED,
                     correlation_id=correlation_id,
