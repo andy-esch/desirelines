@@ -13,6 +13,9 @@ go test ./...
 export POSTGRES_CONNECTION_STRING="postgresql://..."
 export ALLOWED_ORIGINS="http://localhost:3000"
 export GCP_PROJECT_ID="your-project-id"  # or GOOGLE_CLOUD_PROJECT
+export FRONTEND_URL="http://localhost:3000"
+export AUTH_CALLBACK_URL="http://localhost:8084/api/auth/callback"
+export FIREBASE_AUTH_EMULATOR_HOST="localhost:9099"  # required: boot fails without auth
 go run ./cmd/apigateway
 
 # Build
@@ -209,11 +212,11 @@ POSTGRES_CONNECTION_STRING=postgresql://user:pass@host:port/db?application_name=
 
 # Authentication (Firebase)
 GCP_PROJECT_ID=your-project-id     # Google Cloud project ID (or GOOGLE_CLOUD_PROJECT)
-# For local development with Firebase emulator:
+# Required for local development (boot fails without it), the Firebase emulator:
 FIREBASE_AUTH_EMULATOR_HOST=localhost:9099
 
 # Operational readiness
-ENVIRONMENT=local                 # local (also the default), dev, or prod
+ENVIRONMENT=local                 # local (the default, except on Cloud Run), dev, or prod
 # Required in dev/prod; omitted in local development:
 # READINESS_AUDIENCE=https://desirelines.andyes.ch/api/ready  # Exact OIDC aud claim
 # READINESS_CALLER_SUBJECT=123456789012345678901  # Service account's immutable numeric ID

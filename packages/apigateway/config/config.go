@@ -54,7 +54,8 @@ const (
 type Environment string
 
 const (
-	// EnvLocal is the local development environment (also returned for empty ENVIRONMENT).
+	// EnvLocal is the local development environment (also returned for an
+	// empty ENVIRONMENT, except on Cloud Run).
 	EnvLocal Environment = "local"
 	// EnvDev is the Cloud Run dev environment.
 	EnvDev Environment = "dev"
@@ -71,24 +72,64 @@ func (e Environment) IsLocal() bool { return e == EnvLocal }
 // Cloud Run service. False for local and dev.
 func (e Environment) IsProduction() bool { return e == EnvProd }
 
-// parseEnvironment validates the ENVIRONMENT env var. Empty string
-// is accepted as EnvLocal to avoid forcing local devs to set the
-// var explicitly. Any other unknown value returns an error so
-// typos like "prouction" fail boot rather than silently behaving
-// as if production.
-func parseEnvironment(s string) (Environment, error) {
-	switch s {
-	case "", string(EnvLocal):
-		return EnvLocal, nil
-	case string(EnvDev):
+// parseEnvironment validates the ENVIRONMENT env var. Any unknown value
+// returns an error so typos like "prouction" fail boot rather than silently
+// behaving as if production.
+//
+// Off Cloud Run, an empty value is accepted as EnvLocal so local devs needn't
+// set the var. On Cloud Run (onCloudRun) only dev and prod are accepted: the
+// local posture relaxes CORS, cookies, auth and the database TLS check, so a
+// deployed service that lost its ENVIRONMENT value must fail boot instead.
+func parseEnvironment(s string, onCloudRun bool) (Environment, error) {
+	switch {
+	case s == string(EnvDev):
 		return EnvDev, nil
-	case string(EnvProd):
+	case s == string(EnvProd):
 		return EnvProd, nil
+	case onCloudRun:
+		return "", fmt.Errorf(
+			"invalid ENVIRONMENT %q on Cloud Run (K_SERVICE is set): expected %q or %q",
+			s, EnvDev, EnvProd)
+	case s == "" || s == string(EnvLocal):
+		return EnvLocal, nil
 	default:
 		return "", fmt.Errorf(
 			"invalid ENVIRONMENT %q (expected one of: %q, %q, %q, or empty)",
 			s, EnvLocal, EnvDev, EnvProd)
 	}
+}
+
+// loadEnvironment reads ENVIRONMENT and refuses the combinations that would
+// start a deployed service with local behavior or against an emulator.
+func loadEnvironment() (Environment, error) {
+	// Cloud Run sets K_SERVICE on every service revision; local runs never do.
+	env, err := parseEnvironment(os.Getenv("ENVIRONMENT"), os.Getenv("K_SERVICE") != "")
+	if err != nil {
+		return "", err
+	}
+	if emuErr := rejectEmulatorsOutsideLocal(env); emuErr != nil {
+		return "", emuErr
+	}
+	return env, nil
+}
+
+// emulatorHostVars are the emulator switches honored by the SDKs the gateway
+// uses. Each one silently redirects its SDK, and the Firebase Auth emulator
+// mode also skips ID token signature checks.
+var emulatorHostVars = []string{"FIREBASE_AUTH_EMULATOR_HOST", "FIRESTORE_EMULATOR_HOST"}
+
+// rejectEmulatorsOutsideLocal fails boot when a dev or prod service would
+// start against an emulator, for example from an env block copied from local.
+func rejectEmulatorsOutsideLocal(env Environment) error {
+	if env.IsLocal() {
+		return nil
+	}
+	for _, key := range emulatorHostVars {
+		if os.Getenv(key) != "" {
+			return fmt.Errorf("%s is set with ENVIRONMENT=%q; emulators are for local development only", key, env)
+		}
+	}
+	return nil
 }
 
 // Config holds non-secret configuration for the API Gateway.
@@ -145,12 +186,13 @@ func LoadConfig() (*Config, error) {
 		return nil, fmt.Errorf("required environment variable GCP_PROJECT_ID or GOOGLE_CLOUD_PROJECT is not set")
 	}
 
-	// FIRESTORE_DATABASE is required in production but optional in local dev
-	// (mock auth store replaces Firestore when ENVIRONMENT is empty).
-	environment, err := parseEnvironment(os.Getenv("ENVIRONMENT"))
+	environment, err := loadEnvironment()
 	if err != nil {
 		return nil, err
 	}
+
+	// FIRESTORE_DATABASE is required in dev and prod but optional in local dev,
+	// where a mock auth store replaces Firestore.
 	firestoreDatabase := os.Getenv("FIRESTORE_DATABASE")
 	if firestoreDatabase == "" && !environment.IsLocal() {
 		return nil, fmt.Errorf("required environment variable FIRESTORE_DATABASE is not set")

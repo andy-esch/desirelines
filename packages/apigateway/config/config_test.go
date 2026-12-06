@@ -9,22 +9,29 @@ import (
 
 func TestParseEnvironment(t *testing.T) {
 	cases := []struct {
-		in     string
-		want   Environment
-		wantOK bool
+		in         string
+		onCloudRun bool
+		want       Environment
+		wantOK     bool
 	}{
-		{"", EnvLocal, true},
-		{"local", EnvLocal, true},
-		{"dev", EnvDev, true},
-		{"prod", EnvProd, true},
-		{"production", "", false}, // typo guard — must not silently map to prod
-		{"PROD", "", false},       // case-sensitive
-		{"prouction", "", false},  // typo guard
-		{"staging", "", false},    // unknown env
+		{"", false, EnvLocal, true},
+		{"local", false, EnvLocal, true},
+		{"dev", false, EnvDev, true},
+		{"prod", false, EnvProd, true},
+		{"production", false, "", false}, // typo guard: must not silently map to prod
+		{"PROD", false, "", false},       // case-sensitive
+		{"prouction", false, "", false},  // typo guard
+		{"staging", false, "", false},    // unknown env
+		// On Cloud Run the local posture is never valid, set or defaulted.
+		{"", true, "", false},
+		{"local", true, "", false},
+		{"dev", true, EnvDev, true},
+		{"prod", true, EnvProd, true},
+		{"staging", true, "", false},
 	}
 	for _, tc := range cases {
-		t.Run(tc.in, func(t *testing.T) {
-			got, err := parseEnvironment(tc.in)
+		t.Run(fmt.Sprintf("%q/cloudrun=%v", tc.in, tc.onCloudRun), func(t *testing.T) {
+			got, err := parseEnvironment(tc.in, tc.onCloudRun)
 			if tc.wantOK && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -33,6 +40,49 @@ func TestParseEnvironment(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadConfig_RefusesLocalPostureOnCloudRun(t *testing.T) {
+	setMinimumLocalEnv(t)
+	t.Setenv("K_SERVICE", "desirelines-api-gateway")
+
+	for _, env := range []string{"", "local"} {
+		t.Setenv("ENVIRONMENT", env)
+		_, err := LoadConfig()
+		if err == nil || !strings.Contains(err.Error(), "K_SERVICE is set") {
+			t.Errorf("ENVIRONMENT=%q on Cloud Run: LoadConfig() error = %v, want refusal", env, err)
+		}
+	}
+}
+
+func TestParseEnvironment_CloudRunErrorOffersOnlyDeployedValues(t *testing.T) {
+	// Following the hint must lead to a bootable value: suggesting "local" or
+	// empty on Cloud Run would just trade one boot failure for another.
+	_, err := parseEnvironment("production", true)
+	if err == nil {
+		t.Fatal("expected an error for ENVIRONMENT=production on Cloud Run")
+	}
+	if msg := err.Error(); strings.Contains(msg, `"local"`) || strings.Contains(msg, "empty") {
+		t.Errorf("Cloud Run error suggests a local value: %v", err)
+	}
+}
+
+func TestLoadConfig_RejectsEmulatorsOutsideLocal(t *testing.T) {
+	for _, key := range emulatorHostVars {
+		t.Run(key, func(t *testing.T) {
+			setDeployedEnv(t, "prod")
+			t.Setenv(key, "localhost:9099")
+			if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), key) {
+				t.Errorf("LoadConfig() with %s in prod: error = %v, want refusal", key, err)
+			}
+
+			setMinimumLocalEnv(t)
+			t.Setenv(key, "localhost:9099")
+			if _, err := LoadConfig(); err != nil {
+				t.Errorf("LoadConfig() with %s in local: unexpected error %v", key, err)
 			}
 		})
 	}
@@ -61,11 +111,7 @@ func TestEnvironment_Predicates(t *testing.T) {
 }
 
 func TestLoadConfig_RequiresReadinessOIDCInDeployedEnvironments(t *testing.T) {
-	t.Setenv("GCP_PROJECT_ID", "test-project")
-	t.Setenv("FIRESTORE_DATABASE", "test-db")
-	t.Setenv("FRONTEND_URL", "https://app.example.com")
-	t.Setenv("AUTH_CALLBACK_URL", "https://app.example.com/api/auth/callback")
-	t.Setenv("ENVIRONMENT", "dev")
+	setDeployedEnv(t, "dev")
 	t.Setenv("READINESS_AUDIENCE", "")
 	t.Setenv("READINESS_CALLER_SUBJECT", "")
 
@@ -90,11 +136,7 @@ func TestLoadConfig_RequiresReadinessOIDCInDeployedEnvironments(t *testing.T) {
 }
 
 func TestLoadConfig_RejectsInvalidReadinessOIDCConfig(t *testing.T) {
-	t.Setenv("GCP_PROJECT_ID", "test-project")
-	t.Setenv("FIRESTORE_DATABASE", "test-db")
-	t.Setenv("FRONTEND_URL", "https://app.example.com")
-	t.Setenv("AUTH_CALLBACK_URL", "https://app.example.com/api/auth/callback")
-	t.Setenv("ENVIRONMENT", "prod")
+	setDeployedEnv(t, "prod")
 	t.Setenv("READINESS_AUDIENCE", "http://insecure.example/ready")
 	t.Setenv("READINESS_CALLER_SUBJECT", "not-numeric")
 
@@ -140,6 +182,24 @@ func setMinimumLocalEnv(t *testing.T) {
 	t.Setenv("FRONTEND_URL", "http://localhost:5173")
 	t.Setenv("AUTH_CALLBACK_URL", "http://localhost:8084/api/auth/callback")
 	t.Setenv("ENVIRONMENT", "local")
+	t.Setenv("K_SERVICE", "") // as off Cloud Run, even if the test host sets it
+}
+
+// setDeployedEnv sets a complete, valid dev or prod configuration with no
+// emulators, so a test can change one variable and see only that effect.
+func setDeployedEnv(t *testing.T, env string) {
+	t.Helper()
+	t.Setenv("GCP_PROJECT_ID", "test-project")
+	t.Setenv("FIRESTORE_DATABASE", "test-db")
+	t.Setenv("FRONTEND_URL", "https://app.example.com")
+	t.Setenv("AUTH_CALLBACK_URL", "https://app.example.com/api/auth/callback")
+	t.Setenv("ENVIRONMENT", env)
+	t.Setenv("READINESS_AUDIENCE", "https://app.example.com/api/ready")
+	t.Setenv("READINESS_CALLER_SUBJECT", "123456789012345678901")
+	t.Setenv("K_SERVICE", "")
+	for _, key := range emulatorHostVars {
+		t.Setenv(key, "")
+	}
 }
 
 func TestConfig_LogAttrs_OmitsSecrets(t *testing.T) {

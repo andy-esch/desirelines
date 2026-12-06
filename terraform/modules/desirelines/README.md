@@ -231,7 +231,7 @@ service-identity or health evidence.
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_dispatcher_webhook_callback_capability_secret_version"></a> [dispatcher\_webhook\_callback\_capability\_secret\_version](#input\_dispatcher\_webhook\_callback\_capability\_secret\_version) | Numeric Google Secret Manager version mounted for the dispatcher webhook callback capability. This exceptional pin coordinates capability rotation with Strava subscription recreation; ordinary runtime secrets continue to use latest. | `string` | n/a | yes |
-| <a name="input_environment"></a> [environment](#input\_environment) | Environment name (local, dev, prod) | `string` | n/a | yes |
+| <a name="input_environment"></a> [environment](#input\_environment) | Environment name (dev, prod) | `string` | n/a | yes |
 | <a name="input_external_artifact_registry"></a> [external\_artifact\_registry](#input\_external\_artifact\_registry) | Artifact Registry URL for container images. Format: REGION-docker.pkg.dev/PROJECT\_ID/REPO\_NAME | `string` | n/a | yes |
 | <a name="input_gcp_project_id"></a> [gcp\_project\_id](#input\_gcp\_project\_id) | Google Cloud Project ID | `string` | n/a | yes |
 | <a name="input_gcp_project_number"></a> [gcp\_project\_number](#input\_gcp\_project\_number) | Google Cloud Project Number (needed for service account IAM) | `string` | n/a | yes |
