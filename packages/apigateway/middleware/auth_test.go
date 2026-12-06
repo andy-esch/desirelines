@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	otelTrace "go.opentelemetry.io/otel/trace"
 )
 
 // MockTokenVerifier implements TokenVerifier interface
@@ -35,6 +37,32 @@ func (m *MockAccessChecker) IsAllowed(_ context.Context, userID string) (bool, e
 func (m *MockTokenVerifier) VerifyIDToken(ctx context.Context, idToken string) (*auth.Token, error) {
 	m.Called = true
 	return m.Token, m.VerifyErr
+}
+
+// newAllowAllMiddleware builds middleware whose access check always allows,
+// for tests about token handling rather than authorization.
+func newAllowAllMiddleware(t *testing.T, verifier TokenVerifier, logger *slog.Logger, tracer otelTrace.Tracer) *AuthMiddleware {
+	t.Helper()
+	am, err := NewAuthMiddleware(verifier, &MockAccessChecker{Allowed: true}, logger, nil, nil, tracer)
+	if err != nil {
+		t.Fatalf("NewAuthMiddleware: %v", err)
+	}
+	return am
+}
+
+func TestNewAuthMiddleware_RequiresVerifierAndAccessChecker(t *testing.T) {
+	logger := gcplog.NewNoOpLogger()
+	verifier := &MockTokenVerifier{}
+	checker := &MockAccessChecker{Allowed: true}
+
+	if _, err := NewAuthMiddleware(verifier, nil, logger, nil, nil, nil); err == nil ||
+		!strings.Contains(err.Error(), "access checker is required") {
+		t.Errorf("nil access checker: error = %v, want refusal", err)
+	}
+	if _, err := NewAuthMiddleware(nil, checker, logger, nil, nil, nil); err == nil ||
+		!strings.Contains(err.Error(), "token verifier is required") {
+		t.Errorf("nil verifier: error = %v, want refusal", err)
+	}
 }
 
 func TestAuthMiddleware(t *testing.T) {
@@ -92,7 +120,7 @@ func TestAuthMiddleware(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			am := NewAuthMiddleware(tt.mockVerifier, logger, nil, nil)
+			am := newAllowAllMiddleware(t, tt.mockVerifier, logger, nil)
 
 			// Create a dummy handler that returns 200 OK
 			nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +149,7 @@ func TestAuthMiddleware(t *testing.T) {
 func TestAuthMiddleware_BlankTokenNotSentToFirebase(t *testing.T) {
 	logger := gcplog.NewNoOpLogger()
 	verifier := &MockTokenVerifier{}
-	am := NewAuthMiddleware(verifier, logger, nil, nil)
+	am := newAllowAllMiddleware(t, verifier, logger, nil)
 	handler := am.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -142,7 +170,7 @@ func TestAuthMiddleware_BlankTokenNotSentToFirebase(t *testing.T) {
 func TestAuthMiddleware_RejectsOversizedTokenBeforeFirebase(t *testing.T) {
 	logger := gcplog.NewNoOpLogger()
 	verifier := &MockTokenVerifier{}
-	am := NewAuthMiddleware(verifier, logger, nil, nil)
+	am := newAllowAllMiddleware(t, verifier, logger, nil)
 	handler := am.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -178,7 +206,10 @@ func TestAuthMiddleware_AccessCheck(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			nextCalled := false
-			am := NewAuthMiddlewareWithAccessCheck(verifier, tt.checker, logger, nil, nil, nil)
+			am, err := NewAuthMiddleware(verifier, tt.checker, logger, nil, nil, nil)
+			if err != nil {
+				t.Fatalf("NewAuthMiddleware: %v", err)
+			}
 			handler := am.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				nextCalled = true
 				w.WriteHeader(http.StatusOK)
@@ -205,7 +236,7 @@ func TestAuthMiddleware_AccessCheck(t *testing.T) {
 func TestAuthMiddleware_RejectsMalformedVerifiedToken(t *testing.T) {
 	logger := gcplog.NewNoOpLogger()
 	verifier := &MockTokenVerifier{}
-	am := NewAuthMiddleware(verifier, logger, nil, nil)
+	am := newAllowAllMiddleware(t, verifier, logger, nil)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Set("Authorization", "Bearer valid-looking-token")
 	w := httptest.NewRecorder()
@@ -231,7 +262,7 @@ func TestAuthMiddleware_InjectsUserID(t *testing.T) {
 		},
 	}
 
-	am := NewAuthMiddleware(verifier, logger, nil, nil)
+	am := newAllowAllMiddleware(t, verifier, logger, nil)
 
 	var capturedUID string
 	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -271,7 +302,7 @@ func TestAuthMiddleware_StampsEnduserIDOnSpan(t *testing.T) {
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 	tracer := tp.Tracer("test")
 
-	am := NewAuthMiddleware(verifier, logger, nil, tracer)
+	am := newAllowAllMiddleware(t, verifier, logger, tracer)
 
 	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -294,14 +325,15 @@ func TestAuthMiddleware_StampsEnduserIDOnSpan(t *testing.T) {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
 
-	// We expect two ended spans: the test-server-span (parent) and the
-	// auth.verify_id_token span (child) emitted by the middleware. Find the
-	// server span by name and assert the enduser.id stamp lives on it — the
-	// stamp must persist on the request-level span so downstream filtering by
-	// `enduser.id=<uid>` finds every operation in the request.
+	// We expect three ended spans: the test-server-span (parent) and the
+	// auth.verify_id_token and auth.check_access spans (children) emitted by
+	// the middleware. Find the server span by name and assert the enduser.id
+	// stamp lives on it. The stamp must persist on the request-level span so
+	// downstream filtering by `enduser.id=<uid>` finds every operation in the
+	// request.
 	ended := sr.Ended()
-	if len(ended) != 2 {
-		t.Fatalf("expected 2 ended spans (server + auth), got %d", len(ended))
+	if len(ended) != 3 {
+		t.Fatalf("expected 3 ended spans (server + verify + access), got %d", len(ended))
 	}
 	var serverSpan sdktrace.ReadOnlySpan
 	names := make([]string, len(ended))
@@ -339,7 +371,7 @@ func TestAuthMiddleware_EmitsVerifySpan(t *testing.T) {
 	sr := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 	tracer := tp.Tracer("test")
-	am := NewAuthMiddleware(verifier, logger, nil, tracer)
+	am := newAllowAllMiddleware(t, verifier, logger, tracer)
 
 	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -383,7 +415,7 @@ func TestAuthMiddleware_VerifySpanRecordsErrorOnFailure(t *testing.T) {
 	sr := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 	tracer := tp.Tracer("test")
-	am := NewAuthMiddleware(verifier, logger, nil, tracer)
+	am := newAllowAllMiddleware(t, verifier, logger, tracer)
 
 	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -413,7 +445,7 @@ func TestAuthMiddleware_NoSpanIsNoOp(t *testing.T) {
 	// panic — auth must still succeed and inject the UID into context.
 	logger := gcplog.NewNoOpLogger()
 	verifier := &MockTokenVerifier{Token: &auth.Token{UID: "strava-12345"}}
-	am := NewAuthMiddleware(verifier, logger, nil, nil)
+	am := newAllowAllMiddleware(t, verifier, logger, nil)
 
 	var capturedUID string
 	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
