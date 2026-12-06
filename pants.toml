@@ -210,11 +210,15 @@ args = [
 
 # Python coverage configuration
 [coverage-py]
+config = "packages/stravapipe/pyproject.toml"  # Omit generated *_pb2.py and honor exclude_lines
 report = ["console", "xml"]  # Generate console output and XML for CI
 output_dir = "{distdir}/coverage/python"  # Coverage reports go to dist/coverage/python/
-
-# Fail build if coverage below threshold (optional - disabled for now)
-# fail_under = 70
+# Scope reports and the floor to production stravapipe code rather than letting
+# test files pad the percentage. Matches codecov.yml's `python` flag.
+filter = ["stravapipe"]
+# Absolute unit-test coverage floor (enforced only on `--use-coverage` runs,
+# leaving standalone pytest integration jobs unaffected).
+fail_under = 85
 
 # ==========================================
 # Docker Configuration

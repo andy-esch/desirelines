@@ -106,7 +106,7 @@ pants check packages/stravapipe::
 - `pytest` - Testing framework
 - `ruff` - Linting and formatting
 - `mypy` - Static type checking
-- Coverage uploaded to Codecov
+- Coverage enforced at `85%` (`[coverage-py]` in `pants.toml`) and uploaded to Codecov
 
 **Configuration:**
 
@@ -165,7 +165,7 @@ can require a manual security update before that window.
 - Better multi-module workspace support (`go.work`)
 - Pants Go support is experimental
 
-**Coverage:** Uploaded to Codecov per package.
+**Coverage:** Uploaded to Codecov per package and gated against per-module absolute floors in `.github/workflows/ci.yml` (`dispatcher`: 75%, `apigateway`: 60%, `shared`: 70%, excluding generated `*.pb.go` and `cmd/lintpub/main.go`).
 
 ### 4. Web/React
 
@@ -191,7 +191,7 @@ just proto-check-web   # from the repo root; needs the pinned protoc
 - knip - Unused files, exports, types and dependencies (`packages/web/knip.json`)
 - protoc + ts-proto - Regenerates `packages/web/src/types/generated/` and fails on any difference (see below)
 
-**Coverage:** Uploaded to Codecov.
+**Coverage:** Uploaded to Codecov and gated against absolute thresholds in `packages/web/vite.config.ts` (77% statements, 63% branches, 80% functions, 85% lines).
 
 **Renovate's npm:** `constraints.npm` in `renovate.json` makes Renovate update
 `packages/web/package-lock.json` with npm 11, the major CI's Node and Node 24 ship. npm 12
@@ -268,6 +268,22 @@ just tf-test
 - TFLint - Google Cloud ruleset linting
 
 **Validated:** `environments/artifacts` and all modules. Dev/prod environments are in the private `desirelines-deploy` repo.
+
+## Coverage Floors
+
+Native CI enforces absolute unit-test coverage floors on every PR so coverage cannot silently regress even if Codecov is unavailable (`fail_ci_if_error: false` on uploads). Codecov remains enabled for per-flag relative regression checks (`target: auto` with a 1–2% threshold in `codecov.yml`).
+
+Baselines measured on `main` (`2026-12-05`):
+
+| Suite / Package | Baseline (Unit CI) | Enforced Floor | Exclusions & Scope | Config Location |
+|---|---|---|---|---|
+| Python (`stravapipe`) | 92.0% statements | 85% | `stravapipe` source only (`filter = ["stravapipe"]`); omits `*_pb2.py` via `pyproject.toml` | `pants.toml` (`[coverage-py]`) |
+| Go (`dispatcher`) | 82.7% statements | 75% | Excludes `*.pb.go` / `types/generated/` | `.github/workflows/ci.yml` (`go-quality`) |
+| Go (`apigateway`) | 65.5% statements | 60% | Excludes `*.pb.go` / `types/generated/` (unit-only; Postgres/Firestore adapters run in integration jobs) | `.github/workflows/ci.yml` (`go-quality`) |
+| Go (`shared`) | 75.0% statements | 70% | Excludes `*.pb.go` and `cmd/lintpub/main.go` | `.github/workflows/ci.yml` (`go-quality`) |
+| Web (`packages/web`) | 82.44% stmts / 68.96% branch / 86.36% funcs / 90.04% lines | 77% / 63% / 80% / 85% | Excludes tests, setup files, and `src/types/generated/**` (`vitest.integration.config.ts` is separate) | `packages/web/vite.config.ts` (`test.coverage.thresholds`) |
+
+Floors are set ~5–7 percentage points below measured baselines to absorb minor refactoring churn while still catching meaningful coverage drops. Ratchet them upward as test coverage grows.
 
 ## Running CI Locally
 
