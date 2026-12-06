@@ -230,6 +230,22 @@ def release_pending(
     return None
 
 
+def _validate_deauth_replay_attributes(attrs: dict[str, str]) -> None:
+    version = attrs.get("deletion_owner_version")
+    generation = attrs.get("deletion_owner_generation")
+    if (
+        version not in {"1", "2"}
+        or attrs.get("deletion_owner_provider") != "strava"
+        or not attrs.get("deletion_owner_uid")
+        or not attrs.get("deletion_owner_subject")
+        or (version == "2" and not generation)
+        or (version == "1" and generation is not None)
+    ):
+        raise ReplayError(
+            "Deletion replay requires complete versioned ownership attributes. Review the deletion DLQ before retrying."
+        )
+
+
 def replay(
     client: PubSub, topic: str, subscription: str, encoding: str, *, dry_run: bool
 ) -> int:
@@ -247,16 +263,7 @@ def replay(
             return False
         message = replay_message(original)
         if topic.endswith(f"/{DEAUTH_TOPIC}"):
-            attrs = message["attributes"]
-            if (
-                attrs.get("deletion_owner_version") != "1"
-                or attrs.get("deletion_owner_provider") != "strava"
-                or not attrs.get("deletion_owner_uid")
-                or not attrs.get("deletion_owner_subject")
-            ):
-                raise ReplayError(
-                    "Deletion replay requires V1 ownership attributes. Review the deletion DLQ before retrying."
-                )
+            _validate_deauth_replay_attributes(message["attributes"])
         if not dry_run:
             client.publish(topic, message)
         seen.add(message_id)

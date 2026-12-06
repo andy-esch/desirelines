@@ -12,5 +12,9 @@
     "deletion_owner_uid": "98765",
     "deletion_owner_provider": "strava",
     "deletion_owner_subject": "98765"
+  },
+  "v2_overrides": {
+    "deletion_owner_version": "2",
+    "deletion_owner_generation": "2026-10-02T00:00:00.123456789Z"
   }
 }

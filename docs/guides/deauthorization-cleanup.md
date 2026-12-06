@@ -1,18 +1,20 @@
 # Deauthorization ownership handoff
 
 The [dispatcher](../../packages/dispatcher/adapters/http/handler.go) resolves the
-server-owned UID/Strava subject pair, confirms grant revocation, publishes to the
-dedicated deauthorization topic, then best-effort deletes the captured owner's
-tokens. A publish failure retains tokens so redelivery can confirm and retry.
+server-owned UID/Strava subject pair, confirms grant revocation,
+[publishes the event](../../packages/dispatcher/adapters/pubsub/publisher.go),
+then best-effort deletes the captured owner's tokens. A publish failure retains
+tokens so redelivery can confirm and retry.
 
-[`PublishDeauth`](../../packages/dispatcher/adapters/pubsub/publisher.go) adds:
+The ownership binding uses Pub/Sub attributes.
 
 | Pub/Sub attribute | Value |
 |---|---|
-| `deletion_owner_version` | `1` |
+| `deletion_owner_version` | `1` or `2` |
 | `deletion_owner_uid` | Captured app UID; opaque, even when numeric |
 | `deletion_owner_provider` | `strava` |
 | `deletion_owner_subject` | Captured canonical Strava athlete ID |
+| `deletion_owner_generation` | V2 only, from the [verified lookup](activity-connection-registry.md#connection-generation) |
 
 The subject must match the athlete event's `owner_id`. The JSON body retains
 provider IDs and the existing envelope. Public webhook fields cannot supply the
@@ -32,30 +34,32 @@ grants before rollout, including the
 ## Consumer behavior
 
 The [deletion consumer](../../packages/stravapipe/src/stravapipe/cloudrun/deletion_service_app.py)
-requires the V1 binding and a matching athlete event before writes. PostgreSQL
-and Firestore use the captured UID. BigQuery uses the captured Strava subject.
-The [Firestore adapter](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py)
-checks for conflicts before cleanup. If both registry records exist, they must
-agree. The transaction rechecks ownership before deleting tokens, user
-documents, admission and matching registry records.
+checks ownership before cleanup and again in the Firestore purge transaction.
+PostgreSQL and Firestore use the UID. BigQuery uses the Strava subject. Every
+store gets a cleanup attempt. Conflicts, invalid bindings and store failures
+retry and can reach the DLQ.
 
-Known conflicts and unbound events retry and can reach the DLQ. A valid captured
-binding remains usable after the registry records are deleted, including when
-another store failed or an ACK was lost. Each store gets a cleanup attempt and
-the consumer acknowledges success only after every store succeeds.
+V1 remains usable after registry removal, including when a store fails or an
+ACK is lost. Desirelines targets cleanup within 48 hours of revocation. See
+[Strava's API Policy §7.4](https://www.strava.com/legal/api_policy).
 
-Strava's [API Policy §7.4](https://www.strava.com/legal/api_policy)
-requires prompt purging of the revoked user's Strava data and derived personal
-data. Desirelines retains its 48-hour operational cleanup target.
+### Generation-aware delivery
+
+V2 requires a complete registry pair with the captured generation or a matching
+retry receipt. The [Firestore purge](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py)
+saves that receipt with registry removal if another store fails. Completion
+clears the receipt. A delivery with neither registry record nor a receipt is
+acknowledged without writes. The [DLQ replay tool](../../scripts/ops/dlq_replay.py)
+preserves the captured binding.
 
 ## Deployment and rollback
 
-Verify the V1 producer in each environment before deploying the consumer. Review
-source and DLQ age, backlog and in-flight delivery evidence. Triage unresolved
-messages using the [deletion DLQ runbook](../runbooks/dlq-deletion-service.md).
+Verify V2 consumer and replay support in each environment before switching the
+dispatcher from V1. After V2 publication starts, any rollback must retain support
+for V2 deliveries on the source subscription and DLQ, even if the dispatcher
+returns to V1. Triage unresolved messages using the
+[deletion DLQ runbook](../runbooks/dlq-deletion-service.md).
 
-After cutover, keep a V1 producer and roll back only to a consumer that validates
-the captured binding. If no such rollback is available, fix forward and preserve
-the retry/DLQ path. Keep independent enrollment gated until lifecycle work fences
-same-pair reauthorization and accounts for the old consumer's in-flight execution
-and access. Strava deauthorization still triggers full-account cleanup.
+Strava deauthorization still triggers full-account cleanup. Before enabling
+independent enrollment or reconnect, gate claims on pending cleanup, fence
+cross-store mutations, and drain older deliveries and workers.

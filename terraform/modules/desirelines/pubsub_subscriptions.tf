@@ -44,7 +44,7 @@ resource "google_pubsub_subscription" "postgres_writer" {
     maximum_backoff = "600s"
   }
 
-  # Cloud Run kills the request at 60s; this buffers the round-trip.
+  # Allow time for Cloud Run's 60s HTTP response deadline and network overhead.
   ack_deadline_seconds = 120
 
   # Retain messages for 7 days (matches topic retention)
@@ -112,7 +112,8 @@ resource "google_pubsub_subscription" "deletion_service" {
     maximum_backoff = "600s"
   }
 
-  # Cloud Run kills the request at 60s; this buffers the round-trip.
+  # Allow time for Cloud Run's 60s HTTP response deadline and network overhead.
+  # A timed-out request can still have cleanup work in flight.
   ack_deadline_seconds = 120
 
   # Retain messages for 7 days (matches topic retention)

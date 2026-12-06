@@ -14,6 +14,13 @@ from stravapipe.application.deletion.bq_user_deletion_service import BQDeletionR
 from .conftest import make_cloudevent_headers, make_pubsub_body
 
 
+def _contract_fixture() -> dict:
+    path = Path(__file__).parents[5] / "schemas/test-fixtures/deletion_ownership.json"
+    if not path.exists():
+        path = Path("test-fixtures/deletion_ownership.json")
+    return json.loads(path.read_text())
+
+
 def _ownership(uid: str = "app-user", subject: str = "98765") -> dict[str, str]:
     return {
         "deletion_owner_uid": uid,
@@ -64,7 +71,8 @@ def client(mock_deletion_config, mock_services):
         patch("stravapipe.cloudrun.deletion_service_app.BigQueryClientWrapper"),
         patch("stravapipe.cloudrun.deletion_service_app.FirestoreClient"),
         patch(
-            "stravapipe.cloudrun.deletion_service_app.verify_deletion_owner"
+            "stravapipe.cloudrun.deletion_service_app.verify_deletion_owner",
+            return_value=True,
         ) as verify_owner,
         patch(
             "stravapipe.cloudrun.deletion_service_app.delete_user_documents",
@@ -231,12 +239,7 @@ class TestDeauthEndpoint:
         mock_uow.__exit__ = MagicMock(return_value=False)
         mock_uow.activities.delete_by_user.return_value = 3
 
-        fixture_path = (
-            Path(__file__).parents[5] / "schemas/test-fixtures/deletion_ownership.json"
-        )
-        if not fixture_path.exists():
-            fixture_path = Path("test-fixtures/deletion_ownership.json")
-        fixture = json.loads(fixture_path.read_text())
+        fixture = _contract_fixture()
         payload, attributes = fixture["event"], fixture["attributes"]
         payload["aspect_type"] = aspect_type
         attributes["deletion_owner_uid"] = uid
@@ -263,10 +266,14 @@ class TestDeauthEndpoint:
             "98765", data["correlation_id"], payload["event_time"]
         )
         mock_services["verify_owner"].assert_called_once_with(
-            mock_services["firestore_client"], uid, "98765"
+            mock_services["firestore_client"], uid, "98765", generation=None
         )
         mock_services["purge"].assert_called_once_with(
-            mock_services["firestore_client"], uid, "98765"
+            mock_services["firestore_client"],
+            uid,
+            "98765",
+            generation=None,
+            retry_pending=False,
         )
 
     def test_missing_owner_id_returns_422(self, client):
@@ -292,6 +299,17 @@ class TestDeauthEndpoint:
             _ownership(subject="098765"),
             _ownership(subject="98766"),
             {**_ownership(), "deletion_owner_version": "2"},
+            {**_ownership(), "deletion_owner_generation": "2026-10-02T00:00:00Z"},
+            {
+                **_ownership(),
+                "deletion_owner_version": "2",
+                "deletion_owner_generation": "2026-02-30T00:00:00Z",
+            },
+            {
+                **_ownership(),
+                "deletion_owner_version": "2",
+                "deletion_owner_generation": "2026-10-02T00:00:00.123456780Z",
+            },
             {**_ownership(), "deletion_owner_provider": "other"},
         ],
     )
@@ -307,14 +325,41 @@ class TestDeauthEndpoint:
         mock_services["bq_deletion_service"].run.assert_not_called()
         mock_services["purge"].assert_not_called()
 
-    def test_remapped_owner_skips_all_writes(self, client, mock_services):
-        mock_services["verify_owner"].side_effect = ConnectionConflictError("remapped")
+    @pytest.mark.parametrize(
+        ("version", "status", "whole_second"),
+        [("1", 409, False), ("2", 409, False), ("2", 200, True)],
+    )
+    def test_ownership_check_precedes_all_writes(
+        self, client, mock_services, caplog, version, status, whole_second
+    ):
+        if status == 409:
+            mock_services["verify_owner"].side_effect = ConnectionConflictError(
+                "remapped"
+            )
+        else:
+            mock_services["verify_owner"].return_value = False
+        attributes = _ownership()
+        if version == "2":
+            attributes.update(_contract_fixture()["v2_overrides"])
+        if whole_second:
+            attributes["deletion_owner_generation"] = "2026-10-02T00:00:00Z"
         response = client.post(
             "/",
             headers=make_cloudevent_headers(),
-            json=make_pubsub_body(_make_deauth_payload(), attributes=_ownership()),
+            json=make_pubsub_body(_make_deauth_payload(), attributes=attributes),
         )
-        assert response.status_code == 409
+        assert response.status_code == status
+        if status == 409:
+            assert response.json()["detail"] == "Deauthorization ownership conflict"
+            assert "Deauthorization ownership conflict (remapped)" in caplog.messages
+        else:
+            assert response.json()["status"] == "skipped"
+        mock_services["verify_owner"].assert_called_once_with(
+            mock_services["firestore_client"],
+            "app-user",
+            "98765",
+            generation=attributes.get("deletion_owner_generation"),
+        )
         mock_services["session_factory"].assert_not_called()
         mock_services["bq_deletion_service"].run.assert_not_called()
         mock_services["purge"].assert_not_called()
@@ -334,8 +379,9 @@ class TestDeauthEndpoint:
         assert response.status_code == 400
 
     @pytest.mark.parametrize("failed_store", ["postgres", "bigquery", "firestore_docs"])
+    @pytest.mark.parametrize("version", ["1", "2"])
     def test_partial_failure_retries_the_captured_owner(
-        self, client, mock_services, failed_store
+        self, client, mock_services, failed_store, version
     ):
         """Every retry uses the same pair, even when Firestore already completed."""
         mock_uow = MagicMock()
@@ -350,7 +396,11 @@ class TestDeauthEndpoint:
             "firestore_docs": mock_services["purge"],
         }[failed_store]
         failed.side_effect = RuntimeError("store unavailable")
-        body = make_pubsub_body(_make_deauth_payload(), attributes=_ownership())
+        attributes = _ownership()
+        if version == "2":
+            attributes.update(_contract_fixture()["v2_overrides"])
+        generation = attributes.get("deletion_owner_generation")
+        body = make_pubsub_body(_make_deauth_payload(), attributes=attributes)
 
         with patch(
             "stravapipe.cloudrun.deletion_service_app.SqlAlchemyUnitOfWork",
@@ -367,10 +417,22 @@ class TestDeauthEndpoint:
             mock_uow.activities.delete_by_user.call_args_list == [call("app-user")] * 2
         )
         assert [c.args[0] for c in bq.call_args_list] == ["98765"] * 2
-        assert (
-            mock_services["purge"].call_args_list
-            == [call(mock_services["firestore_client"], "app-user", "98765")] * 2
-        )
+        assert mock_services["purge"].call_args_list == [
+            call(
+                mock_services["firestore_client"],
+                "app-user",
+                "98765",
+                generation=generation,
+                retry_pending=failed_store != "firestore_docs",
+            ),
+            call(
+                mock_services["firestore_client"],
+                "app-user",
+                "98765",
+                generation=generation,
+                retry_pending=False,
+            ),
+        ]
 
 
 class TestIdempotency:

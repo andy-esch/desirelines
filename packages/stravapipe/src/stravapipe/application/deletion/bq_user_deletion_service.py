@@ -1,19 +1,7 @@
 """Delete an athlete's BigQuery data on Strava deauthorization.
 
-Required within 48 hours by the Strava API Agreement §5.4
-(https://www.strava.com/legal/api). Covers every table holding activity rows:
-`activities`, `activities_staging`, and `activities_live`.
-
-Nothing is archived. The deletion record is the log line below — athlete id,
-row counts, correlation id — which is what evidences a deletion without
-retaining what was deleted.
-
-DML rather than CDC deletes for `activities_live`: a deauthorization removes
-every activity an athlete has, which as CDC messages would be one publish each
-and eventually consistent, against one statement that returns its row count.
-
-All operations are idempotent — safe to retry on partial failure via
-Pub/Sub dead-letter redelivery.
+See docs/guides/deauthorization-cleanup.md for policy and retries.
+The live table uses one DML statement per athlete to avoid per-activity CDC deletes.
 """
 
 from dataclasses import dataclass

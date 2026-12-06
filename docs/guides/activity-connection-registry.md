@@ -74,9 +74,8 @@ generation even when the UID and subject match.
 
 The [dispatcher credential path](../../packages/dispatcher/README.md#architecture)
 enforces this generation. Reconnect activation also requires generation checks
-on queued work, writers, and purges. The current
-[V1 deauthorization handoff](deauthorization-cleanup.md) carries the UID and
-provider subject.
+on queued work, writers, and purges. See the
+[generation-aware deauthorization handoff](deauthorization-cleanup.md#generation-aware-delivery).
 
 ## Inventory and review
 
