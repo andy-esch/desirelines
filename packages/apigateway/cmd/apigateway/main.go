@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -316,18 +317,8 @@ func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger,
 	}
 
 	// 4–7. Auth setup: Firebase (via emulator in local dev) + Strava (mock in local dev)
-	if cfg.Environment.IsLocal() && os.Getenv("FIREBASE_AUTH_EMULATOR_HOST") != "" {
-		// Local dev: real Firebase auth (via emulator) + mock Strava
-		if authErr := initLocalDevAuth(ctx, cfg, deps, log, authHist, accessHist, tracer); authErr != nil {
-			return nil, authErr
-		}
-	} else if !cfg.Environment.IsLocal() {
-		// Production/staging: real Firebase + real Strava
-		if authErr := initFirebaseAuth(ctx, cfg, deps, log, authHist, accessHist, oauthHist, tracer); authErr != nil {
-			return nil, authErr
-		}
-	} else {
-		log.Warn("No auth configured — set FIREBASE_AUTH_EMULATOR_HOST for local dev")
+	if authErr := initAuth(ctx, cfg, deps, log, authHist, accessHist, oauthHist, tracer); authErr != nil {
+		return nil, authErr
 	}
 
 	// 8a. Initialize global rate limiter (10 req/s, burst 20 — generous for normal
@@ -455,28 +446,14 @@ func buildRouter(deps *Dependencies) http.Handler {
 		EnableSyntheticFaults: deps.enableSyntheticFaults,
 	}
 
-	// Auth routes — authHandler may be nil if no auth is configured (no emulator, no env)
-	var authInitiate, authInitiateStart, authCallback http.HandlerFunc
-	if deps.authHandler != nil {
-		authInitiate = deps.authHandler.HandleInitiate
-		authInitiateStart = deps.authHandler.HandleInitiateStart
-		authCallback = deps.authHandler.HandleCallback
-	} else {
-		noAuth := func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "OAuth not configured — set FIREBASE_AUTH_EMULATOR_HOST for local dev", http.StatusNotImplemented)
-		}
-		authInitiate = noAuth
-		authInitiateStart = noAuth
-		authCallback = noAuth
-	}
-
+	// initDependencies refuses to return without authHandler set.
 	publicRoutes := server.PublicRoutes{
 		Health:            healthHandler.HandleLive,
 		Ready:             healthHandler.HandleReady,
 		SportConfig:       sportsHandler.HandleConfig,
-		AuthInitiate:      authInitiate,
-		AuthInitiateStart: authInitiateStart,
-		AuthCallback:      authCallback,
+		AuthInitiate:      deps.authHandler.HandleInitiate,
+		AuthInitiateStart: deps.authHandler.HandleInitiateStart,
+		AuthCallback:      deps.authHandler.HandleCallback,
 	}
 
 	authRoutes := server.AuthenticatedRoutes{
@@ -554,6 +531,30 @@ func newFirebaseAuthClient(ctx context.Context, projectID string) (*firebaseauth
 
 // initFirebaseAuth initializes Firebase, Firestore, and OAuth dependencies.
 // Extracted from initDependencies for cyclomatic complexity.
+// initAuth wires the auth middleware and the OAuth handler: real Firebase and
+// Strava in dev/prod, the Firebase Auth emulator and a mock Strava in local dev.
+// It returns an error unless both end up set, so the service never serves
+// without authentication.
+func initAuth(ctx context.Context, cfg *config.Config, deps *Dependencies, log *slog.Logger, authHist, accessHist, oauthHist otelmetric.Float64Histogram, tracer trace.Tracer) error {
+	var err error
+	switch {
+	case !cfg.Environment.IsLocal():
+		err = initFirebaseAuth(ctx, cfg, deps, log, authHist, accessHist, oauthHist, tracer)
+	case os.Getenv("FIREBASE_AUTH_EMULATOR_HOST") != "":
+		err = initLocalDevAuth(ctx, cfg, deps, log, authHist, accessHist, tracer)
+	default:
+		return errors.New("no authentication configured: local dev needs FIREBASE_AUTH_EMULATOR_HOST " +
+			"(the Firebase Auth emulator, as in docker-compose.yml)")
+	}
+	if err != nil {
+		return err
+	}
+	if deps.authMiddleware == nil || deps.authHandler == nil {
+		return errors.New("auth setup left the auth middleware or the OAuth handler unset")
+	}
+	return nil
+}
+
 func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencies, log *slog.Logger, authHist, accessHist, oauthHist otelmetric.Float64Histogram, tracer trace.Tracer) error {
 	authClient, err := newFirebaseAuthClient(ctx, cfg.GCPProjectID)
 	if err != nil {
@@ -573,7 +574,11 @@ func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 		allowChecker = allowlist.NewCachingChecker(allowChecker, cfg.AllowlistCacheTTL, 0)
 	}
 	log.Info("API allowlist cache configured", "ttl", cfg.AllowlistCacheTTL)
-	deps.authMiddleware = middleware.NewAuthMiddlewareWithAccessCheck(authClient, allowChecker, log, authHist, accessHist, tracer)
+	authMiddleware, err := middleware.NewAuthMiddleware(authClient, allowChecker, log, authHist, accessHist, tracer)
+	if err != nil {
+		return fmt.Errorf("init auth middleware: %w", err)
+	}
+	deps.authMiddleware = authMiddleware
 
 	authHandler, err := initAuthHandler(cfg, authClient, firestoreClient, allowChecker, log, oauthHist)
 	if err != nil {
@@ -664,7 +669,11 @@ func initLocalDevAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 	// Exercise the same per-request authorization path locally. The mock checker
 	// always allows, but keeping it wired prevents local development from
 	// silently diverging from the production middleware chain.
-	deps.authMiddleware = middleware.NewAuthMiddlewareWithAccessCheck(authClient, mockAllowlist, log, authHist, accessHist, tracer)
+	authMiddleware, err := middleware.NewAuthMiddleware(authClient, mockAllowlist, log, authHist, accessHist, tracer)
+	if err != nil {
+		return fmt.Errorf("init local dev auth middleware: %w", err)
+	}
+	deps.authMiddleware = authMiddleware
 
 	handler, err := auth.NewHandler(&auth.HandlerConfig{
 		Strava: mockStrava,
