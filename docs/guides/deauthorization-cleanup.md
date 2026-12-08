@@ -1,7 +1,7 @@
 # Deauthorization ownership handoff
 
 The [dispatcher](../../packages/dispatcher/adapters/http/handler.go) resolves the
-server-owned UID/Strava subject pair, confirms grant revocation,
+server-owned UID, Strava subject and generation, confirms grant revocation,
 [publishes the event](../../packages/dispatcher/adapters/pubsub/publisher.go),
 then best-effort deletes the captured owner's tokens. A publish failure retains
 tokens so redelivery can confirm and retry.
@@ -10,15 +10,15 @@ The ownership binding uses Pub/Sub attributes.
 
 | Pub/Sub attribute | Value |
 |---|---|
-| `deletion_owner_version` | `1` or `2` |
+| `deletion_owner_version` | `2` for new deliveries, `1` accepted during rollout |
 | `deletion_owner_uid` | Captured app UID; opaque, even when numeric |
 | `deletion_owner_provider` | `strava` |
 | `deletion_owner_subject` | Captured canonical Strava athlete ID |
 | `deletion_owner_generation` | V2 only, from the [verified lookup](activity-connection-registry.md#connection-generation) |
 
 The subject must match the athlete event's `owner_id`. The JSON body retains
-provider IDs and the existing envelope. Public webhook fields cannot supply the
-app UID. Publication, consumption and replay share a
+provider IDs and the existing envelope. The dispatcher publishes the binding
+used for grant confirmation. Publication, consumption and replay share a
 [contract fixture](../../schemas/test-fixtures/deletion_ownership.json).
 
 ## Trust boundary
@@ -60,6 +60,8 @@ the [deletion DLQ runbook](../runbooks/dlq-deletion-service.md).
 
 After V2 publication starts, any rollback must retain support for V2 deliveries
 on the source subscription and DLQ, even if the dispatcher returns to V1.
+Watch for publish failures, consumer conflicts and errors, and aging messages
+or pending cleanup receipts after the switch.
 
 Strava deauthorization still triggers full-account cleanup. Before enabling
 independent enrollment or reconnect, gate claims on pending cleanup, fence

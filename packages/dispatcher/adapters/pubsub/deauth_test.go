@@ -19,8 +19,9 @@ import (
 )
 
 type deauthFixture struct {
-	Event      json.RawMessage   `json:"event"`
-	Attributes map[string]string `json:"attributes"`
+	Event       json.RawMessage   `json:"event"`
+	Attributes  map[string]string `json:"attributes"`
+	V2Overrides map[string]string `json:"v2_overrides"`
 }
 
 func loadDeauthFixture(t *testing.T) deauthFixture {
@@ -58,7 +59,7 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 			p, server := newTestPublisher(t)
 			ctx := WithWebhookReceivedAt(context.Background(), time.UnixMilli(1234))
 			event.AspectType = test.aspect
-			owner := ports.CredentialOwner{UID: test.uid, Subject: event.OwnerId}
+			owner := ports.CredentialOwner{UID: test.uid, Subject: event.OwnerId, Generation: fixture.V2Overrides["deletion_owner_generation"]}
 			enriched := &generated.EnrichedEvent{Event: event}
 			if err := p.PublishDeauth(ctx, enriched, owner, "confirmed-grant"); err != nil {
 				t.Fatal(err)
@@ -89,6 +90,7 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 				t.Fatalf("provider payload changed: %v", published)
 			}
 			want := maps.Clone(fixture.Attributes)
+			maps.Copy(want, fixture.V2Overrides)
 			want["deletion_owner_uid"] = test.uid
 			want["correlation_id"], want["dispatcher_received_at_unix_ms"] = "confirmed-grant", "1234"
 			if !maps.Equal(messages[0].Attributes, want) {
@@ -106,7 +108,8 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 }
 
 func TestPublishDeauthRejectsUnboundEvents(t *testing.T) {
-	owner := ports.CredentialOwner{UID: "independent-uid", Subject: 98765}
+	fixture := loadDeauthFixture(t)
+	owner := ports.CredentialOwner{UID: "independent-uid", Subject: 98765, Generation: fixture.V2Overrides["deletion_owner_generation"]}
 	for _, aspect := range []generated.AspectType{generated.AspectType_ASPECT_TYPE_UPDATE, generated.AspectType_ASPECT_TYPE_DELETE} {
 		event := &generated.EnrichedEvent{Event: &generated.WebhookEvent{
 			ObjectType: generated.ObjectType_OBJECT_TYPE_ATHLETE, AspectType: aspect, OwnerId: owner.Subject,
@@ -119,6 +122,13 @@ func TestPublishDeauthRejectsUnboundEvents(t *testing.T) {
 			{"unsafe UID", func(_ *generated.EnrichedEvent, o *ports.CredentialOwner) { o.UID = "users/other" }},
 			{"invalid subject", func(_ *generated.EnrichedEvent, o *ports.CredentialOwner) { o.Subject = 0 }},
 			{"mismatched subject", func(_ *generated.EnrichedEvent, o *ports.CredentialOwner) { o.Subject++ }},
+			{"missing generation", func(_ *generated.EnrichedEvent, o *ports.CredentialOwner) { o.Generation = "" }},
+			{"noncanonical generation", func(_ *generated.EnrichedEvent, o *ports.CredentialOwner) {
+				o.Generation = "2026-10-02T00:00:00.123456780Z"
+			}},
+			{"year zero", func(_ *generated.EnrichedEvent, o *ports.CredentialOwner) {
+				o.Generation = "0000-10-02T00:00:00Z"
+			}},
 			{"missing event", func(e *generated.EnrichedEvent, _ *ports.CredentialOwner) { e.Event = nil }},
 			{"activity event", func(e *generated.EnrichedEvent, _ *ports.CredentialOwner) {
 				e.Event.ObjectType = generated.ObjectType_OBJECT_TYPE_ACTIVITY

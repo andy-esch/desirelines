@@ -2,9 +2,8 @@
 
 Cross-language fixtures keep Go and Python webhook, identity and credential contracts aligned.
 
-`deletion_ownership.json` pins the additive deauthorization body/attribute
-contract. Dispatcher publication tests, the legacy Python consumer compatibility
-test and DLQ replay tests share it. See the
+`deletion_ownership.json` pins the deauthorization body and both versions of its
+ownership attributes. Dispatcher, consumer and DLQ replay tests share it. See the
 [handoff guide](../../docs/guides/deauthorization-cleanup.md).
 
 ## Why

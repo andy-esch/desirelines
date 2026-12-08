@@ -147,11 +147,14 @@ func (p *Publisher) Publish(ctx context.Context, enriched *generated.EnrichedEve
 	return p.publishEnriched(ctx, enriched, correlationID, nil)
 }
 
-// PublishDeauth adds versioned ownership attributes after the caller confirms
-// revocation. The body retains provider IDs for existing deletion consumers.
+// PublishDeauth carries the owner and generation used to confirm revocation.
 func (p *Publisher) PublishDeauth(ctx context.Context, enriched *generated.EnrichedEvent, owner ports.CredentialOwner, correlationID string) error {
 	if err := owner.Validate(); err != nil {
 		return fmt.Errorf("invalid deauth owner: %w", err)
+	}
+	generation, err := time.Parse(time.RFC3339Nano, owner.Generation)
+	if err != nil || generation.Year() < 1 || generation.UTC().Format(time.RFC3339Nano) != owner.Generation {
+		return errors.New("invalid deauth connection generation")
 	}
 	if enriched == nil || enriched.Event == nil {
 		return errors.New("deauth event is required")
@@ -162,10 +165,11 @@ func (p *Publisher) PublishDeauth(ctx context.Context, enriched *generated.Enric
 		return errors.New("deauth event does not match captured owner")
 	}
 	return p.publishEnriched(ctx, enriched, correlationID, map[string]string{
-		"deletion_owner_version":  "1",
-		"deletion_owner_uid":      owner.UID,
-		"deletion_owner_provider": activityconnection.Provider,
-		"deletion_owner_subject":  strconv.FormatInt(owner.Subject, 10),
+		"deletion_owner_version":    "2",
+		"deletion_owner_uid":        owner.UID,
+		"deletion_owner_provider":   activityconnection.Provider,
+		"deletion_owner_subject":    strconv.FormatInt(owner.Subject, 10),
+		"deletion_owner_generation": owner.Generation,
 	})
 }
 
