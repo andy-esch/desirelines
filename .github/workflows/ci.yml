@@ -271,7 +271,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [dispatcher, apigateway, shared]
+        include:
+          - package: dispatcher
+            min_coverage: 75
+          - package: apigateway
+            min_coverage: 60
+          - package: shared
+            min_coverage: 70
 
     steps:
       - name: Checkout code
@@ -303,6 +309,28 @@ jobs:
           flags: go-${{ matrix.package }}
           name: go-${{ matrix.package }}-coverage
           fail_ci_if_error: false
+
+      - name: Enforce coverage floor
+        # Filter out generated protobuf files and the thin lintpub CLI wrapper
+        # (matching codecov.yml's ignore list) so proto regeneration cannot
+        # distort the unit-test floor.
+        env:
+          PKG: ${{ matrix.package }}
+          MIN_COVERAGE: ${{ matrix.min_coverage }}
+        run: |
+          cd "packages/$PKG"
+          grep -vE '(\.pb\.go:|/types/generated/|/cmd/lintpub/main\.go:)' coverage.out > coverage.filtered.out
+          total=$(go tool cover -func=coverage.filtered.out | awk '/^total:/ {gsub(/%/, "", $3); print $3}')
+          rm -f coverage.filtered.out
+          if [ -z "$total" ]; then
+            echo "::error::Failed to parse Go ($PKG) coverage total"
+            exit 1
+          fi
+          echo "Go ($PKG) unit coverage (excl. generated): ${total}% (floor: ${MIN_COVERAGE}%)"
+          if ! awk -v total="$total" -v min="$MIN_COVERAGE" 'BEGIN { exit !(total + 0 >= min + 0) }'; then
+            echo "::error::Go ($PKG) coverage ${total}% is below minimum floor ${MIN_COVERAGE}%"
+            exit 1
+          fi
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v9
