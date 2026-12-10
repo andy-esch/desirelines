@@ -89,21 +89,22 @@ func TestWebhookMappingFailuresRetryWithoutOrphanAcknowledgement(t *testing.T) {
 
 func TestDeauthHandoffRetainsOwnerAfterGrantConfirmation(t *testing.T) {
 	original := ports.CredentialOwner{UID: "original-app-uid", Subject: testOwnerID, Generation: portstest.FixtureGeneration}
-	currentUID, resolutions := original.UID, 0
+	current, resolutions := original, 0
 	resolver := &portstest.MockConnectionResolver{ResolveFunc: func(ctx context.Context, subject string) (activityconnection.ResolvedConnection, error) {
 		resolutions++
 		record, err := (&portstest.MockConnectionResolver{}).ResolveConnection(ctx, subject)
 		if err != nil {
 			t.Fatal(err)
 		}
-		record.UID, record.Provenance, record.BootstrapID = currentUID, "oauth", ""
+		record.UID, record.Provenance, record.BootstrapID = current.UID, "oauth", ""
+		record.Generation = current.Generation
 		return record, nil
 	}}
 	strava := &portstest.MockStravaClient{VerifyFunc: func(_ context.Context, owner ports.CredentialOwner) (ports.GrantStatus, error) {
 		if owner != original {
 			t.Fatalf("grant checked for replacement owner: %v", owner)
 		}
-		currentUID = "replacement-app-uid"
+		current.UID, current.Generation = "replacement-app-uid", "2026-10-03T00:00:00Z"
 		return ports.GrantRevoked, nil
 	}}
 	deauth := &portstest.MockPublisher{}
@@ -113,8 +114,8 @@ func TestDeauthHandoffRetainsOwnerAfterGrantConfirmation(t *testing.T) {
 	h := NewHandler(&portstest.MockPublisher{}, deauth, &portstest.MockSecretProvider{}, strava, tokens, resolver, portstest.NewAllowAllMockAllowlist(), gcplog.NewNoOpLogger(), nil)
 	event := &generated.WebhookEvent{OwnerId: testOwnerID, ObjectId: testOwnerID, EventTime: testEventTime, ObjectType: generated.ObjectType_OBJECT_TYPE_ATHLETE, AspectType: generated.AspectType_ASPECT_TYPE_UPDATE}
 	w := httptest.NewRecorder()
-	// Public webhook fields cannot select the app UID in the durable handoff.
-	body := []byte(`{"updates":{"authorized":"false"},"deletion_owner_uid":"attacker"}`)
+	// Public webhook fields cannot supply any part of the captured binding.
+	body := []byte(`{"updates":{"authorized":"false"},"deletion_owner_uid":"attacker","deletion_owner_generation":"2026-10-03T00:00:00Z"}`)
 	h.handleAthleteEvent(context.Background(), w, httptest.NewRequest(http.MethodPost, "/", nil), event, body)
 	if w.Code != http.StatusOK || resolutions != 1 || len(deauth.DeauthOwners) != 1 || deauth.DeauthOwners[0] != original {
 		t.Fatalf("handoff was retargeted: status=%d resolutions=%d owners=%v", w.Code, resolutions, deauth.DeauthOwners)
