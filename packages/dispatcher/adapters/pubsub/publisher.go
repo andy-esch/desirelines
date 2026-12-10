@@ -27,7 +27,8 @@ import (
 const (
 	// DefaultPublishTimeout is the maximum time to wait for a publish operation
 	// if the caller's context has no deadline. Prevents indefinite blocking.
-	DefaultPublishTimeout = 30 * time.Second
+	DefaultPublishTimeout         = 30 * time.Second
+	deletionOwnerVersionAttribute = "deletion_owner_version"
 )
 
 // receivedAtCtxKey carries the dispatcher-receive timestamp from the HTTP
@@ -165,11 +166,11 @@ func (p *Publisher) PublishDeauth(ctx context.Context, enriched *generated.Enric
 		return errors.New("deauth event does not match captured owner")
 	}
 	return p.publishEnriched(ctx, enriched, correlationID, map[string]string{
-		"deletion_owner_version":    "2",
-		"deletion_owner_uid":        owner.UID,
-		"deletion_owner_provider":   activityconnection.Provider,
-		"deletion_owner_subject":    strconv.FormatInt(owner.Subject, 10),
-		"deletion_owner_generation": owner.Generation,
+		deletionOwnerVersionAttribute: "2",
+		"deletion_owner_uid":          owner.UID,
+		"deletion_owner_provider":     activityconnection.Provider,
+		"deletion_owner_subject":      strconv.FormatInt(owner.Subject, 10),
+		"deletion_owner_generation":   owner.Generation,
 	})
 }
 
@@ -187,7 +188,11 @@ func (p *Publisher) publishEnriched(ctx context.Context, enriched *generated.Enr
 	}
 
 	webhook := enriched.Event
-	p.logger.Info("Successfully published enriched event to PubSub",
+	logger := p.logger
+	if version := attributes[deletionOwnerVersionAttribute]; version != "" {
+		logger = logger.With(deletionOwnerVersionAttribute, version)
+	}
+	logger.Info("Successfully published enriched event to PubSub",
 		"message_id", id,
 		"correlation_id", correlationID,
 		"object_id", webhook.ObjectId,

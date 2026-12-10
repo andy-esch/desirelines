@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -57,6 +58,8 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 	} {
 		t.Run(test.uid+"/"+test.aspect.String(), func(t *testing.T) {
 			p, server := newTestPublisher(t)
+			var logs bytes.Buffer
+			p.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 			ctx := WithWebhookReceivedAt(context.Background(), time.UnixMilli(1234))
 			event.AspectType = test.aspect
 			owner := ports.CredentialOwner{UID: test.uid, Subject: event.OwnerId, Generation: fixture.V2Overrides["deletion_owner_generation"]}
@@ -96,6 +99,9 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 			if !maps.Equal(messages[0].Attributes, want) {
 				t.Fatalf("attributes = %v, want %v", messages[0].Attributes, want)
 			}
+			decoder := json.NewDecoder(&logs)
+			assertPublishLog(t, decoder, messages[0].ID, want["deletion_owner_version"])
+			assertPublishLog(t, decoder, messages[1].ID, "")
 			for _, message := range messages[1:] {
 				for key := range message.Attributes {
 					if strings.HasPrefix(key, "deletion_owner_") {
@@ -104,6 +110,20 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func assertPublishLog(t *testing.T, decoder *json.Decoder, messageID, version string) {
+	t.Helper()
+	var entry struct {
+		MessageID string `json:"message_id"`
+		Version   string `json:"deletion_owner_version"`
+	}
+	if err := decoder.Decode(&entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.MessageID != messageID || entry.Version != version {
+		t.Fatalf("publish log = %+v, want message %q and ownership version %q", entry, messageID, version)
 	}
 }
 

@@ -61,7 +61,9 @@ the [deletion DLQ runbook](../runbooks/dlq-deletion-service.md).
 After V2 publication starts, any rollback must retain support for V2 deliveries
 on the source subscription and DLQ, even if the dispatcher returns to V1.
 Watch for publish failures, consumer conflicts and errors, and aging messages
-or pending cleanup receipts after the switch.
+or pending cleanup receipts. For a live V2 delivery, filter the dispatcher log
+on `jsonPayload.deletion_owner_version="2"` and match its `message_id` to the
+consumer's `pubsub_message_id`.
 
 Strava deauthorization still triggers full-account cleanup. Before enabling
 independent enrollment or reconnect, gate claims on pending cleanup, fence
