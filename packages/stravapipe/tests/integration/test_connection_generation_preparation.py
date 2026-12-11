@@ -75,7 +75,8 @@ def test_prepared_table_revokes_default_access(db_session):
     for role in ("desirelines_dml_grp", "desirelines_ro_grp"):
         assert not db_session.execute(
             text(
-                "SELECT has_table_privilege(:role, :table, 'SELECT,INSERT,UPDATE,DELETE')"
+                "SELECT has_table_privilege(:role, :table, "
+                "'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')"
             ),
             {"role": role, "table": TABLE},
         ).scalar_one()
