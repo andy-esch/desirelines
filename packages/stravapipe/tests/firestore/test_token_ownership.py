@@ -10,7 +10,7 @@ import pytest
 from stravapipe.adapters.firestore.activity_connection import (
     ConnectionConflictError,
     ConnectionNotFoundError,
-    ConnectionRecord,
+    ConnectionResolver,
 )
 from stravapipe.adapters.firestore.token_store import (
     FirestoreTokenStore,
@@ -18,11 +18,10 @@ from stravapipe.adapters.firestore.token_store import (
     TokenNotFoundError,
 )
 from stravapipe.domain import StravaTokenSet
+from stravapipe.domain.ownership import ActivityOwner
 
 
-def seed(
-    client: Client, uid: str = "app-alpha", subject: str = "222"
-) -> ConnectionRecord:
+def seed(client: Client, uid: str = "app-alpha", subject: str = "222") -> ActivityOwner:
     data = {
         "schema_version": 1,
         "uid": uid,
@@ -44,13 +43,21 @@ def seed(
             "connected_at": datetime(2026, 1, 1, tzinfo=UTC),
         }
     )
-    return ConnectionRecord.from_dict(data)
+    return ConnectionResolver(client).resolve(subject)
 
 
 def rotated() -> StravaTokenSet:
     return StravaTokenSet(
         1, "fake-secret", "rotated-access", "rotated-refresh", 2100000000
     )
+
+
+def reconnect(client: Client, owner: ActivityOwner) -> ActivityOwner:
+    client.document(f"provider_accounts/strava:{owner.subject}").delete()
+    client.document(f"users/{owner.uid}/connections/strava").delete()
+    replacement = seed(client, owner.uid, owner.subject)
+    assert replacement.generation != owner.generation
+    return replacement
 
 
 @pytest.mark.parametrize("uid", ["app-alpha", "333"])
@@ -82,6 +89,7 @@ def test_read_and_rotation_use_uid_not_equal_looking_subject(
     "change",
     [
         "remap",
+        "same-pair-reconnect",
         "disconnect",
         "missing-lookup",
         "missing-connection",
@@ -99,6 +107,9 @@ def test_captured_owner_and_version_never_retarget_or_recreate(
     error: type[Exception]
     if change == "remap":
         seed(client, "new-owner")
+        error = ConnectionConflictError
+    elif change == "same-pair-reconnect":
+        reconnect(client, owner)
         error = ConnectionConflictError
     elif change == "disconnect":
         client.document("provider_accounts/strava:222").update(
@@ -126,7 +137,13 @@ def test_captured_owner_and_version_never_retarget_or_recreate(
     with pytest.raises(error):
         store.write_tokens_if_unmodified(owner, rotated(), original)
     assert tokens.get().to_dict() == before
-    if change in {"remap", "disconnect", "missing-lookup", "missing-connection"}:
+    if change in {
+        "remap",
+        "same-pair-reconnect",
+        "disconnect",
+        "missing-lookup",
+        "missing-connection",
+    }:
         with pytest.raises(error):
             store.get_tokens(owner)
     if change == "remap":
@@ -139,7 +156,14 @@ def test_captured_owner_and_version_never_retarget_or_recreate(
 
 @pytest.mark.parametrize(
     "change",
-    ["remap", "tokens-deleted", "newer-tokens", "optional-fields-removed", "none"],
+    [
+        "remap",
+        "same-pair-reconnect",
+        "tokens-deleted",
+        "newer-tokens",
+        "optional-fields-removed",
+        "none",
+    ],
 )
 def test_sdk_retry_revalidates_binding_and_version(client: Client, change: str) -> None:
     owner = seed(client)
@@ -157,6 +181,8 @@ def test_sdk_retry_revalidates_binding_and_version(client: Client, change: str) 
             transaction._rollback()
             if change == "remap":
                 seed(client, "new-owner")
+            elif change == "same-pair-reconnect":
+                reconnect(client, owner)
             elif change == "tokens-deleted":
                 tokens.delete()
             elif change == "newer-tokens":
@@ -174,6 +200,7 @@ def test_sdk_retry_revalidates_binding_and_version(client: Client, change: str) 
 
     errors = {
         "remap": ConnectionConflictError,
+        "same-pair-reconnect": ConnectionConflictError,
         "tokens-deleted": TokenNotFoundError,
         "newer-tokens": TokenConflictError,
     }

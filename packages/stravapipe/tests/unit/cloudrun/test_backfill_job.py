@@ -5,7 +5,6 @@ from unittest.mock import DEFAULT, MagicMock, patch
 
 import pytest
 
-from stravapipe.adapters.firestore.activity_connection import ConnectionRecord
 from stravapipe.application.backfill import BackfillResult
 from stravapipe.cloudrun.backfill_job import _cleanup_resources, _log_result, main
 from stravapipe.domain.ownership import ActivityOwner
@@ -51,8 +50,8 @@ def backfill_main_mocks():
         config.batch_size = 100
         mocks["load_backfill_config"].return_value = config
 
-        owner = ConnectionRecord(
-            1, config.athlete_id, "strava", config.athlete_id, [], "active", "oauth", ""
+        owner = ActivityOwner(
+            config.athlete_id, config.athlete_id, "2026-12-03T00:00:00Z"
         )
         mocks["ConnectionResolver"].return_value.resolve.return_value = owner
         mocks["owner"] = owner
@@ -212,11 +211,12 @@ def test_main_threads_tracer_and_preserves_exit_during_flush_failure(
 
     service_kwargs = mocks["BackfillService"].call_args.kwargs
     assert service_kwargs["tracer"] is mocks["tracer"]
+    assert service_kwargs["owner"] is mocks["owner"]
     uow = service_kwargs["uow_factory"]()
     mocks["SqlAlchemyUnitOfWork"].assert_called_once_with(
         mocks["session_factory"],
         tracer=mocks["tracer"],
-        owner=ActivityOwner(mocks["owner"].uid, mocks["owner"].subject),
+        owner=mocks["owner"],
     )
     assert uow is mocks["SqlAlchemyUnitOfWork"].return_value
 
@@ -257,16 +257,16 @@ def test_main_flushes_tracing_when_backfill_raises(backfill_main_mocks):
 
 def test_backfill_accepts_independent_uid(backfill_main_mocks):
     mocks = backfill_main_mocks
-    record = replace(mocks["owner"], uid="independent-uid")
-    mocks["ConnectionResolver"].return_value.resolve.return_value = record
+    owner = replace(mocks["owner"], uid="independent-uid")
+    mocks["ConnectionResolver"].return_value.resolve.return_value = owner
     mocks["BackfillService"].return_value.backfill_user.return_value = BackfillResult(
-        athlete_id=record.subject
+        athlete_id=owner.subject
     )
     main()
     kwargs = mocks["BackfillService"].call_args.kwargs
-    assert kwargs["owner"] == ActivityOwner("independent-uid", record.subject)
+    assert kwargs["owner"] is owner
     kwargs["uow_factory"]()
-    assert mocks["SqlAlchemyUnitOfWork"].call_args.kwargs["owner"] == kwargs["owner"]
+    assert mocks["SqlAlchemyUnitOfWork"].call_args.kwargs["owner"] is owner
 
 
 def test_backfill_callback_keeps_owner_and_advances_persisted_version(
@@ -308,8 +308,10 @@ def test_backfill_callback_keeps_owner_and_advances_persisted_version(
     )
 
 
-def test_backfill_owner_recheck_never_adopts_a_remapping(backfill_main_mocks):
-
+@pytest.mark.parametrize(
+    "change", [{"uid": "other-owner"}, {"generation": "2026-12-04T00:00:00Z"}]
+)
+def test_backfill_owner_recheck_rejects_replacement(backfill_main_mocks, change):
     mocks = backfill_main_mocks
     mocks["BackfillService"].return_value.backfill_user.return_value = BackfillResult(
         athlete_id="15339103"
@@ -318,7 +320,7 @@ def test_backfill_owner_recheck_never_adopts_a_remapping(backfill_main_mocks):
     validate = mocks["create_strava_activities_repo"].call_args.kwargs["validate_owner"]
     validate()
     mocks["ConnectionResolver"].return_value.resolve.return_value = replace(
-        mocks["owner"], uid="other-owner"
+        mocks["owner"], **change
     )
     with pytest.raises(CredentialStateError, match="ownership changed"):
         validate()

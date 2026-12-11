@@ -16,6 +16,9 @@ from stravapipe.adapters.firestore.token_store import (
     USERS_COLLECTION,
     IncompleteTokenDataError,
 )
+from stravapipe.domain.ownership import ActivityOwner
+
+OWNER = ActivityOwner("12345", "222", "2026-12-03T00:00:00Z")
 
 
 @pytest.fixture
@@ -31,7 +34,7 @@ def store(mock_firestore_client):
     ):
         result = FirestoreTokenStore(mock_firestore_client)
         result._resolver = MagicMock()
-        result._resolver.resolve_in_transaction.return_value.uid = "12345"
+        result._resolver.resolve_in_transaction.return_value = OWNER
         yield result
 
 
@@ -107,7 +110,7 @@ class TestGetTokens:
         doc = _make_doc_snapshot(data)
         _ref_mock(mock_firestore_client).get.return_value = doc
 
-        result = store.get_tokens(MagicMock(uid="12345", subject="222"))
+        result = store.get_tokens(OWNER)
 
         assert result.access_token == "access_abc"
         assert result.refresh_token == "refresh_xyz"
@@ -119,15 +122,16 @@ class TestGetTokens:
         _ref_mock(mock_firestore_client).get.return_value = doc
 
         with pytest.raises(TokenNotFoundError, match="12345"):
-            store.get_tokens(MagicMock(uid="12345", subject="222"))
+            store.get_tokens(OWNER)
 
     def test_uses_correct_firestore_path(self, store, mock_firestore_client):
         data = _sample_token_data()
         doc = _make_doc_snapshot(data)
         _ref_mock(mock_firestore_client).get.return_value = doc
 
-        store._resolver.resolve_in_transaction.return_value.uid = "67890"
-        store.get_tokens(MagicMock(uid="67890", subject="222"))
+        owner = ActivityOwner("67890", OWNER.subject, OWNER.generation)
+        store._resolver.resolve_in_transaction.return_value = owner
+        store.get_tokens(owner)
 
         mock_firestore_client.collection.assert_called_with(USERS_COLLECTION)
         mock_firestore_client.collection.return_value.document.assert_called_with(

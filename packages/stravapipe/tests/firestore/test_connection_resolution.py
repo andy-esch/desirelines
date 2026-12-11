@@ -9,9 +9,9 @@ import pytest
 from stravapipe.adapters.firestore.activity_connection import (
     ConnectionConflictError,
     ConnectionNotFoundError,
-    ConnectionRecord,
     ConnectionResolver,
 )
+from stravapipe.domain.ownership import ActivityOwner
 
 FIXTURE = (
     Path(__file__).resolve().parents[4]
@@ -30,8 +30,10 @@ def test_shared_fixture_and_equal_looking_namespaces(client: Client) -> None:
     other = record | {"uid": record["subject"], "subject": "333"}
     seed(client, other)
     resolver = ConnectionResolver(client)
-    assert resolver.resolve(record["subject"]) == ConnectionRecord.from_dict(record)
-    assert resolver.resolve("333") == ConnectionRecord.from_dict(other)
+    for expected in (record, other):
+        owner = resolver.resolve(expected["subject"])
+        assert (owner.uid, owner.subject) == (expected["uid"], expected["subject"])
+        assert owner.generation is not None
     with pytest.raises(ConnectionNotFoundError):
         resolver.resolve("999")
 
@@ -106,9 +108,10 @@ def test_uses_callers_read_snapshot(client: Client) -> None:
     lookup = client.document(f"provider_accounts/strava:{record['subject']}")
     connection = client.document(f"users/{record['uid']}/connections/strava")
     resolver = ConnectionResolver(client)
+    owner = resolver.resolve(record["subject"])
 
     @transactional
-    def read_snapshot(transaction: Transaction) -> ConnectionRecord:
+    def read_snapshot(transaction: Transaction) -> ActivityOwner:
         lookup.get(transaction=transaction)  # Establish this transaction's snapshot.
         inactive = record | {"status": "disconnected"}
         batch = client.batch()
@@ -117,6 +120,6 @@ def test_uses_callers_read_snapshot(client: Client) -> None:
         batch.commit(timeout=5)
         return resolver.resolve_in_transaction(transaction, record["subject"])
 
-    assert read_snapshot(client.transaction(read_only=True)).status == "active"
+    assert read_snapshot(client.transaction(read_only=True)) == owner
     with pytest.raises(ConnectionNotFoundError):
         resolver.resolve(record["subject"])

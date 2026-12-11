@@ -110,20 +110,24 @@ class TestAspectRouting:
             return_value=WebhookResponse(status=ResponseStatus.CREATED)
         )
         client = app_with_callbacks(on_create=on_create)
+        attributes = {"activity_owner_version": "1"}
 
         response = client.post(
             "/",
             headers=make_cloudevent_headers(),
-            json=make_pubsub_body(make_webhook_payload(aspect_type="create")),
+            json=make_pubsub_body(
+                make_webhook_payload(aspect_type="create"), attributes
+            ),
         )
 
         assert response.status_code == 200
         assert response.json() == {"status": "created"}
         on_create.assert_called_once()
-        event, event_data, correlation_id = on_create.call_args.args
+        event, event_data, correlation_id, message_attributes = on_create.call_args.args
         assert event.object_id == 12345678
         assert event_data["aspect_type"] == "create"
         assert isinstance(correlation_id, str)
+        assert message_attributes == attributes
 
     def test_update_event_routes_to_on_update(self, app_with_callbacks):
         on_update = AsyncMock(
@@ -210,7 +214,7 @@ class TestErrorHandling:
     def test_correlation_id_is_unique_per_request(self, app_with_callbacks):
         correlation_ids = []
 
-        async def capture_cid(event, event_data, cid):
+        async def capture_cid(event, event_data, cid, attributes):
             correlation_ids.append(cid)
             return WebhookResponse(status=ResponseStatus.PROCESSED)
 
@@ -233,7 +237,7 @@ class TestCorrelationIdFromAttributes:
         """Correlation ID from dispatcher's PubSub attributes is preferred."""
         captured_cid = []
 
-        async def capture_cid(event, event_data, cid):
+        async def capture_cid(event, event_data, cid, attributes):
             captured_cid.append(cid)
             return WebhookResponse(status=ResponseStatus.PROCESSED)
 
@@ -254,7 +258,7 @@ class TestCorrelationIdFromAttributes:
         """Falls back to generated UUID when attributes lack correlation_id."""
         captured_cid = []
 
-        async def capture_cid(event, event_data, cid):
+        async def capture_cid(event, event_data, cid, attributes):
             captured_cid.append(cid)
             return WebhookResponse(status=ResponseStatus.PROCESSED)
 
@@ -273,7 +277,7 @@ class TestCorrelationIdFromAttributes:
         """Falls back to generated UUID when attributes have empty correlation_id."""
         captured_cid = []
 
-        async def capture_cid(event, event_data, cid):
+        async def capture_cid(event, event_data, cid, attributes):
             captured_cid.append(cid)
             return WebhookResponse(status=ResponseStatus.PROCESSED)
 

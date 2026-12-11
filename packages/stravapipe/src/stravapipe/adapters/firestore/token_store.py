@@ -2,8 +2,8 @@
 
 Ported from Go: packages/dispatcher/adapters/firestore/token_store.go
 
-Reads and conditional refresh writes use the resolved app UID and revalidate
-the original UID/subject pair in each transaction attempt. External OAuth stays
+Reads and conditional refresh writes revalidate the captured UID, subject and
+generation in each transaction attempt. External OAuth stays
 outside transactions. The legacy full-deletion path is migrated separately.
 
 Token path: users/{uid}/private/strava_tokens
@@ -30,10 +30,10 @@ from google.cloud.firestore_v1.document import DocumentReference
 
 from stravapipe.adapters.firestore.activity_connection import (
     ConnectionConflictError,
-    ConnectionRecord,
     ConnectionResolver,
 )
 from stravapipe.domain import StravaTokenSet
+from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.exceptions import StravaPipeError
 
 logger = logging.getLogger(__name__)
@@ -141,7 +141,7 @@ class FirestoreTokenStore:
         self._client = client
         self._resolver = ConnectionResolver(client)
 
-    def get_tokens(self, owner: ConnectionRecord) -> TokenData:
+    def get_tokens(self, owner: ActivityOwner) -> TokenData:
         """Read registry and credentials in one snapshot without retargeting."""
 
         @transactional
@@ -153,7 +153,7 @@ class FirestoreTokenStore:
 
     def write_tokens_if_unmodified(
         self,
-        owner: ConnectionRecord,
+        owner: ActivityOwner,
         refreshed: StravaTokenSet,
         expected: TokenData,
     ) -> TokenData:
@@ -195,9 +195,9 @@ class FirestoreTokenStore:
 
         return cast(TokenData, write(self._client.transaction()))
 
-    def _check_owner(self, transaction: Transaction, owner: ConnectionRecord) -> None:
+    def _check_owner(self, transaction: Transaction, owner: ActivityOwner) -> None:
         current = self._resolver.resolve_in_transaction(transaction, owner.subject)
-        if current.uid != owner.uid:
+        if current != owner:
             raise ConnectionConflictError("activity connection ownership changed")
 
     def _read_tokens(self, transaction: Transaction, uid: str) -> TokenData:

@@ -9,6 +9,7 @@ from google.api_core.datetime_helpers import DatetimeWithNanoseconds
 from google.cloud.firestore_v1 import Client, Transaction, transactional
 from google.cloud.firestore_v1.document import DocumentReference
 
+from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.exceptions import StravaPipeError
 
 LOOKUPS_COLLECTION = "provider_accounts"
@@ -128,17 +129,17 @@ class ConnectionResolver:
     def __init__(self, client: Client):
         self._client = client
 
-    def resolve(self, subject: str) -> ConnectionRecord:
+    def resolve(self, subject: str) -> ActivityOwner:
         """Read both active records in one transaction; never read credentials."""
         lookup_key(subject)  # Reject invalid subjects before creating a transaction.
         read = transactional(self.resolve_in_transaction)
         return cast(
-            ConnectionRecord, read(self._client.transaction(read_only=True), subject)
+            ActivityOwner, read(self._client.transaction(read_only=True), subject)
         )
 
     def resolve_in_transaction(
         self, transaction: Transaction, subject: str
-    ) -> ConnectionRecord:
+    ) -> ActivityOwner:
         """Use the caller's snapshot, including subsequent credential reads.
 
         Finish all reads before scheduling writes; OAuth/Auth calls must remain
@@ -165,7 +166,10 @@ class ConnectionResolver:
             or record.subject != subject
         ):
             raise ConnectionConflictError("activity connection ownership conflict")
-        return record
+        created_at = snapshot.create_time
+        if created_at is None:
+            raise ConnectionConflictError("activity connection lacks a generation")
+        return ActivityOwner(record.uid, record.subject, _format_generation(created_at))
 
 
 def _owned_registry_refs(
