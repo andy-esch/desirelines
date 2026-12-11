@@ -67,18 +67,12 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 			if err := p.PublishDeauth(ctx, enriched, owner, "confirmed-grant"); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Publish(ctx, enriched, "ordinary"); err != nil {
-				t.Fatal(err)
-			}
 			if err := p.PublishRaw(ctx, []byte("raw-body"), "raw"); err != nil {
 				t.Fatal(err)
 			}
 			messages := server.Messages()
-			if len(messages) != 3 {
-				t.Fatalf("published %d messages, want 3", len(messages))
-			}
-			if !bytes.Equal(messages[0].Data, messages[1].Data) {
-				t.Fatal("deauth body differs from the existing envelope")
+			if len(messages) != 2 {
+				t.Fatalf("published %d messages, want 2", len(messages))
 			}
 			var published map[string]any
 			if err := json.Unmarshal(messages[0].Data, &published); err != nil {
@@ -100,30 +94,24 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 				t.Fatalf("attributes = %v, want %v", messages[0].Attributes, want)
 			}
 			decoder := json.NewDecoder(&logs)
-			assertPublishLog(t, decoder, messages[0].ID, want["deletion_owner_version"])
-			assertPublishLog(t, decoder, messages[1].ID, "")
-			for _, message := range messages[1:] {
-				for key := range message.Attributes {
-					if strings.HasPrefix(key, "deletion_owner_") {
-						t.Fatalf("ownership leaked to unrelated publication: %s", key)
-					}
+			assertPublishLog(t, decoder, messages[0].ID, "deletion_owner_version", want["deletion_owner_version"])
+			for key := range messages[1].Attributes {
+				if strings.HasPrefix(key, "deletion_owner_") {
+					t.Fatalf("ownership leaked to raw publication: %s", key)
 				}
 			}
 		})
 	}
 }
 
-func assertPublishLog(t *testing.T, decoder *json.Decoder, messageID, version string) {
+func assertPublishLog(t *testing.T, decoder *json.Decoder, messageID, versionKey, version string) {
 	t.Helper()
-	var entry struct {
-		MessageID string `json:"message_id"`
-		Version   string `json:"deletion_owner_version"`
-	}
+	var entry map[string]any
 	if err := decoder.Decode(&entry); err != nil {
 		t.Fatal(err)
 	}
-	if entry.MessageID != messageID || entry.Version != version {
-		t.Fatalf("publish log = %+v, want message %q and ownership version %q", entry, messageID, version)
+	if entry["message_id"] != messageID || entry[versionKey] != version {
+		t.Fatalf("publish log = %v, want message %q and %s=%q", entry, messageID, versionKey, version)
 	}
 }
 

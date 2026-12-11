@@ -33,7 +33,7 @@
 //
 //	type MyPublisher struct { ... }
 //
-//	func (p *MyPublisher) Publish(ctx context.Context, webhook *generated.WebhookEvent, correlationID string) error {
+//	func (p *MyPublisher) Publish(ctx context.Context, enriched *generated.EnrichedEvent, owner CredentialOwner, correlationID string) error {
 //	    // Your implementation
 //	}
 //

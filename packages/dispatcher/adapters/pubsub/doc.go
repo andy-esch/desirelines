@@ -6,13 +6,13 @@
 //
 // # Basic Usage
 //
-//	publisher, err := pubsub.NewPublisher(ctx, "my-project", "webhooks-topic", logger, histogram)
+//	publisher, err := pubsub.NewPublisher(ctx, "my-project", "webhooks-topic", logger, histogram, tracer)
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
 //	defer publisher.Close(ctx)
 //
-//	err = publisher.Publish(ctx, webhookEvent, correlationID)
+//	err = publisher.Publish(ctx, enriched, owner, correlationID)
 //
 // # Validation
 //
@@ -24,10 +24,10 @@
 //
 // Published messages contain:
 //   - Data: JSON-serialized webhook event (with string enum values for compatibility)
-//   - Attributes: correlation_id for request tracing
+//   - Attributes: request tracing and the activity's captured connection binding
 //
 // [Publisher.PublishRaw] sends a body the caller has already serialized,
-// leaving attributes, tracing and metrics identical. It exists for topics
+// with transport tracing and metrics. It exists for topics
 // where the consumer, not this adapter, dictates the message format — the
 // BigQuery subscription, which reads JSON matched against a table schema.
 //
@@ -39,7 +39,7 @@
 //
 //	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 //	defer cancel()
-//	err := publisher.Publish(ctx, event, id)
+//	err := publisher.Publish(ctx, enriched, owner, correlationID)
 //
 // # Thread Safety
 //

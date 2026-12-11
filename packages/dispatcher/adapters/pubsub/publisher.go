@@ -28,6 +28,7 @@ const (
 	// DefaultPublishTimeout is the maximum time to wait for a publish operation
 	// if the caller's context has no deadline. Prevents indefinite blocking.
 	DefaultPublishTimeout         = 30 * time.Second
+	activityOwnerVersionAttribute = "activity_owner_version"
 	deletionOwnerVersionAttribute = "deletion_owner_version"
 )
 
@@ -141,21 +142,47 @@ func NewPublisher(ctx context.Context, projectID, topicID string, logger *slog.L
 	}, nil
 }
 
-// Publish sends an enriched webhook event to the configured Pub/Sub topic.
+// Publish sends an enriched activity event with its captured connection binding.
 // Returns ErrPublisherClosed if called after Close.
 // If the context has no deadline, a default timeout of 30s is applied.
-func (p *Publisher) Publish(ctx context.Context, enriched *generated.EnrichedEvent, correlationID string) error {
-	return p.publishEnriched(ctx, enriched, correlationID, nil)
+func (p *Publisher) Publish(ctx context.Context, enriched *generated.EnrichedEvent, owner ports.CredentialOwner, correlationID string) error {
+	if err := validateCapturedOwner(owner); err != nil {
+		return fmt.Errorf("invalid activity owner: %w", err)
+	}
+	event := enriched.GetEvent()
+	if event == nil || event.ObjectType != generated.ObjectType_OBJECT_TYPE_ACTIVITY ||
+		event.ObjectId <= 0 || event.OwnerId != owner.Subject {
+		return errors.New("activity event does not match captured owner")
+	}
+	switch event.AspectType {
+	case generated.AspectType_ASPECT_TYPE_CREATE, generated.AspectType_ASPECT_TYPE_UPDATE, generated.AspectType_ASPECT_TYPE_DELETE:
+	default:
+		return errors.New("unsupported activity event aspect")
+	}
+	return p.publishEnriched(ctx, enriched, correlationID, map[string]string{
+		activityOwnerVersionAttribute: "1",
+		"activity_owner_uid":          owner.UID,
+		"activity_owner_provider":     activityconnection.Provider,
+		"activity_owner_subject":      strconv.FormatInt(owner.Subject, 10),
+		"activity_owner_generation":   owner.Generation,
+	})
+}
+
+func validateCapturedOwner(owner ports.CredentialOwner) error {
+	if err := owner.Validate(); err != nil {
+		return fmt.Errorf("validate owner UID and subject: %w", err)
+	}
+	generation, err := time.Parse(time.RFC3339Nano, owner.Generation)
+	if err != nil || generation.Year() < 1 || generation.UTC().Format(time.RFC3339Nano) != owner.Generation {
+		return errors.New("invalid connection generation")
+	}
+	return nil
 }
 
 // PublishDeauth carries the owner and generation used to confirm revocation.
 func (p *Publisher) PublishDeauth(ctx context.Context, enriched *generated.EnrichedEvent, owner ports.CredentialOwner, correlationID string) error {
-	if err := owner.Validate(); err != nil {
+	if err := validateCapturedOwner(owner); err != nil {
 		return fmt.Errorf("invalid deauth owner: %w", err)
-	}
-	generation, err := time.Parse(time.RFC3339Nano, owner.Generation)
-	if err != nil || generation.Year() < 1 || generation.UTC().Format(time.RFC3339Nano) != owner.Generation {
-		return errors.New("invalid deauth connection generation")
 	}
 	if enriched == nil || enriched.Event == nil {
 		return errors.New("deauth event is required")
@@ -189,8 +216,10 @@ func (p *Publisher) publishEnriched(ctx context.Context, enriched *generated.Enr
 
 	webhook := enriched.Event
 	logger := p.logger
-	if version := attributes[deletionOwnerVersionAttribute]; version != "" {
-		logger = logger.With(deletionOwnerVersionAttribute, version)
+	for _, key := range []string{activityOwnerVersionAttribute, deletionOwnerVersionAttribute} {
+		if version := attributes[key]; version != "" {
+			logger = logger.With(key, version)
+		}
 	}
 	logger.Info("Successfully published enriched event to PubSub",
 		"message_id", id,
@@ -203,8 +232,7 @@ func (p *Publisher) publishEnriched(ctx context.Context, enriched *generated.Enr
 }
 
 // PublishRaw sends data verbatim as the message body, for topics whose
-// consumer — not this adapter — defines the wire format. Attributes,
-// timeout, tracing and metrics are identical to Publish.
+// consumer defines the wire format. It shares the publish timeout, tracing and metrics.
 // Returns ErrPublisherClosed if called after Close.
 func (p *Publisher) PublishRaw(ctx context.Context, data []byte, correlationID string) error {
 	id, err := p.publishBytes(ctx, data, correlationID, nil)

@@ -8,6 +8,7 @@ rather than fetched from the Strava API.
 """
 
 import json
+from pathlib import Path
 import time
 from unittest.mock import MagicMock, patch
 
@@ -32,14 +33,13 @@ from .conftest import (
     make_webhook_payload,
 )
 
-GENERATION = "2026-12-03T00:00:00.123456789Z"
-ACTIVITY_ATTRIBUTES = {
-    "activity_owner_version": "1",
-    "activity_owner_provider": "strava",
-    "activity_owner_uid": "app-test",
-    "activity_owner_subject": "98765",
-    "activity_owner_generation": GENERATION,
-}
+_CONTRACT_FIXTURE = (
+    Path(__file__).parents[5] / "schemas/test-fixtures/activity_ownership.json"
+)
+if not _CONTRACT_FIXTURE.exists():
+    _CONTRACT_FIXTURE = Path("test-fixtures/activity_ownership.json")
+ACTIVITY_ATTRIBUTES: dict[str, str] = json.loads(_CONTRACT_FIXTURE.read_text())
+GENERATION = ACTIVITY_ATTRIBUTES["activity_owner_generation"]
 
 
 @pytest.fixture

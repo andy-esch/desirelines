@@ -46,6 +46,9 @@ func TestWebhookOwnershipRouting(t *testing.T) {
 			if primary.Published[0].Event.OwnerId != testOwnerID {
 				t.Fatal("provider event owner was replaced by app UID")
 			}
+			if len(primary.ActivityOwners) != 1 || primary.ActivityOwners[0] != owner {
+				t.Fatalf("activity handoff lost original owner: %v", primary.ActivityOwners)
+			}
 			assertResolvedDeauthorization(t, h, event, owner, deauth, strava, tokens, admission)
 		})
 	}

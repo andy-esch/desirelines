@@ -35,15 +35,21 @@ type MockPublisher struct {
 	calls      int
 	// Published tracks all successfully published events.
 	Published []*generated.EnrichedEvent
+	// ActivityOwners records the binding used on each successful activity publish.
+	ActivityOwners []ports.CredentialOwner
 	// DeauthOwners records the bound owner of each successful deauth handoff.
 	DeauthOwners []ports.CredentialOwner
 }
 
 // Publish implements the mock publisher.
-func (m *MockPublisher) Publish(_ context.Context, enriched *generated.EnrichedEvent, _ string) error {
+func (m *MockPublisher) Publish(_ context.Context, enriched *generated.EnrichedEvent, owner ports.CredentialOwner, _ string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.publishLocked(enriched)
+	if err := m.publishLocked(enriched); err != nil {
+		return err
+	}
+	m.ActivityOwners = append(m.ActivityOwners, owner)
+	return nil
 }
 
 // PublishDeauth records ownership separately from the unchanged provider body.

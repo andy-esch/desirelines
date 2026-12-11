@@ -18,10 +18,20 @@ resources(
     sources=["deletion_ownership.json"],
 )
 
+resources(
+    name="activity_ownership_fixture",
+    sources=["activity_ownership.json"],
+)
+
 # Go tests open repository-relative paths; Python resources use source roots.
 files(
     name="deletion_ownership_files",
     sources=["deletion_ownership.json"],
+)
+
+files(
+    name="activity_ownership_files",
+    sources=["activity_ownership.json"],
 )
 
 files(
