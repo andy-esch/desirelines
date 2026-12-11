@@ -61,3 +61,10 @@ requirement that granting DML declares protocol 1.
 [Activation tests](../../packages/stravapipe/tests/integration/test_owned_fence_activation.py)
 cover preservation, least-privilege grants and actual runtime DELETE/full-account
 cleanup under the writer role.
+
+## Connection generation preparation
+
+[V0020](../../schemas/database/migrations/V0020__prepare_activity_connection_generations.sql)
+prepares an empty, private table keyed by source and provider subject. It stores
+the app UID and exact Firestore generation. A later release will provision
+bindings and enforce them in the activity transaction.
