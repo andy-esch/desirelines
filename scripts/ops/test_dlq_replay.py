@@ -137,6 +137,33 @@ def test_attributes_and_ordering_key_preserved_without_stale_validation_metadata
     ]
 
 
+@pytest.mark.parametrize("tagged", [False, True])
+def test_activity_replay_preserves_the_original_ownership(tagged: bool) -> None:
+    attributes = {}
+    if tagged:
+        attributes = {
+            "activity_owner_version": "1",
+            "activity_owner_provider": "strava",
+            "activity_owner_uid": "independent-uid",
+            "activity_owner_subject": "98765",
+            "activity_owner_generation": "2026-12-03T00:00:00.123456789Z",
+        }
+    data = b'{"aspect_type":"delete","object_type":"activity","owner_id":98765}'
+    _, topic, subscription = dlq.destinations("postgres-writer", "dev")
+    transport = Transport([received(data, attributes=attributes)])
+    assert dlq.replay(transport, topic, subscription, "JSON", dry_run=False) == 1
+    assert transport.bodies("publish") == [
+        {
+            "messages": [
+                {
+                    "data": base64.b64encode(data).decode(),
+                    "attributes": {**attributes, "replayed_from_dlq": "true"},
+                }
+            ]
+        }
+    ]
+
+
 @pytest.mark.parametrize("version", ["1", "2"])
 def test_deletion_ownership_survives_replay_without_rebinding(version: str) -> None:
     fixture_path = (

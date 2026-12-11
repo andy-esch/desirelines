@@ -32,6 +32,15 @@ from .conftest import (
     make_webhook_payload,
 )
 
+GENERATION = "2026-12-03T00:00:00.123456789Z"
+ACTIVITY_ATTRIBUTES = {
+    "activity_owner_version": "1",
+    "activity_owner_provider": "strava",
+    "activity_owner_uid": "app-test",
+    "activity_owner_subject": "98765",
+    "activity_owner_generation": GENERATION,
+}
+
 
 @pytest.fixture
 def mock_postgres_config():
@@ -55,7 +64,9 @@ def client(mock_postgres_config):
             "stravapipe.cloudrun.postgres_writer_app.create_session_factory"
         ) as mock_factory,
     ):
-        resolver.return_value.resolve.return_value = ActivityOwner("app-test", "98765")
+        resolver.return_value.resolve.return_value = ActivityOwner(
+            "app-test", "98765", GENERATION
+        )
         mock_factory.return_value = (MagicMock(), MagicMock())
         with TestClient(app) as client:
             # Override the MagicMock timeout that lifespan picked up from the
@@ -1314,15 +1325,82 @@ def test_payload_owner_and_id_must_match_event_before_sql(client, aspect, field)
 
 
 @pytest.mark.parametrize("aspect", ["update", "delete"])
-def test_bare_events_capture_registry_uid(client, aspect):
+def test_legacy_events_use_registry_uid_without_adopting_a_generation(client, aspect):
     with patch("stravapipe.cloudrun.postgres_writer_app.SqlAlchemyUnitOfWork") as uow:
         payload = make_webhook_payload(aspect_type=aspect)
         payload["updates"] = {"title": "Updated title"}
+        payload.update(ACTIVITY_ATTRIBUTES)
         response = client.post(
             "/", headers=make_cloudevent_headers(), json=make_pubsub_body(payload)
         )
     assert response.status_code == 200
     assert uow.call_args.kwargs["owner"] == ActivityOwner("app-test", "98765")
+
+
+@pytest.mark.parametrize("aspect", ["create", "update", "delete"])
+def test_tagged_event_passes_captured_generation_to_sql(client, aspect):
+    with patch("stravapipe.cloudrun.postgres_writer_app.SqlAlchemyUnitOfWork") as uow:
+        uow.return_value.activities.insert.return_value = InsertResult.INSERTED
+        payload = make_webhook_payload(
+            aspect_type=aspect, raw_activity=SAMPLE_RAW_ACTIVITY
+        )
+        payload["updates"] = {"title": "Updated title"}
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(payload, attributes=ACTIVITY_ATTRIBUTES),
+        )
+    assert response.status_code == 200
+    app.state.connection_resolver.resolve.assert_called_once_with("98765")
+    assert uow.call_args.kwargs["owner"] == ActivityOwner(
+        "app-test", "98765", GENERATION
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "status"),
+    [
+        ("version", None, 422),
+        ("version", "2", 422),
+        ("provider", "other", 422),
+        ("subject", "98766", 422),
+        ("uid", "invalid/path", 422),
+        ("generation", None, 422),
+        ("generation", "2026-12-03T00:00:00.000Z", 422),
+        ("generation", "2026-12-03T00:00:00Z", 500),
+        ("uid", "other-owner", 500),
+    ],
+)
+def test_bad_tagged_events_never_fall_back_to_legacy(client, field, value, status):
+    attrs = ACTIVITY_ATTRIBUTES.copy()
+    key = f"activity_owner_{field}"
+    if value is None:
+        del attrs[key]
+    else:
+        attrs[key] = value
+    with patch("stravapipe.cloudrun.postgres_writer_app.SqlAlchemyUnitOfWork") as uow:
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(make_webhook_payload(aspect_type="delete"), attrs),
+        )
+    assert response.status_code == status
+    uow.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["owner_id", "object_id"])
+def test_invalid_event_ids_stop_before_registry_or_sql(client, field):
+    payload = make_webhook_payload(aspect_type="delete")
+    payload[field] = 0
+    with patch("stravapipe.cloudrun.postgres_writer_app.SqlAlchemyUnitOfWork") as uow:
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(payload, ACTIVITY_ATTRIBUTES),
+        )
+    assert response.status_code == 500
+    app.state.connection_resolver.resolve.assert_not_called()
+    uow.assert_not_called()
 
 
 def test_firestore_cleanup_and_logging_failures_do_not_leak_engine(

@@ -18,6 +18,7 @@ MAX_SUBJECT_LENGTH = 19
 class ActivityOwner:
     uid: str
     subject: str
+    generation: str | None = None
 
     def __post_init__(self) -> None:
         if (

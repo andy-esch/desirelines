@@ -45,6 +45,8 @@ The script drops `CloudPubSubDeadLetter*`, old `googclient_schema*` validation
 metadata, delivery-attempt metadata, and `dispatcher_received_at_unix_ms`
 (a days-old stamp would land as [SLO 3](../slo.md) pipeline latency), keeps
 application attributes and ordering keys, and adds `replayed_from_dlq=true`.
+This preserves any [captured activity connection](../guides/activity-connection-registry.md#activity-events-and-backfill).
+If that connection has been replaced, replay still fails the ownership check.
 Pub/Sub validates each republish against the destination's current allowed
 schema revisions. Preserve compatible revisions; removing old validation
 attributes does not convert an incompatible payload.

@@ -1,10 +1,8 @@
 """Error-classification helpers for Cloud Run handlers.
 
-Pub/Sub redelivers messages on 5xx and acks on 4xx. Permanent errors
-(e.g. Strava schema drift causing pydantic validation failure) must
-return 4xx so the message is acked and stops retrying. Transient errors
-(BQ 503, network timeout) must return 5xx so Pub/Sub retries until
-``max_delivery_attempts`` is reached.
+HTTP status codes distinguish invalid payloads from service failures.
+Pub/Sub push retries either failure under the subscription's delivery policy.
+See https://docs.cloud.google.com/pubsub/docs/push.
 """
 
 from fastapi import HTTPException
@@ -20,14 +18,8 @@ def validate_or_422[T: BaseModel](
 ) -> T:
     """Run ``model_cls.model_validate(payload)``; map ValidationError → 422.
 
-    A pydantic ``ValidationError`` is permanent — retrying the same payload
-    will fail identically. Returning 422 lets Pub/Sub ack the message
-    immediately rather than retrying ``max_delivery_attempts`` times before
-    sending it to the DLQ.
-
-    The HTTP response detail is intentionally minimal — error counts and
-    raw payloads stay in the WARNING log, not in a body that may be
-    visible to upstream callers or in Cloud Logging request metadata.
+    Log only the validation context and error count. The response identifies
+    the invalid part of the request.
     """
     try:
         return model_cls.model_validate(payload)

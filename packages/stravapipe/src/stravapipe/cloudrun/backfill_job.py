@@ -40,7 +40,6 @@ from stravapipe.adapters.strava import create_strava_activities_repo
 from stravapipe.application.backfill import BackfillResult, BackfillService
 from stravapipe.config.backfill import load_backfill_config
 from stravapipe.domain import StravaTokenSet
-from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.exceptions import CredentialStateError
 from stravapipe.shared.correlation import new_correlation_id
 from stravapipe.shared.logging import log_best_effort, setup_logging
@@ -157,7 +156,7 @@ def main() -> None:
                 raise CredentialStateError(
                     "backfill ownership could not be verified"
                 ) from exc
-            if current.uid != owner.uid:
+            if current != owner:
                 raise CredentialStateError("backfill credential ownership changed")
 
         def persist_refreshed(refreshed: StravaTokenSet) -> None:
@@ -187,7 +186,7 @@ def main() -> None:
             return SqlAlchemyUnitOfWork(
                 session_factory,
                 tracer=tracer,
-                owner=ActivityOwner(owner.uid, owner.subject),
+                owner=owner,
             )
 
         # BigQuery (optional)
@@ -211,7 +210,7 @@ def main() -> None:
         service = BackfillService(
             strava_reader=strava_repo,
             uow_factory=create_uow,
-            owner=ActivityOwner(owner.uid, owner.subject),
+            owner=owner,
             validate_owner=validate_owner,
             bq_writer=bq_writer,
             batch_size=config.batch_size,

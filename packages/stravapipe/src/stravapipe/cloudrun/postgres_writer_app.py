@@ -15,14 +15,19 @@ from functools import partial
 import time
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from google.cloud.firestore_v1 import Client as FirestoreClient
 from opentelemetry.metrics import Counter, Histogram
 from opentelemetry.trace import Tracer
 from sqlalchemy.orm import Session, sessionmaker
 
-from stravapipe.adapters.firestore.activity_connection import ConnectionResolver
+from stravapipe.adapters.firestore.activity_connection import (
+    PROVIDER,
+    ConnectionResolver,
+    validate_generation,
+    validate_uid,
+)
 from stravapipe.adapters.postgres import SqlAlchemyUnitOfWork
 from stravapipe.adapters.postgres._unit_of_work import create_session_factory
 from stravapipe.cloudrun._lifespan import shutdown_app_resources
@@ -274,6 +279,40 @@ class WriterMetrics:
     resurrection: Counter | None
 
 
+def _resolve_owner(
+    event: pb.WebhookEvent,
+    attributes: dict[str, str],
+    resolver: ConnectionResolver,
+) -> ActivityOwner:
+    if event.owner_id <= 0 or event.object_id <= 0:
+        raise ActivityOwnershipError("activity event requires positive provider IDs")
+
+    subject = str(event.owner_id)
+    if not any(key.startswith("activity_owner_") for key in attributes):
+        # A legacy delivery cannot establish its connection at publish time.
+        current = resolver.resolve(subject)
+        return ActivityOwner(current.uid, current.subject)
+
+    uid = attributes.get("activity_owner_uid", "")
+    generation = attributes.get("activity_owner_generation", "")
+    if (
+        attributes.get("activity_owner_version") != "1"
+        or attributes.get("activity_owner_provider") != PROVIDER
+        or attributes.get("activity_owner_subject") != subject
+    ):
+        raise HTTPException(422, "Activity ownership does not match the event")
+    try:
+        validate_uid(uid)
+        validate_generation(generation)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid activity ownership binding") from exc
+
+    captured = ActivityOwner(uid, subject, generation)
+    if resolver.resolve(subject) != captured:
+        raise ActivityOwnershipError("activity connection ownership changed")
+    return captured
+
+
 @app.post("/")
 async def handle_pubsub(request: Request) -> WebhookResponse:
     """Handle Pub/Sub CloudEvent from Eventarc."""
@@ -284,41 +323,39 @@ async def handle_pubsub(request: Request) -> WebhookResponse:
     stale_counter = request.app.state.stale_event_counter
     resurrection_counter = request.app.state.resurrection_counter
     tracer = request.app.state.tracer
+    resolver = request.app.state.connection_resolver
     metrics = WriterMetrics(
         pg_hist, freshness_hist, stale_counter, resurrection_counter
     )
 
-    def resolve_owner(event: pb.WebhookEvent) -> ActivityOwner:
-        if event.owner_id <= 0 or event.object_id <= 0:
-            raise ActivityOwnershipError(
-                "activity event requires positive provider IDs"
-            )
-        connection = request.app.state.connection_resolver.resolve(str(event.owner_id))
-        return ActivityOwner(connection.uid, connection.subject)
-
     return await handle_webhook_cloudevent(
         request,
         logger,
-        on_create=lambda event, event_data, cid: _handle_create(
+        on_create=lambda event, event_data, cid, attrs: _handle_create(
             event,
             event_data,
             cid,
             session_factory,
             metrics,
             tracer,
-            owner=resolve_owner(event),
+            owner=_resolve_owner(event, attrs, resolver),
         ),
-        on_update=lambda event, event_data, cid: _handle_update(
+        on_update=lambda event, event_data, cid, attrs: _handle_update(
             event,
             event_data,
             cid,
             session_factory,
             metrics,
             tracer,
-            owner=resolve_owner(event),
+            owner=_resolve_owner(event, attrs, resolver),
         ),
-        on_delete=lambda event, event_data, cid: _handle_delete(
-            event, cid, session_factory, metrics, tracer, owner=resolve_owner(event)
+        on_delete=lambda event, _event_data, cid, attrs: _handle_delete(
+            event,
+            cid,
+            session_factory,
+            metrics,
+            tracer,
+            owner=_resolve_owner(event, attrs, resolver),
         ),
         webhook_counter=webhook_counter,
         tracer=tracer,
@@ -359,9 +396,6 @@ async def _handle_create(
             reason=SkipReason.ACTIVITY_NOT_FOUND,
         )
 
-    # Construct StandardActivity from raw Strava API JSON.
-    # ValidationError → 422 so Pub/Sub acks immediately; retrying a
-    # malformed payload will fail identically.
     activity = validate_or_422(StandardActivity, raw_activity, context="raw_activity")
     owner.validate_activity(activity.id, activity.athlete.id, expected_id=external_id)
 
@@ -512,8 +546,6 @@ def _handle_update_enriched(
     ``upsert`` is fenced on ``event_time``: a stale/reordered event is dropped
     (and region tags are left untouched) rather than overwriting newer state.
     """
-    # ValidationError → 422 so Pub/Sub acks immediately; retrying a malformed
-    # payload will fail identically. Mirrors the CREATE path.
     activity = validate_or_422(StandardActivity, raw_activity, context="raw_activity")
     owner.validate_activity(activity.id, activity.athlete.id, expected_id=external_id)
 

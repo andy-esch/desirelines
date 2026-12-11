@@ -30,10 +30,8 @@ from stravapipe.shared.responses import WebhookResponse
 from stravapipe.shared.tracing import record_span
 from stravapipe.types.generated import webhook_pb2 as pb
 
-# Callback type for aspect handlers.
-# Receives (event, event_data, correlation_id) and returns a WebhookResponse.
 AspectCallback = Callable[
-    [pb.WebhookEvent, dict[str, Any], str], Awaitable[WebhookResponse]
+    [pb.WebhookEvent, dict[str, Any], str, dict[str, str]], Awaitable[WebhookResponse]
 ]
 
 
@@ -87,9 +85,7 @@ async def handle_webhook_cloudevent(
 
         # Extract dispatcher receive timestamp so handlers can record the
         # end-to-end webhook freshness histogram (anchors SLO 3, data
-        # freshness). Stashed on a contextvar so handler-side code reads it
-        # without needing to thread `message_attributes` through the
-        # callback signature. Webhook-only — not part of the shared prologue.
+        # freshness). Handlers read the timing value from the request context.
         set_dispatcher_received_at_ms(
             extract_dispatcher_received_at_from_attributes(req.message_attributes)
         )
@@ -169,7 +165,9 @@ async def handle_webhook_cloudevent(
 
             callback = callbacks.get(event.aspect_type)
             if callback is not None:
-                return await callback(event, event_data, correlation_id)
+                return await callback(
+                    event, event_data, correlation_id, req.message_attributes
+                )
 
             logger.info("Skipping event type: %s", aspect_name)
             return WebhookResponse(
