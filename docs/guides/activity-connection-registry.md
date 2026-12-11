@@ -93,9 +93,12 @@ accepts this binding on create, update and delete Pub/Sub messages:
 The writer checks the complete binding against the active registry pair before
 opening a PostgreSQL transaction. An untagged delivery uses the legacy registry
 routing and carries no generation. [DLQ replay](../runbooks/dlq-redrive.md)
-preserves the original attributes. Deploy the consumer before the dispatcher
-starts publishing bindings and keep the consumer compatible until untagged
-deliveries have drained.
+preserves the original attributes.
+
+Deploy the consumer before the dispatcher starts publishing bindings. Keep a
+binding-aware writer on rollback until every publisher has stopped emitting
+bindings and tagged deliveries have drained from in-flight requests, the source
+subscription and its DLQ.
 
 Each [backfill execution](../../packages/stravapipe/src/stravapipe/cloudrun/backfill_job.py)
 captures one generation for its credential reads, refresh writes and activity

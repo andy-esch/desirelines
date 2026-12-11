@@ -1388,6 +1388,21 @@ def test_bad_tagged_events_never_fall_back_to_legacy(client, field, value, statu
     uow.assert_not_called()
 
 
+@pytest.mark.parametrize("field", ["owner_id", "object_id"])
+def test_invalid_event_ids_stop_before_registry_or_sql(client, field):
+    payload = make_webhook_payload(aspect_type="delete")
+    payload[field] = 0
+    with patch("stravapipe.cloudrun.postgres_writer_app.SqlAlchemyUnitOfWork") as uow:
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(payload, ACTIVITY_ATTRIBUTES),
+        )
+    assert response.status_code == 500
+    app.state.connection_resolver.resolve.assert_not_called()
+    uow.assert_not_called()
+
+
 def test_firestore_cleanup_and_logging_failures_do_not_leak_engine(
     mock_postgres_config,
 ):

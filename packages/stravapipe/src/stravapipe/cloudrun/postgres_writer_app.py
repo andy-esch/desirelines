@@ -396,9 +396,6 @@ async def _handle_create(
             reason=SkipReason.ACTIVITY_NOT_FOUND,
         )
 
-    # Construct StandardActivity from raw Strava API JSON.
-    # ValidationError → 422 so Pub/Sub acks immediately; retrying a
-    # malformed payload will fail identically.
     activity = validate_or_422(StandardActivity, raw_activity, context="raw_activity")
     owner.validate_activity(activity.id, activity.athlete.id, expected_id=external_id)
 
@@ -549,8 +546,6 @@ def _handle_update_enriched(
     ``upsert`` is fenced on ``event_time``: a stale/reordered event is dropped
     (and region tags are left untouched) rather than overwriting newer state.
     """
-    # ValidationError → 422 so Pub/Sub acks immediately; retrying a malformed
-    # payload will fail identically. Mirrors the CREATE path.
     activity = validate_or_422(StandardActivity, raw_activity, context="raw_activity")
     owner.validate_activity(activity.id, activity.athlete.id, expected_id=external_id)
 

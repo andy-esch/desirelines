@@ -1,15 +1,21 @@
 """Cross-language registry decoding and hostile wire-shape checks."""
 
 from dataclasses import fields
+from datetime import UTC
 import json
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
+from google.api_core.datetime_helpers import DatetimeWithNanoseconds
 import pytest
 
 from stravapipe.adapters.firestore.activity_connection import (
+    ConnectionConflictError,
     ConnectionRecord,
+    ConnectionResolver,
     lookup_key,
 )
+from stravapipe.domain.ownership import ActivityOwner
 
 FIXTURE = (
     Path(__file__).resolve().parents[6]
@@ -79,10 +85,6 @@ def test_shared_scope_contract(case: dict) -> None:
 
 
 def test_resolve_uses_a_read_only_transaction():
-    from unittest.mock import MagicMock, patch
-
-    from stravapipe.adapters.firestore.activity_connection import ConnectionResolver
-
     client = MagicMock()
     with patch(
         "stravapipe.adapters.firestore.activity_connection.transactional"
@@ -93,3 +95,32 @@ def test_resolve_uses_a_read_only_transaction():
     decorate.return_value.assert_called_once_with(
         client.transaction.return_value, "222"
     )
+
+
+def test_owner_generation_requires_the_lookup_creation_time() -> None:
+    data = json.loads(FIXTURE.read_text())
+    client = MagicMock()
+    lookup = client.collection("provider_accounts").document(
+        lookup_key(data["subject"])
+    )
+    connection = (
+        client.collection("users")
+        .document(data["uid"])
+        .collection("connections")
+        .document("strava")
+    )
+    for ref in (lookup, connection):
+        ref.get.return_value.exists = True
+        ref.get.return_value.to_dict.return_value = data
+    lookup.get.return_value.create_time = DatetimeWithNanoseconds(
+        2026, 12, 3, nanosecond=123456780, tzinfo=UTC
+    )
+    transaction = client.transaction.return_value
+    resolver = ConnectionResolver(client)
+    assert resolver.resolve_in_transaction(
+        transaction, data["subject"]
+    ) == ActivityOwner(data["uid"], data["subject"], "2026-12-03T00:00:00.12345678Z")
+
+    lookup.get.return_value.create_time = None
+    with pytest.raises(ConnectionConflictError, match="lacks a generation"):
+        resolver.resolve_in_transaction(transaction, data["subject"])
