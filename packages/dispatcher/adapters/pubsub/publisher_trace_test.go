@@ -29,8 +29,6 @@ import (
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-
-	generated "github.com/andy-esch/desirelines/packages/dispatcher/types/generated"
 )
 
 // newTestPublisher wires a Publisher to an in-process pstest server.
@@ -124,9 +122,8 @@ func TestPublish_InjectsTraceparentMatchingActiveSpan(t *testing.T) {
 	ctx, span := tracer.Start(context.Background(), "test-parent-span")
 	expectedTraceID := span.SpanContext().TraceID().String()
 
-	err := p.Publish(ctx, &generated.EnrichedEvent{
-		Event: &generated.WebhookEvent{ObjectId: 1, OwnerId: 2},
-	}, "corr-id-test")
+	event, owner := activityForPublishTest()
+	err := p.Publish(ctx, event, owner, "corr-id-test")
 	span.End()
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -184,9 +181,8 @@ func TestPublish_NoCallerSpan_InjectsInternalSpanContext(t *testing.T) {
 	// context.Background() carries no caller span. Publish opens its own
 	// internal `pubsub.publish` span before injecting, so the published
 	// message's `traceparent` reflects THAT span's trace-id — not absence.
-	err := p.Publish(context.Background(), &generated.EnrichedEvent{
-		Event: &generated.WebhookEvent{ObjectId: 1, OwnerId: 2},
-	}, "corr-id-no-span")
+	event, owner := activityForPublishTest()
+	err := p.Publish(context.Background(), event, owner, "corr-id-no-span")
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -222,9 +218,8 @@ func TestPublish_SpanCarriesStableMessagingAttributes(t *testing.T) {
 	p, _ := newTestPublisher(t)
 	p.tracer = provider.Tracer("test")
 
-	if err := p.Publish(context.Background(), &generated.EnrichedEvent{
-		Event: &generated.WebhookEvent{ObjectId: 1, OwnerId: 2},
-	}, "corr-id-test"); err != nil {
+	event, owner := activityForPublishTest()
+	if err := p.Publish(context.Background(), event, owner, "corr-id-test"); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 

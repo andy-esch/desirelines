@@ -24,7 +24,7 @@ func ExamplePublisher() {
 		RawActivity: []byte(`{"id":123456789,"name":"Morning Run"}`),
 	}
 
-	err := publisher.Publish(context.Background(), enriched, "correlation-123")
+	err := publisher.Publish(context.Background(), enriched, portstest.LegacyOwner(12345), "correlation-123")
 	if err != nil {
 		fmt.Println("publish failed:", err)
 		return
@@ -64,7 +64,7 @@ type customPublisher struct {
 	events []*generated.EnrichedEvent
 }
 
-func (p *customPublisher) Publish(_ context.Context, enriched *generated.EnrichedEvent, _ string) error {
+func (p *customPublisher) Publish(_ context.Context, enriched *generated.EnrichedEvent, _ ports.CredentialOwner, _ string) error {
 	p.events = append(p.events, enriched)
 	return nil
 }
@@ -82,9 +82,13 @@ func Example_customPublisher() {
 	publisher := &customPublisher{}
 
 	enriched := &generated.EnrichedEvent{
-		Event: &generated.WebhookEvent{ObjectId: 999},
+		Event: &generated.WebhookEvent{
+			ObjectId: 999, OwnerId: 12345,
+			AspectType: generated.AspectType_ASPECT_TYPE_DELETE,
+			ObjectType: generated.ObjectType_OBJECT_TYPE_ACTIVITY,
+		},
 	}
-	if err := publisher.Publish(context.Background(), enriched, "id"); err != nil {
+	if err := publisher.Publish(context.Background(), enriched, portstest.LegacyOwner(12345), "id"); err != nil {
 		fmt.Println("error:", err)
 	}
 

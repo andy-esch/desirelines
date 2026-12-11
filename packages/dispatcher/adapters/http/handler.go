@@ -983,7 +983,7 @@ func (h *Handler) handleActivityEvent(ctx context.Context, w http.ResponseWriter
 		}
 	}
 
-	if publishErr := h.publisher.Publish(ctx, enriched, correlationID); publishErr != nil {
+	if publishErr := h.publisher.Publish(ctx, enriched, owner, correlationID); publishErr != nil {
 		h.writeError(w, r, http.StatusInternalServerError, ErrCodePublishFailed,
 			"Failed to publish event",
 			fmt.Sprintf("Publish failed: %v", publishErr))

@@ -16,8 +16,6 @@ import (
 
 	pubsubpb "cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"go.opentelemetry.io/otel/trace/noop"
-
-	generated "github.com/andy-esch/desirelines/packages/dispatcher/types/generated"
 )
 
 // TestPublisher_CloseDrainsInflightPublish gates a Publish on a manual
@@ -35,10 +33,9 @@ func TestPublisher_CloseDrainsInflightPublish(t *testing.T) {
 	srv.ResetPublishResponses(1)
 
 	publishErr := make(chan error, 1)
+	event, owner := activityForPublishTest()
 	go func() {
-		publishErr <- p.Publish(context.Background(), &generated.EnrichedEvent{
-			Event: &generated.WebhookEvent{ObjectId: 1, OwnerId: 2},
-		}, "drain-test")
+		publishErr <- p.Publish(context.Background(), event, owner, "drain-test")
 	}()
 
 	// Wait long enough for Publish to clear the closed-check and reach
@@ -138,9 +135,8 @@ func TestPublisher_PublishAfterCloseReturnsErrClosed(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	err := p.Publish(context.Background(), &generated.EnrichedEvent{
-		Event: &generated.WebhookEvent{ObjectId: 1, OwnerId: 2},
-	}, "after-close")
+	event, owner := activityForPublishTest()
+	err := p.Publish(context.Background(), event, owner, "after-close")
 	if !errors.Is(err, ErrPublisherClosed) {
 		t.Fatalf("Publish after Close: err = %v, want ErrPublisherClosed", err)
 	}

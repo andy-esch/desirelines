@@ -25,9 +25,9 @@ var (
 	ErrTokenConflict = errors.New("token conflict: concurrent refresh detected")
 )
 
-// Publisher defines the outbound port for publishing enriched webhook events.
+// Publisher binds an enriched activity event to the connection that handled it.
 type Publisher interface {
-	Publish(ctx context.Context, enriched *generated.EnrichedEvent, correlationID string) error
+	Publish(ctx context.Context, enriched *generated.EnrichedEvent, owner CredentialOwner, correlationID string) error
 	// Close releases resources held by the publisher.
 	// The context can be used to set a deadline for graceful shutdown.
 	Close(ctx context.Context) error
