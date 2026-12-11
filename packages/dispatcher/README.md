@@ -1,16 +1,11 @@
 # Dispatcher (Go)
 
-Receives Strava webhook events, enriches activity events that need a payload with data from the Strava API, and publishes enriched events to PubSub for downstream processing. It also handles Strava athlete **deauthorization**: deleting the athlete's stored OAuth tokens from Firestore and publishing to a dedicated deauth topic (see [Deauthorization](#deauthorization)).
+Processes Strava activity and [deauthorization](#deauthorization) webhooks.
 
 ## Architecture
 
-```
-Strava Webhook → Dispatcher (Cloud Run) → [enrich with Strava API] → PubSub Topic → Eventarc → downstream services
-                                         ↘ [best-effort, when enabled] → activity-row topic → BigQuery CDC subscription → activities_live
-                                         ↘ [athlete deauth] → confirm grant → PubSub Deauth Topic + best-effort token deletion → downstream services
-```
-
-The dispatcher fetches activity payloads for webhooks. The postgres-writer receives those payloads inline and does not need Strava API credentials.
+See [Pub/Sub subscription architecture](../../docs/architecture/pubsub-subscription-design.md)
+for the activity, BigQuery CDC, and deauthorization paths.
 
 **Package Structure (Hexagonal Architecture):**
 
@@ -36,8 +31,9 @@ The [handler](adapters/http/handler.go) resolves the Strava subject through the
 [connection registry](../../docs/guides/activity-connection-registry.md) before
 checking the **app UID** allowlist. [CredentialOwner](ports/ownership.go) carries
 the UID, subject and [connection generation](../../docs/guides/activity-connection-registry.md#connection-generation)
-through credential reads, refresh retries, row re-fetches and local token
-deletion. Webhook envelopes and Strava calls retain provider IDs.
+through credential reads, refresh retries, row re-fetches, local token deletion,
+and the [activity publish](../../docs/guides/activity-connection-registry.md#activity-events-and-backfill).
+Webhook bodies and Strava calls retain provider IDs.
 
 The [token cache](adapters/cache/token_store.go) and refresh deduplication key by
 connection identity. [Firestore](adapters/firestore/token_store.go) rechecks the

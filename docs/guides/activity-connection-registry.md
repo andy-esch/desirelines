@@ -96,10 +96,11 @@ PostgreSQL transaction. An untagged delivery uses the legacy registry routing an
 carries no generation. [DLQ replay](../runbooks/dlq-redrive.md) preserves the
 original attributes.
 
-Deploy the consumer before the dispatcher starts publishing bindings. Keep a
-binding-aware writer on rollback until every publisher has stopped emitting
-bindings and tagged deliveries have drained from in-flight requests, the source
-subscription and its DLQ. To verify tagged delivery, find a dispatcher log with
+Verify that the binding-aware writer serves all traffic in each environment
+before deploying the publisher there. Keep that writer capability on rollback
+until every publisher has stopped emitting bindings and tagged deliveries have
+drained from in-flight requests, the source subscription and its DLQ. To verify
+tagged delivery, find a dispatcher log with
 `jsonPayload.activity_owner_version="1"` and match its `message_id` to the
 writer's `pubsub_message_id`.
 

@@ -94,7 +94,7 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 				t.Fatalf("attributes = %v, want %v", messages[0].Attributes, want)
 			}
 			decoder := json.NewDecoder(&logs)
-			assertPublishLog(t, decoder, messages[0].ID, want["deletion_owner_version"])
+			assertPublishLog(t, decoder, messages[0].ID, "deletion_owner_version", want["deletion_owner_version"])
 			for key := range messages[1].Attributes {
 				if strings.HasPrefix(key, "deletion_owner_") {
 					t.Fatalf("ownership leaked to raw publication: %s", key)
@@ -104,17 +104,14 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 	}
 }
 
-func assertPublishLog(t *testing.T, decoder *json.Decoder, messageID, version string) {
+func assertPublishLog(t *testing.T, decoder *json.Decoder, messageID, versionKey, version string) {
 	t.Helper()
-	var entry struct {
-		MessageID string `json:"message_id"`
-		Version   string `json:"deletion_owner_version"`
-	}
+	var entry map[string]any
 	if err := decoder.Decode(&entry); err != nil {
 		t.Fatal(err)
 	}
-	if entry.MessageID != messageID || entry.Version != version {
-		t.Fatalf("publish log = %+v, want message %q and ownership version %q", entry, messageID, version)
+	if entry["message_id"] != messageID || entry[versionKey] != version {
+		t.Fatalf("publish log = %v, want message %q and %s=%q", entry, messageID, versionKey, version)
 	}
 }
 

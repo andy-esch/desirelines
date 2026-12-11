@@ -26,9 +26,9 @@ func activityForPublishTest() (*generated.EnrichedEvent, ports.CredentialOwner) 
 
 func TestPublishActivityCarriesCapturedBinding(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "..", "schemas", "test-fixtures", "activity_ownership.json")
-	data, err := os.ReadFile(path) //nolint:gosec // Repository fixture relative to this test.
-	if err != nil {
-		t.Fatal(err)
+	data, readErr := os.ReadFile(path) //nolint:gosec // Repository fixture relative to this test.
+	if readErr != nil {
+		t.Fatal(readErr)
 	}
 	var want map[string]string
 	if err := json.Unmarshal(data, &want); err != nil {
@@ -50,9 +50,9 @@ func TestPublishActivityCarriesCapturedBinding(t *testing.T) {
 			if aspect == generated.AspectType_ASPECT_TYPE_CREATE {
 				event.RawActivity = []byte(`{"id":12345678,"athlete":{"id":98765}}`)
 			}
-			body, err := webhookproto.ToEnrichedJSON(event)
-			if err != nil {
-				t.Fatal(err)
+			body, encodeErr := webhookproto.ToEnrichedJSON(event)
+			if encodeErr != nil {
+				t.Fatal(encodeErr)
 			}
 			ctx := WithWebhookReceivedAt(context.Background(), time.UnixMilli(1234))
 			if err := p.Publish(ctx, event, owner, "activity-test"); err != nil {
@@ -65,13 +65,8 @@ func TestPublishActivityCarriesCapturedBinding(t *testing.T) {
 			if !maps.Equal(messages[0].Attributes, want) {
 				t.Fatalf("attributes = %v, want %v", messages[0].Attributes, want)
 			}
-			var entry map[string]any
-			if err := json.NewDecoder(&logs).Decode(&entry); err != nil {
-				t.Fatal(err)
-			}
-			if entry["message_id"] != messages[0].ID || entry["activity_owner_version"] != want["activity_owner_version"] {
-				t.Fatalf("publish log omitted the message ID or binding version: %v", entry)
-			}
+			entry := json.NewDecoder(&logs)
+			assertPublishLog(t, entry, messages[0].ID, "activity_owner_version", want["activity_owner_version"])
 		})
 	}
 }

@@ -170,7 +170,7 @@ func (p *Publisher) Publish(ctx context.Context, enriched *generated.EnrichedEve
 
 func validateCapturedOwner(owner ports.CredentialOwner) error {
 	if err := owner.Validate(); err != nil {
-		return err
+		return fmt.Errorf("validate owner UID and subject: %w", err)
 	}
 	generation, err := time.Parse(time.RFC3339Nano, owner.Generation)
 	if err != nil || generation.Year() < 1 || generation.UTC().Format(time.RFC3339Nano) != owner.Generation {

@@ -947,10 +947,8 @@ func (h *Handler) handleActivityEvent(ctx context.Context, w http.ResponseWriter
 		case fetchErr == nil:
 			enriched.RawActivity = rawActivity
 		case errors.Is(fetchErr, ports.ErrActivityNotFound):
-			// Activity was deleted before we could fetch it — publish without
-			// activity data. Downstream then degrades gracefully: a CREATE
-			// records the deletion, a type-change UPDATE falls back to a bare
-			// metadata update (no sport clobber).
+			// The writer skips a CREATE with no activity data. A type-change
+			// UPDATE falls back to a metadata update and preserves the sport.
 			h.logger.Warn("Activity not found in Strava, publishing without activity data",
 				"correlation_id", correlationID,
 				"object_id", webhook.ObjectId)
