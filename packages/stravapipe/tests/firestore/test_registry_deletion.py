@@ -1,15 +1,27 @@
 """Firestore deletion tests against the emulator, including bootstrap races."""
 
 from concurrent.futures import ThreadPoolExecutor
+import os
 
 from google.cloud.firestore_v1 import Client, Transaction, transactional
 import pytest
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
 
 from stravapipe.adapters.firestore.activity_connection import (
     PENDING_DEAUTH_COLLECTION,
     ConnectionConflictError,
+    ConnectionNotFoundError,
+    ConnectionResolver,
     delete_user_documents,
+    hold_connection_for_cleanup,
     verify_deletion_owner,
+)
+from tests.integration.helpers import (
+    activity_id_for,
+    insert_mapped_activity,
+    migrated_database,
 )
 
 
@@ -188,3 +200,123 @@ def test_bootstrap_racing_deletion_cannot_resurrect_mapping(client: Client) -> N
         assert not client.document(f"allowlist/{uid}").get().exists
         assert not client.document(f"provider_accounts/strava:{uid}").get().exists
         assert not client.document(f"users/{uid}/connections/strava").get().exists
+
+
+def test_disconnect_hold_reserves_pair_and_blocks_legacy_cleanup(
+    client: Client,
+) -> None:
+    record = seed(client, "app-user", "111")
+    generation = _generation(client, "111")
+    lookup = client.document("provider_accounts/strava:111")
+    connection = client.document("users/app-user/connections/strava")
+
+    assert hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    held = lookup.get()
+    assert (
+        held.to_dict()
+        == connection.get().to_dict()
+        == record | {"status": "disconnected"}
+    )
+    assert _generation(client, "111") == generation
+    assert hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    assert lookup.get().update_time == held.update_time
+    with pytest.raises(ConnectionNotFoundError):
+        ConnectionResolver(client).resolve("111")
+
+    for legacy_generation in (None, generation):
+        with pytest.raises(ConnectionConflictError, match="disconnect hold"):
+            verify_deletion_owner(
+                client, "app-user", "111", generation=legacy_generation
+            )
+        with pytest.raises(ConnectionConflictError, match="disconnect hold"):
+            delete_user_documents(
+                client, "app-user", "111", generation=legacy_generation
+            )
+    assert lookup.get().to_dict() == held.to_dict()
+    assert connection.get().exists
+    assert client.document("allowlist/app-user").get().exists
+    assert client.document("users/app-user/private/strava_tokens").get().exists
+    assert client.document("users/app-user/config/v1").get().exists
+
+
+def test_disconnect_hold_requires_exact_generation_and_complete_pair(
+    client: Client,
+) -> None:
+    original = seed(client, "app-user", "111")
+    generation = _generation(client, "111")
+    lookup = client.document("provider_accounts/strava:111")
+    lookup.delete()
+    with pytest.raises(ConnectionConflictError, match="incomplete registry pair"):
+        hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+
+    seed(client, "app-user", "111")
+    with pytest.raises(ConnectionConflictError, match="connection generation"):
+        hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    assert lookup.get().to_dict() == original
+    assert (
+        client.document("users/app-user/connections/strava").get().to_dict() == original
+    )
+
+
+def test_disconnect_hold_does_not_consume_legacy_receipt(client: Client) -> None:
+    seed(client, "app-user", "111")
+    generation = _generation(client, "111")
+    delete_user_documents(
+        client, "app-user", "111", generation=generation, retry_pending=True
+    )
+    with pytest.raises(ConnectionConflictError, match="legacy cleanup receipt"):
+        hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    assert verify_deletion_owner(client, "app-user", "111", generation=generation)
+    delete_user_documents(client, "app-user", "111", generation=generation)
+    assert not hold_connection_for_cleanup(
+        client, "app-user", "111", generation=generation
+    )
+
+
+def test_disconnect_hold_survives_rollback_and_committed_sql_retry(
+    client: Client,
+) -> None:
+    db_url = os.environ.get("POSTGRES_TEST_CONNECTION_STRING")
+    if not db_url:
+        if os.environ.get("CI") == "true":
+            pytest.fail("POSTGRES_TEST_CONNECTION_STRING required in CI")
+        pytest.skip("disposable PostgreSQL required for cross-store recovery")
+    assert make_url(db_url).host in {"localhost", "127.0.0.1"}
+
+    uid = subject = "999"  # The historical activity fixture uses this owner.
+    seed(client, uid, subject)
+    generation = _generation(client, subject)
+    binding = {"uid": uid, "subject": subject, "generation": generation}
+    purge = text(
+        "SELECT desirelines.purge_activity_connection('strava', :subject, :uid, :generation)"
+    )
+    with migrated_database(db_url, 21) as engine, Session(engine) as session:
+        session.execute(
+            text("""
+            INSERT INTO desirelines.activity_connection_generations
+                (source, external_owner_id, user_id, generation)
+            VALUES ('strava', :subject, :uid, :generation)
+        """),
+            binding,
+        )
+        insert_mapped_activity(session, 55, 100)
+        session.commit()
+
+        assert hold_connection_for_cleanup(client, uid, subject, generation=generation)
+        assert session.execute(purge, binding).scalar_one() == 1
+        session.rollback()  # The worker stops before committing the SQL purge.
+        assert activity_id_for(session, 55) is not None
+
+        assert hold_connection_for_cleanup(client, uid, subject, generation=generation)
+        assert session.execute(purge, binding).scalar_one() == 1
+        session.commit()  # The worker loses the commit response and retries.
+
+        assert hold_connection_for_cleanup(client, uid, subject, generation=generation)
+        assert session.execute(purge, binding).scalar_one() == 0
+        assert activity_id_for(session, 55) is None
+        assert _generation(client, subject) == generation
+        for path in (
+            f"provider_accounts/strava:{subject}",
+            f"users/{uid}/connections/strava",
+        ):
+            assert client.document(path).get().get("status") == "disconnected"

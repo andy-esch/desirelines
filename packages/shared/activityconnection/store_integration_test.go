@@ -90,6 +90,15 @@ func TestClaimOwnershipAndRetry(t *testing.T) {
 			if _, err = s.Resolve(ctx, winner.Subject); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("inactive lookup: %v", err)
 			}
+			for _, candidate := range []Record{
+				record(winner.UID, winner.Subject),
+				record("other-owner", winner.Subject),
+				record(winner.UID, "333"),
+			} {
+				if created, err := s.Claim(ctx, &candidate); created || !errors.Is(err, ErrConflict) {
+					t.Fatalf("claim during disconnect %s/%s = %v, %v", candidate.UID, candidate.Subject, created, err)
+				}
+			}
 		})
 	}
 }
