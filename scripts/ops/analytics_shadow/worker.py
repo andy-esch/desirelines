@@ -1,6 +1,7 @@
-"""Commit and acknowledge a batch against disposable dev tables."""
+"""Commit and acknowledge a batch against guarded dev tables."""
 
 import base64
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
@@ -21,6 +22,37 @@ from stravapipe.domain.ownership import ActivityOwner
 
 PROJECT = "desirelines-dev"
 LABELS = {"purpose": "synthetic-shadow-writer"}
+GUARDED_TOPIC = "desirelines-activity-rows-guarded-dev"
+
+
+@dataclass(frozen=True)
+class WriterTarget:
+    dataset: str
+    subscription: str
+    activity: str
+    connections: str
+    order: str
+
+    @classmethod
+    def scratch(cls, suffix: str) -> "WriterTarget":
+        if not re.fullmatch(r"[0-9a-f]{12}", suffix):
+            raise ValueError("expected a scratch dev suffix")
+        return cls(
+            f"{PROJECT}.scratch_shadow_{suffix}",
+            f"projects/{PROJECT}/subscriptions/scratch-shadow-{suffix}",
+            "activities_live",
+            "connections",
+            "activity_order",
+        )
+
+
+GUARDED_TARGET = WriterTarget(
+    f"{PROJECT}.desirelines",
+    f"projects/{PROJECT}/subscriptions/desirelines-activity-rows-guarded-writer-dev",
+    "activities_guarded",
+    "activities_guarded_connections",
+    "activities_guarded_order",
+)
 
 
 def row_message(descriptor: Path) -> type[Message]:
@@ -102,20 +134,20 @@ class ShadowWriter:
         self,
         db: bigquery.Client,
         pubsub: PubSub,
-        suffix: str,
+        target: WriterTarget,
         schema: list[bigquery.SchemaField],
         row_type: type[Message],
     ) -> None:
-        if db.project != PROJECT or not re.fullmatch(r"[0-9a-f]{12}", suffix):
-            raise ValueError("expected an isolated dev shadow writer")
+        if db.project != PROJECT:
+            raise ValueError("expected a dev shadow writer")
         self.db = db
         self.pubsub = pubsub
         self.row_type = row_type
-        self.dataset = f"{PROJECT}.scratch_shadow_{suffix}"
-        self.subscription = f"projects/{PROJECT}/subscriptions/scratch-shadow-{suffix}"
-        self.activity = f"`{self.dataset}.activities_live`"
-        self.connections = f"`{self.dataset}.connections`"
-        self.order = f"`{self.dataset}.activity_order`"
+        self.dataset = target.dataset
+        self.subscription = target.subscription
+        self.activity = f"`{self.dataset}.{target.activity}`"
+        self.connections = f"`{self.dataset}.{target.connections}`"
+        self.order = f"`{self.dataset}.{target.order}`"
 
         columns = [f"`{field.name}`" for field in schema]
         projection = ", ".join(

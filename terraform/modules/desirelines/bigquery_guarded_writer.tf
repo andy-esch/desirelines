@@ -1,6 +1,21 @@
 locals {
   stage_guarded_analytics = var.environment == "dev"
   guarded_row_retention   = "604800s" # 7 days
+  guarded_state_columns = {
+    activities_guarded_connections = {
+      provider   = "STRING"
+      subject    = "INTEGER"
+      uid        = "STRING"
+      generation = "STRING"
+      active     = "BOOLEAN"
+      revision   = "INTEGER"
+    }
+    activities_guarded_order = {
+      id      = "INTEGER"
+      subject = "INTEGER"
+      seq     = "STRING"
+    }
+  }
 }
 
 resource "google_bigquery_table" "activities_guarded" {
@@ -20,6 +35,18 @@ resource "google_bigquery_table" "activities_guarded" {
       columns = ["id"]
     }
   }
+}
+
+resource "google_bigquery_table" "guarded_state" {
+  for_each = local.stage_guarded_analytics ? local.guarded_state_columns : {}
+
+  dataset_id          = google_bigquery_dataset.activities_dataset.dataset_id
+  table_id            = each.key
+  deletion_protection = false
+  labels              = local.common_labels
+  schema = jsonencode([
+    for name, type in each.value : { name = name, type = type, mode = "REQUIRED" }
+  ])
 }
 
 resource "google_pubsub_topic" "activity_rows_guarded" {
@@ -48,4 +75,55 @@ resource "google_pubsub_subscription" "activity_rows_guarded" {
   expiration_policy {
     ttl = ""
   }
+}
+
+resource "google_service_account" "guarded_analytics_writer" {
+  count = local.stage_guarded_analytics ? 1 : 0
+
+  account_id   = "guarded-analytics-writer"
+  display_name = "Guarded analytics dev writer"
+}
+
+resource "google_project_iam_member" "guarded_analytics_jobs" {
+  count = local.stage_guarded_analytics ? 1 : 0
+
+  project = var.gcp_project_id
+  role    = "roles/bigquery.jobUser"
+  member  = "serviceAccount:${google_service_account.guarded_analytics_writer[0].email}"
+}
+
+resource "google_bigquery_table_iam_member" "guarded_analytics_rows" {
+  for_each = local.stage_guarded_analytics ? merge(
+    { activities_guarded = google_bigquery_table.activities_guarded[0].table_id },
+    { for name, table in google_bigquery_table.guarded_state : name => table.table_id },
+  ) : {}
+
+  dataset_id = google_bigquery_dataset.activities_dataset.dataset_id
+  table_id   = each.value
+  role       = "roles/bigquery.dataEditor"
+  member     = "serviceAccount:${google_service_account.guarded_analytics_writer[0].email}"
+}
+
+resource "google_pubsub_subscription_iam_member" "guarded_analytics_subscriber" {
+  count = local.stage_guarded_analytics ? 1 : 0
+
+  subscription = google_pubsub_subscription.activity_rows_guarded[0].name
+  role         = "roles/pubsub.subscriber"
+  member       = "serviceAccount:${google_service_account.guarded_analytics_writer[0].email}"
+}
+
+resource "google_service_account_iam_member" "guarded_analytics_impersonation" {
+  count = local.stage_guarded_analytics && var.developer_email != null ? 1 : 0
+
+  service_account_id = google_service_account.guarded_analytics_writer[0].name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "user:${var.developer_email}"
+}
+
+resource "google_pubsub_topic_iam_member" "guarded_analytics_fixture_publisher" {
+  count = local.stage_guarded_analytics && var.developer_email != null ? 1 : 0
+
+  topic  = google_pubsub_topic.activity_rows_guarded[0].name
+  role   = "roles/pubsub.publisher"
+  member = "user:${var.developer_email}"
 }

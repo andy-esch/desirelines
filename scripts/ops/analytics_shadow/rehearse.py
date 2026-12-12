@@ -15,7 +15,14 @@ from zlib import crc32
 # The BigQuery client supplies google-api-core transitively.
 from google.api_core.exceptions import BadRequest  # pants: no-infer-dep
 from google.cloud import bigquery
-from ops.analytics_shadow.worker import LABELS, PROJECT, ShadowWriter, row_message
+from ops.analytics_shadow.worker import (
+    LABELS,
+    PROJECT,
+    ShadowWriter,
+    WriterTarget,
+    decode,
+    row_message,
+)
 from ops.dlq_replay import PubSub
 
 from stravapipe.domain.ownership import ActivityOwner
@@ -131,6 +138,7 @@ class Fixture:
     publisher: Path
     topic: str
     schema: list[bigquery.SchemaField]
+    subjects_by_id: dict[int, int] | None = None
 
     def send(
         self,
@@ -180,6 +188,16 @@ class Fixture:
             messages.extend(self.worker.pubsub.pull(self.worker.subscription))
             if len(messages) >= count:
                 check(len(messages) == count, f"expected {count} fixture deliveries")
+                if self.subjects_by_id is not None:
+                    for item in messages:
+                        row = decode(item["message"], self.worker.row_type)
+                        subject = self.subjects_by_id.get(int(row["id"]))
+                        check(
+                            subject is not None
+                            and (row["subject"], row["uid"], row["generation"])
+                            == (str(subject), f"fixture-{subject}", OLD),
+                            "expected only this run's synthetic deliveries",
+                        )
                 return messages
         raise RuntimeError(
             f"Expected {count} fixture deliveries, received {len(messages)}"
@@ -193,7 +211,14 @@ class Fixture:
         return job
 
     def read(self) -> dict[int, dict[str, Any]]:
-        job = self.worker.query(f"SELECT * FROM {self.worker.activity}")  # noqa: S608 -- generated scratch table
+        sql = f"SELECT * FROM {self.worker.activity}"  # noqa: S608 -- fixed dev table
+        params: tuple[bigquery.ArrayQueryParameter, ...] = ()
+        if self.subjects_by_id is not None:
+            sql += " WHERE id IN UNNEST(@ids)"
+            params = (
+                bigquery.ArrayQueryParameter("ids", "INT64", list(self.subjects_by_id)),
+            )
+        job = self.worker.query(sql, params)
         return {row.id: dict(row.items()) for row in job.result()}
 
 
@@ -277,10 +302,15 @@ def exercise(fixture: Fixture) -> None:
 def rehearse(scratch: Path) -> None:
     suffix = uuid4().hex[:12]
     name = f"scratch-shadow-{suffix}"
-    fields = json.loads(SCHEMA.read_text())["schema"]
-    schema = [bigquery.SchemaField.from_api_repr(field) for field in fields]
+    schema = activity_schema()
     db = bigquery.Client(project=PROJECT, location="US")
-    worker = ShadowWriter(db, PubSub(), suffix, schema, row_message(scratch / "row.pb"))
+    worker = ShadowWriter(
+        db,
+        PubSub(),
+        WriterTarget.scratch(suffix),
+        schema,
+        row_message(scratch / "row.pb"),
+    )
 
     print(f"Creating disposable resources {name} in {PROJECT}", flush=True)
     with ExitStack() as cleanup:
@@ -290,6 +320,13 @@ def rehearse(scratch: Path) -> None:
         f"PASS: verified {len(schema)} columns, replay, ordering and purge. Scratch resources removed.",
         flush=True,
     )
+
+
+def activity_schema() -> list[bigquery.SchemaField]:
+    return [
+        bigquery.SchemaField.from_api_repr(field)
+        for field in json.loads(SCHEMA.read_text())["schema"]
+    ]
 
 
 if __name__ == "__main__":

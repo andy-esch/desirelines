@@ -42,6 +42,16 @@ original synthetic inputs. It checks batch ordering, scoped purge and broker
 redelivery after commit. Output includes BigQuery job IDs, billed bytes and
 elapsed time from the first publication in each batch through commit and any ACK.
 
+After the [guarded writer module](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
+applies in dev, run `just bq-guarded-dev-rehearse` with Application Default
+Credentials for the configured developer. This publishes to the guarded dev
+topic and impersonates a writer with edit access to the three guarded dev
+tables and consume access to the guarded subscription. Run
+one rehearsal at a time. It verifies redelivery and purge, then removes its
+fixture rows. If interrupted, use the printed fixture IDs and job IDs to
+inspect residual rows or deliveries before retrying. Unexpected deliveries are
+left unacknowledged.
+
 ## Related
 
 - [Bootstrap Guide](../../docs/guides/bootstrap.md) - Full environment setup walkthrough

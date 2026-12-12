@@ -1,8 +1,16 @@
+from pathlib import Path
 from unittest.mock import ANY, Mock, call
 
 from google.cloud import bigquery
 from google.protobuf.message import Message
-from ops.analytics_shadow.worker import PROJECT, ShadowWriter
+from ops.analytics_shadow.rehearse import OLD, Fixture
+from ops.analytics_shadow.worker import (
+    GUARDED_TARGET,
+    GUARDED_TOPIC,
+    PROJECT,
+    ShadowWriter,
+    WriterTarget,
+)
 import pytest
 
 Harness = tuple[ShadowWriter, Mock]
@@ -14,7 +22,11 @@ def harness() -> Harness:
     clients.db.project = PROJECT
     schema = [bigquery.SchemaField("id", "INTEGER")]
     return ShadowWriter(
-        clients.db, clients.pubsub, "0123456789ab", schema, Message
+        clients.db,
+        clients.pubsub,
+        WriterTarget.scratch("0123456789ab"),
+        schema,
+        Message,
     ), clients
 
 
@@ -52,3 +64,29 @@ def test_ack_requires_confirmed_commit(
         with pytest.raises(TimeoutError, match="commit outcome unknown"):
             writer.run_batch(deliveries)
     assert clients.mock_calls == calls
+
+
+@pytest.mark.parametrize("uid", ["fixture-123", "unrelated-owner"])
+def test_staged_pull_only_accepts_this_run(
+    monkeypatch: pytest.MonkeyPatch, uid: str
+) -> None:
+    clients = Mock()
+    clients.db.project = PROJECT
+    worker = ShadowWriter(clients.db, clients.pubsub, GUARDED_TARGET, [], Message)
+    fixture = Fixture(worker, Path("publish-rows"), GUARDED_TOPIC, [], {456: 123})
+    deliveries = [{"ackId": "lease", "message": {"messageId": "a"}}]
+    clients.pubsub.pull.return_value = deliveries
+    monkeypatch.setattr(
+        "ops.analytics_shadow.rehearse.decode",
+        lambda *_: {"id": "456", "subject": "123", "uid": uid, "generation": OLD},
+    )
+    if uid == "fixture-123":
+        assert fixture.pull(1) == deliveries
+    else:
+        with pytest.raises(RuntimeError, match="this run's synthetic deliveries"):
+            fixture.pull(1)
+    assert clients.mock_calls == [
+        call.pubsub.pull(
+            "projects/desirelines-dev/subscriptions/desirelines-activity-rows-guarded-writer-dev"
+        )
+    ]
