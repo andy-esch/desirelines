@@ -356,6 +356,18 @@ bq-validate-schema project='desirelines-dev':
     @cd packages/stravapipe && uv run python -m stravapipe.tools.validate_bq_storage_schema \
         --project {{project}}
 
+# Rehearse the guarded analytics writer in disposable dev resources.
+bq-shadow-rehearse:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    protoc -I schemas/proto --descriptor_set_out="$scratch/row.pb" \
+        schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto
+    go build -o "$scratch/publish-rows" ./scripts/ops/analytics_shadow/publish.go
+    PYTHONPATH="$PWD/scripts" uv run --directory packages/stravapipe --frozen \
+        python "$PWD/scripts/ops/analytics_shadow/rehearse.py" "$scratch"
+
 # Sync sport_types.json to all backend packages
 sync-sport-config:
     @echo "📋 Syncing sport config to packages..."

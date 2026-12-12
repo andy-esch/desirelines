@@ -31,6 +31,17 @@ section still in display units, or exits 0 when there are none. The web app's go
 migration was retired once the count reached zero, and the app now reads every account
 section as canonical, so a non-zero count means something wrote an unstamped section.
 
+## Analytics shadow rehearsal
+
+Run `just bq-shadow-rehearse` with the repo-pinned `uv`, Go, `protoc`, a gcloud
+login, and Application Default Credentials with BigQuery and Pub/Sub access in
+`desirelines-dev`. The command creates and cleans up its own scratch resources.
+
+The [rehearsal](analytics_shadow/rehearse.py) compares stored rows with the
+original synthetic inputs. It checks batch ordering, scoped purge and broker
+redelivery after commit. Output includes BigQuery job IDs, billed bytes and
+elapsed time from the first publication in each batch through commit and any ACK.
+
 ## Related
 
 - [Bootstrap Guide](../../docs/guides/bootstrap.md) - Full environment setup walkthrough
