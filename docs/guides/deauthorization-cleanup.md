@@ -52,6 +52,20 @@ clears the receipt. A delivery with neither registry record nor a receipt is
 acknowledged without writes. The [DLQ replay tool](../../scripts/ops/dlq_replay.py)
 preserves the captured binding.
 
+### Disconnect hold preparation
+
+The [staged hold](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py)
+marks both registry records `disconnected` in place after confirmed revocation.
+Their generation and claim keys stay reserved through cleanup. The current
+consumer retries deliveries targeting a held pair. A legacy receipt must finish
+through the existing flow before hold-based cleanup can start.
+
+The [cross-store test](../../packages/stravapipe/tests/firestore/test_registry_deletion.py)
+rehearses SQL rollback and retry after commit. Wiring the hold into live
+deauthorization requires the [PostgreSQL rollout gates](activity-ownership-fences.md#connection-generation-preparation)
+and a finalizer that releases only the same-generation pair after all required
+stores confirm cleanup.
+
 ## Deployment and rollback
 
 Verify V2 consumer and replay support in each environment before switching the

@@ -16,6 +16,7 @@ LOOKUPS_COLLECTION = "provider_accounts"
 CONNECTIONS_COLLECTION = "connections"
 PENDING_DEAUTH_COLLECTION = "deauthorization_cleanup_pending"
 PROVIDER = "strava"
+DISCONNECTED = "disconnected"
 MAX_UID_LENGTH = 128
 MAX_STRAVA_SUBJECT_LENGTH = 19
 MAX_STRAVA_ID = 2**63 - 1
@@ -88,7 +89,7 @@ class ConnectionRecord:
             type(record.schema_version) is not int
             or record.schema_version != 1
             or record.provider != PROVIDER
-            or record.status not in {"active", "disconnected"}
+            or record.status not in {"active", DISCONNECTED}
             or record.provenance not in {"legacy_uid", "oauth", "dev_fixture"}
             or not isinstance(record.scopes, list)
             or any(
@@ -172,13 +173,13 @@ class ConnectionResolver:
         return ActivityOwner(record.uid, record.subject, _format_generation(created_at))
 
 
-def _owned_registry_refs(
+def _owned_registry_pair(
     transaction: Transaction,
     client: Client,
     uid: str,
     subject: str,
     generation: str | None,
-) -> list[DocumentReference]:
+) -> tuple[list[DocumentReference], ConnectionRecord | None]:
     lookup = client.collection(LOOKUPS_COLLECTION).document(lookup_key(subject))
     connection = client.document(f"users/{uid}/{CONNECTIONS_COLLECTION}/{PROVIDER}")
     refs = []
@@ -203,7 +204,39 @@ def _owned_registry_refs(
             refs.append(ref)
     if generation is not None and len(refs) == 1:
         raise ConnectionConflictError("incomplete registry pair for deauthorization")
-    return refs
+    return refs, matched
+
+
+def hold_connection_for_cleanup(
+    client: Client, uid: str, subject: str, *, generation: str
+) -> bool:
+    """Hold the exact pair after confirmed revocation, including on retry.
+
+    Both claim keys stay reserved and the lookup retains its creation time.
+    An absent pair cannot authorize cleanup. Legacy receipts must finish through
+    their existing flow before activating hold-based cleanup.
+    """
+    validate_uid(uid)
+    validate_generation(generation)
+    pending = client.collection(PENDING_DEAUTH_COLLECTION).document(uid)
+
+    @transactional
+    def hold(transaction: Transaction) -> bool:
+        refs, record = _owned_registry_pair(
+            transaction, client, uid, subject, generation
+        )
+        if pending.get(transaction=transaction).exists:
+            raise ConnectionConflictError(
+                "disconnect hold conflicts with a legacy cleanup receipt"
+            )
+        if record is None:
+            return False
+        if record.status != DISCONNECTED:
+            for ref in refs:
+                transaction.update(ref, {"status": DISCONNECTED})
+        return True
+
+    return bool(hold(client.transaction()))
 
 
 def _deletion_targets(
@@ -213,7 +246,11 @@ def _deletion_targets(
     subject: str,
     generation: str | None,
 ) -> tuple[list[DocumentReference], DocumentReference | None] | None:
-    refs = _owned_registry_refs(transaction, client, uid, subject, generation)
+    refs, record = _owned_registry_pair(transaction, client, uid, subject, generation)
+    if record is not None and record.status == DISCONNECTED:
+        raise ConnectionConflictError(
+            "disconnect hold requires connection-scoped cleanup"
+        )
     if generation is None:
         return refs, None
 
