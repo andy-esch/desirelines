@@ -1,81 +1,54 @@
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock, call
 
 from google.cloud import bigquery
 from google.protobuf.message import Message
 from ops.analytics_shadow.worker import PROJECT, ShadowWriter
-from ops.dlq_replay import PubSub
 import pytest
 
-
-@pytest.fixture
-def db() -> Mock:
-    return Mock(spec=bigquery.Client, project=PROJECT)
+Harness = tuple[ShadowWriter, Mock]
 
 
 @pytest.fixture
-def pubsub() -> Mock:
-    return Mock(spec=PubSub)
-
-
-@pytest.fixture
-def worker(db: Mock, pubsub: Mock) -> ShadowWriter:
+def harness() -> Harness:
+    clients = Mock()
+    clients.db.project = PROJECT
+    schema = [bigquery.SchemaField("id", "INTEGER")]
     return ShadowWriter(
-        db,
-        pubsub,
-        "0123456789ab",
-        [bigquery.SchemaField("id", "INTEGER")],
-        Message,
-    )
+        clients.db, clients.pubsub, "0123456789ab", schema, Message
+    ), clients
 
 
-def test_empty_pull_submits_no_query(
-    worker: ShadowWriter, db: Mock, pubsub: Mock
-) -> None:
-    pubsub.pull.return_value = []
-    assert worker.run_batch() is None
-    db.query.assert_not_called()
-    pubsub.ack.assert_not_called()
+def test_empty_batch(harness: Harness) -> None:
+    writer, clients = harness
+    assert writer.run_batch([]) is None
+    assert clients.mock_calls == []
 
 
-def test_unbound_message_is_not_acknowledged(
-    worker: ShadowWriter, db: Mock, pubsub: Mock
-) -> None:
-    pubsub.pull.return_value = [{"ackId": "lease", "message": {}}]
+def test_unbound_message_is_not_acknowledged(harness: Harness) -> None:
+    writer, clients = harness
     with pytest.raises(ValueError, match="unsupported activity ownership"):
-        worker.run_batch()
-    db.query.assert_not_called()
-    pubsub.ack.assert_not_called()
+        writer.run_batch([{"ackId": "lease", "message": {}}])
+    assert clients.mock_calls == []
 
 
-@pytest.mark.parametrize("commit_confirmed", [True, False])
+@pytest.mark.parametrize("error", [None, TimeoutError("commit outcome unknown")])
 def test_ack_requires_confirmed_commit(
-    worker: ShadowWriter,
-    db: Mock,
-    pubsub: Mock,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    commit_confirmed: bool,
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, error: TimeoutError | None
 ) -> None:
-    pubsub.pull.return_value = [
-        {"ackId": "lease-a", "message": {"messageId": "a"}},
-        {"ackId": "lease-b", "message": {"messageId": "b"}},
-    ]
+    writer, clients = harness
+    deliveries = [{"ackId": "lease", "message": {"messageId": "a"}}]
     monkeypatch.setattr("ops.analytics_shadow.worker.decode", lambda msg, _: msg)
-    job = db.query.return_value
+    job = clients.db.query.return_value
+    job.result.side_effect = error
 
-    def confirm_commit(*, timeout: int, job_retry: None) -> None:
-        assert timeout > 0
-        assert job_retry is None
-        pubsub.ack.assert_not_called()
-        if not commit_confirmed:
-            raise TimeoutError("commit outcome unknown")
-
-    job.result.side_effect = confirm_commit
-    if commit_confirmed:
-        assert worker.run_batch() is job
-        pubsub.ack.assert_called_once_with(worker.subscription, ["lease-a", "lease-b"])
+    calls = [
+        call.db.query(ANY, timeout=ANY, job_retry=None, job_config=ANY),
+        call.db.query().result(timeout=ANY, job_retry=None),
+    ]
+    if error is None:
+        assert writer.run_batch(deliveries) is job
+        calls.append(call.pubsub.ack(writer.subscription, ["lease"]))
     else:
         with pytest.raises(TimeoutError, match="commit outcome unknown"):
-            worker.run_batch()
-        pubsub.ack.assert_not_called()
-    job.result.assert_called_once()
+            writer.run_batch(deliveries)
+    assert clients.mock_calls == calls

@@ -1,4 +1,4 @@
-"""A single pull/commit/ACK cycle against disposable dev tables."""
+"""Commit and acknowledge a batch against disposable dev tables."""
 
 import base64
 import json
@@ -143,17 +143,20 @@ WHERE provider = 'strava' AND active AND EXISTS (
   SELECT 1 FROM incoming i WHERE i.subject = g.subject AND i.uid = g.uid AND i.generation = g.generation
 );
 CREATE TEMP TABLE candidates AS
-SELECT i.* FROM incoming i JOIN {self.connections} g
+SELECT i.*,
+  COUNT(DISTINCT i.subject) OVER (PARTITION BY i.id) > 1
+    OR (v.subject IS NOT NULL AND v.subject != i.subject) AS owner_conflict
+FROM incoming i JOIN {self.connections} g
   ON g.provider = 'strava' AND g.active AND i.subject = g.subject
   AND i.uid = g.uid AND i.generation = g.generation
 LEFT JOIN {self.order} v ON v.id = i.id
-WHERE v.id IS NULL OR (v.subject = i.subject AND i.seq > v.seq)
+WHERE v.id IS NULL OR v.subject != i.subject OR i.seq > v.seq
 QUALIFY ROW_NUMBER() OVER (PARTITION BY i.id ORDER BY i.seq DESC, i.message_id) = 1;
 
 IF EXISTS (SELECT 1 FROM candidates) THEN
   ASSERT NOT EXISTS (
-    SELECT 1 FROM candidates c JOIN {self.activity} t ON c.id = t.id
-    WHERE t.athlete.id IS DISTINCT FROM c.subject
+    SELECT 1 FROM candidates c LEFT JOIN {self.activity} t ON c.id = t.id
+    WHERE c.owner_conflict OR (t.id IS NOT NULL AND t.athlete.id IS DISTINCT FROM c.subject)
   ) AS 'activity ID belongs to another owner';
   MERGE {self.activity} t USING (
     SELECT id, op, STRUCT({projection}) AS snapshot FROM candidates i
@@ -188,17 +191,19 @@ COMMIT TRANSACTION;
         job.result(timeout=65, job_retry=None)
         return job
 
-    def run_batch(self) -> bigquery.QueryJob | None:
-        received = self.pubsub.pull(self.subscription)
-        if not received:
-            return None
-        ack_ids = [item["ackId"] for item in received]
+    def commit_batch(self, received: list[dict[str, Any]]) -> bigquery.QueryJob:
         batch = [
             json.dumps(decode(item["message"], self.row_type)) for item in received
         ]
-        job = self.query(
+        return self.query(
             self.write_sql, (bigquery.ArrayQueryParameter("batch", "STRING", batch),)
         )
+
+    def run_batch(self, received: list[dict[str, Any]]) -> bigquery.QueryJob | None:
+        if not received:
+            return None
+        ack_ids = [item["ackId"] for item in received]
+        job = self.commit_batch(received)
         self.pubsub.ack(self.subscription, ack_ids)
         return job
 

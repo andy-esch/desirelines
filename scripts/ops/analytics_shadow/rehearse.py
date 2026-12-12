@@ -1,8 +1,8 @@
 """Exercise the scratch writer with the dispatcher's real Protobuf publisher."""
 
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import partial
 import json
 from pathlib import Path
 import subprocess
@@ -10,15 +10,12 @@ import sys
 import time
 from typing import Any
 from uuid import uuid4
+from zlib import crc32
 
+# The BigQuery client supplies google-api-core transitively.
+from google.api_core.exceptions import BadRequest  # pants: no-infer-dep
 from google.cloud import bigquery
-from ops.analytics_shadow.worker import (
-    LABELS,
-    PROJECT,
-    ShadowWriter,
-    decode,
-    row_message,
-)
+from ops.analytics_shadow.worker import LABELS, PROJECT, ShadowWriter, row_message
 from ops.dlq_replay import PubSub
 
 from stravapipe.domain.ownership import ActivityOwner
@@ -28,59 +25,25 @@ PROTO = ROOT / "schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto
 SCHEMA = ROOT / "schemas/bigquery/activities_live.json"
 OLD, NEW = "2026-12-01T00:00:00.123456781Z", "2026-12-01T00:00:00.123456782Z"
 A, B = 922000041, 922000042
-FIRST, KEEP, DELETE = 9007199254741001, 9007199254741002, 9007199254741003
+FIRST, KEEP, DELETE, UNSEEN = range(9007199254741001, 9007199254741005)
 
 
-class FixturePubSub(PubSub):
-    lose_ack = False
-
-    def pull(self, subscription: str) -> list[dict[str, Any]]:
-        self.received = super().pull(subscription)
-        return self.received
-
-    def ack(self, subscription: str, ack_ids: list[str]) -> None:
-        if self.lose_ack:
-            self.lose_ack = False
-            self.release(subscription, ack_ids)
-            print("Withheld ACK after the write completed", flush=True)
-            return
-        super().ack(subscription, ack_ids)
-
-
-def sample(field: dict[str, Any]) -> Any:
-    if field.get("mode") == "REPEATED":
-        return [sample(field | {"mode": "NULLABLE"})] * 2
-    if field["type"] == "RECORD":
-        return {child["name"]: sample(child) for child in field["fields"]}
+def sample(field: bigquery.SchemaField, path: str) -> Any:
+    kind = field.field_type
+    if field.mode == "REPEATED":
+        scalar = bigquery.SchemaField(field.name, kind, fields=field.fields)
+        return [sample(scalar, f"{path}/{i}") for i in range(2)]
+    if kind == "RECORD":
+        return {f.name: sample(f, f"{path}/{f.name}") for f in field.fields}
+    marker = crc32(path.encode()) % 60_000
     return {
-        "STRING": "synthetic",
-        "INTEGER": 17,
-        "FLOAT": 1.25,
-        "BOOLEAN": False,
-        "TIMESTAMP": "2026-12-01T14:57:09Z",
+        "STRING": path,
+        "INTEGER": marker,
+        "FLOAT": marker / 8,
+        "BOOLEAN": marker % 2 == 0,
+        "TIMESTAMP": datetime.fromtimestamp(1_760_000_000 + marker, UTC),
         "JSON": {"100": "https://example.invalid/photo"},
-    }[field["type"]]
-
-
-def canonical(field: dict[str, Any], value: Any) -> Any:
-    if field.get("mode") == "REPEATED":
-        return [canonical(field | {"mode": "NULLABLE"}, item) for item in value or []]
-    if value is None:
-        return None
-    if field["type"] == "RECORD":
-        return canonical_row(field["fields"], value)
-    kind = field["type"]
-    if kind == "JSON" and isinstance(value, str):
-        value = json.loads(value)
-    elif kind == "INTEGER":
-        value = int(value)
-    elif kind == "TIMESTAMP":
-        value = datetime.fromisoformat(value)
-    return value
-
-
-def canonical_row(schema: list[dict[str, Any]], row: dict[str, Any]) -> dict[str, Any]:
-    return {field["name"]: canonical(field, row.get(field["name"])) for field in schema}
+    }[kind]
 
 
 def provision(
@@ -94,25 +57,21 @@ def provision(
     dataset.location = "US"
     dataset.default_table_expiration_ms = 86_400_000
     dataset.labels = LABELS
-
     db.create_dataset(dataset, timeout=20)
     cleanup.callback(
-        db.delete_dataset,
-        dataset,
-        delete_contents=True,
-        not_found_ok=True,
-        timeout=20,
+        db.delete_dataset, dataset, delete_contents=True, not_found_ok=True, timeout=20
     )
     activity = bigquery.Table(f"{worker.dataset}.activities_live", schema=schema)
     activity.clustering_fields = ["id"]
     db.create_table(activity, timeout=20)
+
     # SQL interpolates only generated scratch table names and fixture constants.
     worker.query(f"""
 ALTER TABLE {worker.activity} ADD PRIMARY KEY (id) NOT ENFORCED;
 CREATE TABLE {worker.connections} (provider STRING, subject INT64, uid STRING, generation STRING, active BOOL, revision INT64);
 CREATE TABLE {worker.order} (id INT64, subject INT64, seq STRING);
 INSERT INTO {worker.connections} VALUES ('strava', {A}, 'fixture-{A}', '{OLD}', TRUE, 0),
-                                    ('strava', {B}, 'fixture-{B}', '{OLD}', TRUE, 0);
+                                        ('strava', {B}, 'fixture-{B}', '{OLD}', TRUE, 0);
 """)  # noqa: S608
     pubsub.request(
         "POST",
@@ -153,35 +112,28 @@ def check(condition: bool, expectation: str) -> None:
         raise RuntimeError(f"Rehearsal failed: {expectation}")
 
 
-def apply_batch(
-    worker: ShadowWriter, pubsub: FixturePubSub, label: str
-) -> dict[str, Any]:
-    for _ in range(3):
-        job = worker.run_batch()
-        if job is not None:
-            check(
-                len(pubsub.received) == 1,
-                f"expected exactly one delivery for {label}",
-            )
-            message: dict[str, Any] = pubsub.received[0]["message"]
-            published = datetime.fromisoformat(message["publishTime"])
-            elapsed = (datetime.now(UTC) - published).total_seconds()
-            print(
-                f"{label}: {job.job_id} | {job.total_bytes_billed} bytes | {elapsed:.1f}s",
-                flush=True,
-            )
-            return message
-    raise RuntimeError(f"No delivered fixture for {label}")
-
-
-def exercise(
-    worker: ShadowWriter,
-    pubsub: FixturePubSub,
-    scratch: Path,
-    name: str,
-    fields: list[dict[str, Any]],
+def report(
+    label: str, job: bigquery.QueryJob, deliveries: list[dict[str, Any]]
 ) -> None:
+    published = min(
+        datetime.fromisoformat(item["message"]["publishTime"]) for item in deliveries
+    )
+    elapsed = (datetime.now(UTC) - published).total_seconds()
+    print(
+        f"{label}: {job.job_id} | {job.total_bytes_billed} bytes | {elapsed:.1f}s",
+        flush=True,
+    )
+
+
+@dataclass(frozen=True)
+class Fixture:
+    worker: ShadowWriter
+    publisher: Path
+    topic: str
+    schema: list[bigquery.SchemaField]
+
     def send(
+        self,
         subject: int,
         activity_id: int,
         second: int,
@@ -189,102 +141,137 @@ def exercise(
         rich: bool = False,
         delete: bool = False,
         generation: str = OLD,
-    ) -> None:
-        row = {field["name"]: sample(field) for field in fields} if rich else {}
+    ) -> dict[str, Any]:
+        raw = {f.name: sample(f, f.name) for f in self.schema} if rich else {}
+        raw.update(id=activity_id, athlete={"id": subject, "resource_state": 2})
         if rich:
-            row["workout_type"] = 3
-        row.update(id=activity_id, athlete={"id": subject, "resource_state": 2})
+            raw["workout_type"] = 3
+        fixture = {
+            "owner": {
+                "uid": f"fixture-{subject}",
+                "subject": subject,
+                "generation": generation,
+            },
+            "id": activity_id,
+            "second": second,
+            "delete": delete,
+            "raw": raw,
+        }
         subprocess.run(  # noqa: S603 -- fixture binary built by the just recipe
-            [str(scratch / "publish-rows"), name],
-            input=json.dumps(
-                [
-                    {
-                        "owner": {
-                            "uid": f"fixture-{subject}",
-                            "subject": subject,
-                            "generation": generation,
-                        },
-                        "id": activity_id,
-                        "second": second,
-                        "delete": delete,
-                        "raw": row,
-                    }
-                ]
-            ),
+            [str(self.publisher), self.topic],
+            input=json.dumps(fixture, default=datetime.isoformat),
             text=True,
             check=True,
             timeout=50,
         )
-
-    apply = partial(apply_batch, worker, pubsub)
-
-    def read() -> dict[int, dict[str, Any]]:
-        job = worker.query(
-            f"SELECT id, TO_JSON_STRING(t) AS stored FROM {worker.activity} t"  # noqa: S608 -- generated scratch table
-        )
-        return {
-            item.id: canonical_row(fields, json.loads(item.stored))
-            for item in job.result()
+        # Check storage against the original input, including fields the producer
+        # could omit. Strava sends workout_type as a number; storage uses a string.
+        expected = {
+            f.name: raw.get(f.name, [] if f.mode == "REPEATED" else None)
+            for f in self.schema
         }
+        if rich:
+            expected["workout_type"] = "3"
+        return expected
 
-    send(A, FIRST, 100, rich=True)
-    pubsub.lose_ack = True
-    original = apply("unacknowledged write")
-    expected = canonical_row(fields, decode(original, worker.row_type)["row"])
-    check(
-        expected["id"] == FIRST and expected["workout_type"] == "3",
-        "preserve exact IDs and enum values",
-    )
-    check(
-        expected["photos"]["primary"]["urls"]
-        == {"100": "https://example.invalid/photo"},
-        "preserve photo URL JSON",
-    )
-    check(
-        bool(expected["laps"] and expected["segment_efforts"]),
-        "populate repeated nested records",
-    )
-    check(read() == {FIRST: expected}, "write queryable before ACK")
-    redelivered = apply("same-message replay")
-    check(
-        original["messageId"] == redelivered["messageId"],
-        "redeliver the same broker message",
-    )
-    check(read() == {FIRST: expected}, "replay preserves the committed row")
+    def pull(self, count: int) -> list[dict[str, Any]]:
+        messages = []
+        for _ in range(3):
+            messages.extend(self.worker.pubsub.pull(self.worker.subscription))
+            if len(messages) >= count:
+                check(len(messages) == count, f"expected {count} fixture deliveries")
+                return messages
+        raise RuntimeError(
+            f"Expected {count} fixture deliveries, received {len(messages)}"
+        )
 
-    send(B, KEEP, 100, rich=True)
-    apply("full upsert")
-    send(B, KEEP, 110)
-    edit = apply("sparse replacement")
-    edited = canonical_row(fields, decode(edit, worker.row_type)["row"])
+    def apply(self, label: str, deliveries: list[dict[str, Any]]) -> bigquery.QueryJob:
+        job = self.worker.run_batch(deliveries)
+        if job is None:
+            raise RuntimeError("Missing query for the fixture batch")
+        report(label, job, deliveries)
+        return job
+
+    def read(self) -> dict[int, dict[str, Any]]:
+        job = self.worker.query(f"SELECT * FROM {self.worker.activity}")  # noqa: S608 -- generated scratch table
+        return {row.id: dict(row.items()) for row in job.result()}
+
+
+def verify_redelivery(fixture: Fixture, rows: dict[int, dict[str, Any]]) -> None:
+    worker = fixture.worker
+    original = fixture.pull(len(rows))
+    first_job = worker.commit_batch(original)
+    report("write before ACK", first_job, original)
+    check(fixture.read() == rows, "all fixture columns queryable before ACK")
+    worker.pubsub.release(worker.subscription, [item["ackId"] for item in original])
+
+    replay = fixture.pull(len(rows))
     check(
-        edited["map"] is None and edited["photos"] is None and not edited["laps"],
-        "clear omitted fields",
+        {item["message"]["messageId"] for item in replay}
+        == {item["message"]["messageId"] for item in original},
+        "redeliver the same broker messages",
     )
-    check(read() == {FIRST: expected, KEEP: edited}, "edit replaces the full snapshot")
+    replay_job = fixture.apply("same-message replay", replay)
+    for job, expected in [(first_job, 2), (replay_job, 0)]:
+        merges = sum(
+            child.statement_type == "MERGE"
+            for child in worker.db.list_jobs(parent_job=job.job_id)
+        )
+        check(merges == expected, f"job {job.job_id} should run {expected} MERGEs")
+    check(fixture.read() == rows, "replay preserves the committed rows")
 
-    send(B, DELETE, 100)
-    apply("seed row for delete")
-    send(B, DELETE, 110, delete=True)
-    apply("key-only activity delete")
-    send(B, DELETE, 110)
-    apply("same-second upsert behind delete")
-    check(read() == {FIRST: expected, KEEP: edited}, "delete wins at the same second")
 
+def verify_reconnect(fixture: Fixture, other: dict[str, Any]) -> None:
+    worker = fixture.worker
     purge = worker.purge(ActivityOwner(f"fixture-{A}", str(A), OLD))
     print(f"generation purge: {purge.job_id}", flush=True)
-    check(read() == {KEEP: edited}, "purge preserves the other owner")
+    check(fixture.read() == {KEEP: other}, "purge preserves the other owner")
     worker.query(f"""
 UPDATE {worker.connections} SET active = TRUE, generation = '{NEW}'
 WHERE subject = {A} AND generation = '{OLD}' AND NOT active
-""")  # noqa: S608
-    send(A, FIRST, 999)
-    apply("stale generation after reconnect")
-    check(read() == {KEEP: edited}, "reconnect rejects the old generation")
-    send(A, FIRST, 120, generation=NEW)
-    replacement = apply("replacement generation")
-    latest = canonical_row(fields, decode(replacement, worker.row_type)["row"])
-    check(read() == {FIRST: latest, KEEP: edited}, "apply the replacement generation")
+""")  # noqa: S608 -- generated scratch table and fixture constants
+    fixture.send(A, FIRST, 999, rich=True)
+    fresh = fixture.send(A, FIRST, 120, generation=NEW)
+    fixture.apply("old and replacement generations", fixture.pull(2))
+    expected = {FIRST: fresh, KEEP: other}
+    check(fixture.read() == expected, "apply only the replacement generation")
+
+    fixture.send(A, UNSEEN, 120, generation=NEW)
+    fixture.send(B, UNSEEN, 130)
+    try:
+        fixture.apply("conflicting owners", fixture.pull(2))
+    except BadRequest as exc:
+        if "activity ID belongs to another owner" not in str(exc):
+            raise
+    else:
+        raise RuntimeError("Conflicting owners were accepted")
+    check(
+        fixture.read() == expected,
+        "reject conflicting owners without applying either row",
+    )
+
+
+def exercise(fixture: Fixture) -> None:
+    first = fixture.send(A, FIRST, 100, rich=True)
+    other = fixture.send(B, KEEP, 100, rich=True)
+    disposable = fixture.send(B, DELETE, 100)
+    verify_redelivery(fixture, {FIRST: first, KEEP: other, DELETE: disposable})
+
+    edited = fixture.send(B, KEEP, 110)
+    fixture.send(B, KEEP, 105, rich=True)
+    fixture.send(B, DELETE, 110, delete=True)
+    fixture.apply("sparse edit, stale edit, and activity delete", fixture.pull(3))
+    check(
+        fixture.read() == {FIRST: first, KEEP: edited},
+        "latest edit wins and DELETE removes row",
+    )
+    fixture.send(B, DELETE, 110)
+    fixture.apply("same-second upsert behind delete", fixture.pull(1))
+    check(
+        fixture.read() == {FIRST: first, KEEP: edited}, "delete wins at the same second"
+    )
+
+    verify_reconnect(fixture, edited)
 
 
 def rehearse(scratch: Path) -> None:
@@ -293,15 +280,14 @@ def rehearse(scratch: Path) -> None:
     fields = json.loads(SCHEMA.read_text())["schema"]
     schema = [bigquery.SchemaField.from_api_repr(field) for field in fields]
     db = bigquery.Client(project=PROJECT, location="US")
-    pubsub = FixturePubSub()
-    worker = ShadowWriter(db, pubsub, suffix, schema, row_message(scratch / "row.pb"))
+    worker = ShadowWriter(db, PubSub(), suffix, schema, row_message(scratch / "row.pb"))
 
     print(f"Creating disposable resources {name} in {PROJECT}", flush=True)
     with ExitStack() as cleanup:
         provision(worker, schema, cleanup)
-        exercise(worker, pubsub, scratch, name, fields)
+        exercise(Fixture(worker, scratch / "publish-rows", name, schema))
     print(
-        f"PASS: verified {len(fields)} columns, redelivery, replacement, delete and purge; scratch resources removed",
+        f"PASS: verified {len(schema)} columns, replay, ordering and purge. Scratch resources removed.",
         flush=True,
     )
 

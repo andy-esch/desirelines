@@ -34,18 +34,13 @@ section as canonical, so a non-zero count means something wrote an unstamped sec
 ## Analytics shadow rehearsal
 
 Run `just bq-shadow-rehearse` with the repo-pinned `uv`, Go, `protoc`, a gcloud
-login, and Application Default Credentials authorized for BigQuery and Pub/Sub
-in `desirelines-dev`. The command creates a fresh dataset, schema, topic and
-subscription for synthetic rows, then removes them on exit. It prints BigQuery
-job IDs, billed bytes, and elapsed time from publication through commit and
-any ACK. The forced replay timing includes the first attempt and the readback
-between deliveries.
+login, and Application Default Credentials with BigQuery and Pub/Sub access in
+`desirelines-dev`. The command creates and cleans up its own scratch resources.
 
-The [worker](analytics_shadow/worker.py) validates the captured connection,
-preserves activity ordering, and acknowledges only after a confirmed commit.
-Malformed deliveries fail the batch and remain unacknowledged. The
-[rehearsal](analytics_shadow/rehearse.py) checks actual broker redelivery and
-scoped purge. This command takes no live topic or table arguments.
+The [rehearsal](analytics_shadow/rehearse.py) compares stored rows with the
+original synthetic inputs. It checks batch ordering, scoped purge and broker
+redelivery after commit. Output includes BigQuery job IDs, billed bytes and
+elapsed time from the first publication in each batch through commit and any ACK.
 
 ## Related
 
