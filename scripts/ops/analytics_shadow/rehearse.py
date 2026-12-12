@@ -1,10 +1,11 @@
-"""Exercise the scratch writer with the dispatcher's real Protobuf publisher."""
+"""Exercise the guarded dev writer with the dispatcher's real Protobuf publisher."""
 
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
 from pathlib import Path
+from secrets import randbits
 import subprocess
 import sys
 import time
@@ -14,12 +15,16 @@ from zlib import crc32
 
 # The BigQuery client supplies google-api-core transitively.
 from google.api_core.exceptions import BadRequest  # pants: no-infer-dep
+
+# The BigQuery client supplies google-auth transitively.
+import google.auth  # pants: no-infer-dep
+from google.auth import impersonated_credentials  # pants: no-infer-dep
+from google.auth.transport.requests import Request  # pants: no-infer-dep
 from google.cloud import bigquery
 from ops.analytics_shadow.worker import (
     LABELS,
     PROJECT,
     ShadowWriter,
-    WriterTarget,
     decode,
     row_message,
 )
@@ -30,6 +35,7 @@ from stravapipe.domain.ownership import ActivityOwner
 ROOT = Path(__file__).resolve().parents[3]
 PROTO = ROOT / "schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto"
 SCHEMA = ROOT / "schemas/bigquery/activities_live.json"
+GUARDED_TOPIC = "desirelines-activity-rows-guarded-dev"
 OLD, NEW = "2026-12-01T00:00:00.123456781Z", "2026-12-01T00:00:00.123456782Z"
 A, B = 922000041, 922000042
 FIRST, KEEP, DELETE, UNSEEN = range(9007199254741001, 9007199254741005)
@@ -182,22 +188,35 @@ class Fixture:
             expected["workout_type"] = "3"
         return expected
 
-    def pull(self, count: int) -> list[dict[str, Any]]:
+    def pull(
+        self, count: int, *, event_second: int | None = None
+    ) -> list[dict[str, Any]]:
+        scope = self.subjects_by_id
+        uids = {f"fixture-{subject}" for subject in (scope or {}).values()}
+        prefix = None if event_second is None else f"{event_second:016X}/"
         messages = []
         for _ in range(3):
-            messages.extend(self.worker.pubsub.pull(self.worker.subscription))
+            for item in self.worker.pubsub.pull(self.worker.subscription):
+                if scope is not None:
+                    message = item["message"]
+                    if (
+                        message.get("attributes", {}).get("activity_owner_uid")
+                        not in uids
+                    ):
+                        continue
+                    row = decode(message, self.worker.row_type)
+                    subject = scope.get(int(row["id"]))
+                    check(
+                        subject is not None
+                        and (row["subject"], row["uid"], row["generation"])
+                        == (str(subject), f"fixture-{subject}", OLD),
+                        "unexpected payload for this run's fixture owner",
+                    )
+                    if prefix is not None and not row["seq"].startswith(prefix):
+                        continue
+                messages.append(item)
             if len(messages) >= count:
                 check(len(messages) == count, f"expected {count} fixture deliveries")
-                if self.subjects_by_id is not None:
-                    for item in messages:
-                        row = decode(item["message"], self.worker.row_type)
-                        subject = self.subjects_by_id.get(int(row["id"]))
-                        check(
-                            subject is not None
-                            and (row["subject"], row["uid"], row["generation"])
-                            == (str(subject), f"fixture-{subject}", OLD),
-                            "expected only this run's synthetic deliveries",
-                        )
                 return messages
         raise RuntimeError(
             f"Expected {count} fixture deliveries, received {len(messages)}"
@@ -307,9 +326,9 @@ def rehearse(scratch: Path) -> None:
     worker = ShadowWriter(
         db,
         PubSub(),
-        WriterTarget.scratch(suffix),
         schema,
         row_message(scratch / "row.pb"),
+        scratch_suffix=suffix,
     )
 
     print(f"Creating disposable resources {name} in {PROJECT}", flush=True)
@@ -329,5 +348,97 @@ def activity_schema() -> list[bigquery.SchemaField]:
     ]
 
 
+def exercise_staged(
+    worker: ShadowWriter,
+    publisher: Path,
+    topic: str,
+    schema: list[bigquery.SchemaField],
+) -> None:
+    # Keep all values distinct and above the exact range of JSON doubles.
+    start = (1 << 59) + (randbits(56) << 3)
+    a, b, first, keep = range(start, start + 4)
+    print(f"Synthetic subjects {a}, {b}; activity IDs {first}, {keep}", flush=True)
+    fixture = Fixture(worker, publisher, topic, schema, {first: a, keep: b})
+    params = (
+        bigquery.ArrayQueryParameter("subjects", "INT64", [a, b]),
+        bigquery.ArrayQueryParameter("ids", "INT64", [first, keep]),
+        bigquery.ScalarQueryParameter("generation", "STRING", OLD),
+    )
+    seed = worker.query(
+        f"""
+BEGIN TRANSACTION;
+ASSERT NOT EXISTS (SELECT 1 FROM {worker.connections} WHERE subject IN UNNEST(@subjects))
+AND NOT EXISTS (SELECT 1 FROM {worker.activity} WHERE id IN UNNEST(@ids) OR athlete.id IN UNNEST(@subjects))
+AND NOT EXISTS (SELECT 1 FROM {worker.order} WHERE id IN UNNEST(@ids) OR subject IN UNNEST(@subjects))
+AS 'synthetic IDs must be unused';
+INSERT INTO {worker.connections} (provider, subject, uid, generation, active, revision)
+SELECT 'strava', subject, CONCAT('fixture-', CAST(subject AS STRING)), @generation, TRUE, 0
+FROM UNNEST(@subjects) AS subject;
+COMMIT TRANSACTION;
+""",  # noqa: S608 -- fixed dev tables, bound fixtures
+        params,
+    )
+    print(f"Fixture bindings: {seed.job_id}", flush=True)
+
+    try:
+        initial = fixture.send(a, first, 100, rich=True)
+        other = fixture.send(b, keep, 100)
+        verify_redelivery(fixture, {first: initial, keep: other})
+
+        purge = worker.purge(ActivityOwner(f"fixture-{a}", str(a), OLD))
+        print(f"Fixture purge: {purge.job_id}", flush=True)
+        check(
+            fixture.read() == {keep: other}, "purge preserves the other fixture owner"
+        )
+        late_second = 110
+        fixture.send(a, first, late_second)
+        fixture.apply("post-purge delivery", fixture.pull(1, event_second=late_second))
+        check(
+            fixture.read() == {keep: other},
+            "late delivery cannot recreate the purged row",
+        )
+    finally:
+        cleanup = worker.query(
+            f"""
+BEGIN TRANSACTION;
+DELETE FROM {worker.activity} WHERE id IN UNNEST(@ids) AND athlete.id IN UNNEST(@subjects);
+DELETE FROM {worker.order} WHERE id IN UNNEST(@ids) AND subject IN UNNEST(@subjects);
+DELETE FROM {worker.connections}
+WHERE provider = 'strava' AND subject IN UNNEST(@subjects) AND generation = @generation
+AND uid = CONCAT('fixture-', CAST(subject AS STRING));
+COMMIT TRANSACTION;
+""",  # noqa: S608 -- fixed dev tables, bound fixtures
+            params,
+        )
+        print(f"Fixture cleanup: {cleanup.job_id}", flush=True)
+
+
+def rehearse_staged(scratch: Path) -> None:
+    scopes = ["https://www.googleapis.com/auth/cloud-platform"]
+    source, _ = google.auth.default(scopes=scopes)
+    credentials = impersonated_credentials.Credentials(  # type: ignore[no-untyped-call]
+        source_credentials=source,
+        target_principal=f"guarded-analytics-writer@{PROJECT}.iam.gserviceaccount.com",
+        target_scopes=scopes,
+        lifetime=900,
+    )
+    credentials.refresh(Request())  # type: ignore[no-untyped-call]
+    pubsub = PubSub()
+    pubsub.token = credentials.token
+    check(
+        bool(pubsub.token), "writer impersonation must provide a Pub/Sub access token"
+    )
+    schema = activity_schema()
+    with bigquery.Client(project=PROJECT, location="US", credentials=credentials) as db:
+        worker = ShadowWriter(
+            db, pubsub, schema, row_message(scratch / "row.pb"), scratch_suffix=None
+        )
+        exercise_staged(worker, scratch / "publish-rows", GUARDED_TOPIC, schema)
+    print(
+        "PASS: staged dev replay and purge verified; fixture rows removed.", flush=True
+    )
+
+
 if __name__ == "__main__":
-    rehearse(Path(sys.argv[1]))
+    run = {"scratch": rehearse, "staged": rehearse_staged}[sys.argv[2]]
+    run(Path(sys.argv[1]))

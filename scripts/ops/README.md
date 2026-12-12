@@ -44,13 +44,11 @@ elapsed time from the first publication in each batch through commit and any ACK
 
 After the [guarded writer module](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
 applies in dev, run `just bq-guarded-dev-rehearse` with Application Default
-Credentials for the configured developer. This publishes to the guarded dev
-topic and impersonates a writer with edit access to the three guarded dev
-tables and consume access to the guarded subscription. Run
-one rehearsal at a time. It verifies redelivery and purge, then removes its
-fixture rows. If interrupted, use the printed fixture IDs and job IDs to
-inspect residual rows or deliveries before retrying. Unexpected deliveries are
-left unacknowledged.
+Credentials for the configured developer. Run one rehearsal at a time. The
+command impersonates the scoped writer, checks redelivery and purge, and
+removes its fixture rows. It skips unrelated deliveries and leaves them
+unacknowledged. After an interruption, the printed fixture and job IDs can
+help locate residual rows or deliveries.
 
 ## Related
 
