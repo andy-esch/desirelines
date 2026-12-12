@@ -234,9 +234,12 @@ Configuration is managed by **Infisical**. Ensure you have the Infisical CLI ins
 # Dev/staging
 just deploy-web dev
 
-# Production
+# Production (asks you to type "yes")
 just deploy-web prod
 ```
+
+Both also publish the Firestore security rules. Add `--hosting-only` to leave the
+live rules as they are.
 
 ---
 

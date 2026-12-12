@@ -31,18 +31,9 @@ web-build mode="staging":
 web-preview port="4173" mode="staging":
     cd packages/web && npm run preview -- --port {{port}} --mode {{mode}}
 
-# Deploy web frontend to Firebase Hosting
-deploy-web env:
-    #!/usr/bin/env bash
-    if [ "{{env}}" == "prod" ]; then
-        echo "🚨 WARNING: Deploying to PRODUCTION! 🚨"
-        read -p "Are you sure? (yes/no): " confirm < /dev/tty
-        if [ "$confirm" != "yes" ]; then
-            echo "❌ Deployment cancelled"
-            exit 1
-        fi
-    fi
-    ./scripts/ops/deploy/deploy-web.sh {{env}}
+# Deploy web frontend and Firestore rules (--hosting-only skips the rules). Prod asks first
+deploy-web env *flags:
+    ./scripts/ops/deploy/deploy-web.sh {{env}} {{flags}}
 
 # The protoc that made the committed TypeScript in packages/web/src/types/generated. With
 # ts-proto, pinned exactly in packages/web/package.json, it makes regeneration on an unchanged
