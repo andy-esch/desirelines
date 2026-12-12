@@ -54,14 +54,14 @@ the [deployment verification checks](./deployment.md#verify-deployment).
 
 ### 1. Validation
 
-Combined job for schema sync, proto linting, and BUILD file checks. Fast checks run first (fail fast), slow BUILD check runs last.
+Repo-wide checks for schemas, protos, docs, workflows, secrets and BUILD files. Checks that need Go or Pants run last.
 
 ```bash
 # Run locally
 just verify-schemas    # Check sport_types.json sync (~10 sec)
-just secrets-check     # Scan this branch's commits for secrets (~2 sec, needs gitleaks)
+just secrets-check     # Scan this branch's commits for secrets (~2 sec)
 just proto-lint        # Lint proto files with buf (~10 sec)
-pants tailor --check :: # Check BUILD files (~4 min)
+pants tailor --check :: # Check BUILD files (~1 min)
 just proto-check-backend # Regenerate the Go and Python protobuf code and diff it
 ```
 
@@ -72,11 +72,11 @@ just proto-check-backend # Regenerate the Go and Python protobuf code and diff i
 - Pants BUILD files are up to date
 - The committed Go and Python protobuf code matches `schemas/proto` (see [Generated protobuf code](#generated-protobuf-code))
 - GitHub workflows pass `actionlint` (including embedded shell checks)
-- No commit contains a secret (see [Secret scanning](#secret-scanning))
+- No commit on the branch contains a secret (see [Secret scanning](#secret-scanning))
 - Internal Markdown links (relative paths and anchors) resolve. External links are checked weekly by `links.yml` instead, so an outside site's outage can't block a merge.
 
-CI pins actionlint, with a Renovate custom manager for its `go install`
-version. For this workflow check alone, run `just workflow-lint` locally.
+CI pins `actionlint` and `gitleaks`, with Renovate custom managers for their
+`go install` versions. For the workflow check alone, run `just workflow-lint` locally.
 
 Release tooling in `scripts/ci/` is also tested, linted and type-checked in the
 Python job. Its tests use temporary Git repositories and GitHub/registry stubs, covering
@@ -95,19 +95,15 @@ just proto-gen-backend # Regenerate the Go and Python protobuf code
 
 #### Secret scanning
 
-`gitleaks` reads every commit on the branch, not just the current files. This repo
-is public, so a secret that was pushed and then deleted is still exposed.
-`.gitleaks.toml` adds a rule for passwords in PostgreSQL URLs, which the default
-rules miss.
+`gitleaks` reads every commit on the branch, because a secret pushed to this
+public repo stays exposed after it is deleted. The [pre-commit hook](#pre-commit-hooks)
+checks staged changes the same way. When either one finds something:
 
-If the scan finds a real secret:
-
-1. Revoke or rotate it first. Treat it as leaked once it has been pushed.
-2. If it was never pushed, remove it from the commit. If it was, add the
-   fingerprint from the scan output to `.gitleaksignore` after rotating it.
-
-If it is not a real secret, prefer an obviously fake value. Otherwise add the
-fingerprint to `.gitleaksignore` with a comment saying why it is safe.
+- **A real secret, already pushed:** [rotate it](./secrets.md#rotating-secrets)
+  first, then add the finding's fingerprint to `.gitleaksignore`.
+- **A real secret, not pushed:** remove it from the commit.
+- **Not a secret:** use an obviously fake value, or add the fingerprint to
+  `.gitleaksignore` with the reason.
 
 ### 2. Python
 
@@ -343,7 +339,7 @@ just tf-validate-all
 
 ### Typical Run Times
 
-- **Validation:** ~4-5 min (BUILD check is slowest; fast checks fail first)
+- **Validation:** ~2-3 min
 - **Python:** 2-3 min (first run), 1-2 min (cached)
 - **Go Quality:** ~2 min per package (parallel: ~2 min total)
 - **Web/React:** 2-3 min

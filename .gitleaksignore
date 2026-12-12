@@ -1,10 +1,9 @@
-# Reviewed findings in old commits, which stay in public history.
-# Add an entry only after the secret is revoked, or shown not to be one.
+# Reviewed findings. When to add one: "Secret scanning" in docs/guides/ci.md.
 
-# Firebase web API key: identifies the project to browsers and is not a secret.
-# The file now holds a placeholder for the local emulators.
+# Firebase web API key: a public identifier, not a secret. Since replaced with a
+# placeholder.
 d68abdfd233c684183bed3205e2cebf9ee36416b:packages/web/.env.development:gcp-api-key:15
 
-# Strava embed token for one activity, in a test fixture that now holds a fake.
+# Strava embed token for one activity, in a test fixture. Since replaced with a fake.
 e125a60e85aea9e129826cb0a528928cf94bd5ce:packages/stravapipe/tests/fixtures/activity_1.json:generic-api-key:182
 37b25fa1468da03549d1ef4388f40196a806c7f7:packages/stravabqsync/tests/fixtures/activity_1.json:generic-api-key:182

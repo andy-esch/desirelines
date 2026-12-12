@@ -1,12 +1,12 @@
-# Secret scanning rules, used by the pre-commit hook and `just secrets-check`.
-# Known findings in old commits are listed in .gitleaksignore.
+# Rules for the pre-commit hook and `just secrets-check`. See "Secret scanning"
+# in docs/guides/ci.md.
 
 [extend]
 useDefault = true
 
-# The default rules do not recognize a password inside a connection URL. Only
-# hosts with a dot count, so localhost, compose services and "user:pass@host"
-# placeholders do not match. Neither do shell variables or <password>.
+# The default rules miss passwords in connection URLs. Requiring a dot in the host
+# skips localhost, compose services and "user:pass@host" examples. The password
+# pattern skips $VARIABLES and <password>.
 [[rules]]
 id = "postgres-url-password"
 description = "PostgreSQL URL containing a password"

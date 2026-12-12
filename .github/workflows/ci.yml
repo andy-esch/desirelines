@@ -42,8 +42,7 @@ permissions:
 
 jobs:
   # ===========================================================================
-  # Validation: Schema sync, Proto validation, BUILD files
-  # Fast checks first, slow BUILD check last (fail fast strategy)
+  # Validation: repo-wide checks (schemas, protos, docs, workflows, secrets, BUILD files)
   # ===========================================================================
   validation:
     name: Validation
@@ -54,7 +53,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          # The secret scan reads every commit.
+          # The secret scan reads every commit, so no step may refetch with --depth.
           fetch-depth: 0
 
       # --- Fast checks first (fail fast) ---
@@ -100,7 +99,7 @@ jobs:
           git fetch origin main:main
           just proto-breaking
 
-      # --- Slow check last (~4 min) ---
+      # --- Checks that need Go, Python or Pants ---
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -108,7 +107,6 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.work.sum
 
-      # Keep the version in step with .pre-commit-config.yaml.
       - name: Install gitleaks
         run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
 

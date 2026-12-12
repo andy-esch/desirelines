@@ -67,9 +67,8 @@ planning-refs-check:
     fi
     echo "✅ No private planning references"
 
-# Fail if a commit on this branch contains a secret. Reads every commit rather
-# than the current files: this repo is public, so a secret that was added and
-# later removed is still exposed. Values are redacted because CI logs are public.
+# Scan every commit on this branch for secrets. For what to do about a finding,
+# see "Secret scanning" in docs/guides/ci.md. Redacted because CI logs are public.
 secrets-check:
     @gitleaks git --log-opts=HEAD --redact --verbose --no-banner
 

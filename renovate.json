@@ -137,7 +137,7 @@
     },
     {
       "customType": "regex",
-      "description": "Track gitleaks in CI and in the pre-commit hook together, so both scan with the same rules. The shared dependency name puts both bumps in one PR.",
+      "description": "Track gitleaks in CI and in the pre-commit hook together, so both scan with the same rules.",
       "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/", "/^\\.pre-commit-config\\.yaml$/"],
       "matchStrings": [
         "go install github\\.com/zricethezav/gitleaks/v8@(?<currentValue>v[0-9.]+)",
