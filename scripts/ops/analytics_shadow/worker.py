@@ -1,4 +1,4 @@
-"""Commit and acknowledge a batch against disposable dev tables."""
+"""Commit and acknowledge a batch against guarded dev tables."""
 
 import base64
 import json
@@ -102,20 +102,38 @@ class ShadowWriter:
         self,
         db: bigquery.Client,
         pubsub: PubSub,
-        suffix: str,
         schema: list[bigquery.SchemaField],
         row_type: type[Message],
+        *,
+        scratch_suffix: str | None,
     ) -> None:
-        if db.project != PROJECT or not re.fullmatch(r"[0-9a-f]{12}", suffix):
-            raise ValueError("expected an isolated dev shadow writer")
+        if db.project != PROJECT:
+            raise ValueError("expected a dev shadow writer")
         self.db = db
         self.pubsub = pubsub
         self.row_type = row_type
-        self.dataset = f"{PROJECT}.scratch_shadow_{suffix}"
-        self.subscription = f"projects/{PROJECT}/subscriptions/scratch-shadow-{suffix}"
-        self.activity = f"`{self.dataset}.activities_live`"
-        self.connections = f"`{self.dataset}.connections`"
-        self.order = f"`{self.dataset}.activity_order`"
+        if scratch_suffix is None:
+            self.dataset = f"{PROJECT}.desirelines"
+            subscription = "desirelines-activity-rows-guarded-writer-dev"
+            activity, connections, order = (
+                "activities_guarded",
+                "activities_guarded_connections",
+                "activities_guarded_order",
+            )
+        else:
+            if not re.fullmatch(r"[0-9a-f]{12}", scratch_suffix):
+                raise ValueError("expected a scratch dev suffix")
+            self.dataset = f"{PROJECT}.scratch_shadow_{scratch_suffix}"
+            subscription = f"scratch-shadow-{scratch_suffix}"
+            activity, connections, order = (
+                "activities_live",
+                "connections",
+                "activity_order",
+            )
+        self.subscription = f"projects/{PROJECT}/subscriptions/{subscription}"
+        self.activity = f"`{self.dataset}.{activity}`"
+        self.connections = f"`{self.dataset}.{connections}`"
+        self.order = f"`{self.dataset}.{order}`"
 
         columns = [f"`{field.name}`" for field in schema]
         projection = ", ".join(
@@ -188,7 +206,11 @@ COMMIT TRANSACTION;
                 labels=LABELS,
             ),
         )
-        job.result(timeout=65, job_retry=None)
+        try:
+            job.result(timeout=65, job_retry=None)
+        except TimeoutError as error:
+            error.add_note(f"BigQuery job {job.job_id} may still be running.")
+            raise
         return job
 
     def commit_batch(self, received: list[dict[str, Any]]) -> bigquery.QueryJob:

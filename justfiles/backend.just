@@ -357,7 +357,12 @@ bq-validate-schema project='desirelines-dev':
         --project {{project}}
 
 # Rehearse the guarded analytics writer in disposable dev resources.
-bq-shadow-rehearse:
+bq-shadow-rehearse: (_bq-rehearse 'scratch')
+
+# Run synthetic fixtures through the staged dev queue and scoped writer identity.
+bq-guarded-dev-rehearse: (_bq-rehearse 'staged')
+
+_bq-rehearse target:
     #!/usr/bin/env bash
     set -euo pipefail
     scratch=$(mktemp -d)
@@ -366,7 +371,7 @@ bq-shadow-rehearse:
         schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto
     go build -o "$scratch/publish-rows" ./scripts/ops/analytics_shadow/publish.go
     PYTHONPATH="$PWD/scripts" uv run --directory packages/stravapipe --frozen \
-        python "$PWD/scripts/ops/analytics_shadow/rehearse.py" "$scratch"
+        python -m ops.analytics_shadow.rehearse "$scratch" {{quote(target)}}
 
 # Sync sport_types.json to all backend packages
 sync-sport-config:

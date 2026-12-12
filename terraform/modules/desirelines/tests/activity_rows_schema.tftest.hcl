@@ -17,6 +17,7 @@ variables {
   deployment_version                                    = "0123456789abcdef0123456789abcdef01234567"
   external_artifact_registry                            = "us-central1-docker.pkg.dev/desirelines-test/services"
   infisical_project_id                                  = "test-project"
+  developer_email                                       = "fixture-operator@example.com"
   dispatcher_webhook_callback_capability_secret_version = "1"
   app_config = {
     log_level                        = "INFO"
@@ -37,6 +38,15 @@ run "dev_preserves_deployed_schema" {
     override_during = plan
     values = {
       id = "projects/desirelines-test/schemas/activity-rows"
+    }
+  }
+
+  override_resource {
+    target          = google_service_account.guarded_analytics_writer[0]
+    override_during = plan
+    values = {
+      email = "guarded-analytics-writer@desirelines-test.iam.gserviceaccount.com"
+      name  = "projects/desirelines-test/serviceAccounts/guarded-analytics-writer@desirelines-test.iam.gserviceaccount.com"
     }
   }
 
@@ -102,6 +112,37 @@ run "dev_preserves_deployed_schema" {
     )
     error_message = "The guarded pull queue must use a separate binary topic bound to the existing activity-row schema."
   }
+
+  assert {
+    condition = (
+      google_service_account.guarded_analytics_writer[0].account_id == "guarded-analytics-writer" &&
+      google_project_iam_member.guarded_analytics_jobs[0].role == "roles/bigquery.jobUser" &&
+      google_project_iam_member.guarded_analytics_jobs[0].member == "serviceAccount:${google_service_account.guarded_analytics_writer[0].email}" &&
+      toset([for grant in google_bigquery_table_iam_member.guarded_analytics_rows : grant.table_id]) == toset([
+        "activities_guarded", "activities_guarded_connections", "activities_guarded_order"
+      ]) &&
+      alltrue([for grant in google_bigquery_table_iam_member.guarded_analytics_rows :
+        grant.role == "roles/bigquery.dataEditor" && grant.dataset_id == "desirelines" &&
+        grant.member == "serviceAccount:${google_service_account.guarded_analytics_writer[0].email}"
+      ]) &&
+      google_pubsub_subscription_iam_member.guarded_analytics_subscriber[0].subscription == google_pubsub_subscription.activity_rows_guarded[0].name &&
+      google_pubsub_subscription_iam_member.guarded_analytics_subscriber[0].role == "roles/pubsub.subscriber" &&
+      google_pubsub_subscription_iam_member.guarded_analytics_subscriber[0].member == "serviceAccount:${google_service_account.guarded_analytics_writer[0].email}"
+    )
+    error_message = "The dev writer needs job creation and row access to the three guarded tables, and consume access to the guarded subscription."
+  }
+
+  assert {
+    condition = (
+      google_service_account_iam_member.guarded_analytics_impersonation[0].role == "roles/iam.serviceAccountTokenCreator" &&
+      google_service_account_iam_member.guarded_analytics_impersonation[0].service_account_id == google_service_account.guarded_analytics_writer[0].name &&
+      google_service_account_iam_member.guarded_analytics_impersonation[0].member == "user:${var.developer_email}" &&
+      google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher[0].topic == google_pubsub_topic.activity_rows_guarded[0].name &&
+      google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher[0].role == "roles/pubsub.publisher" &&
+      google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher[0].member == "user:${var.developer_email}"
+    )
+    error_message = "The operator must be able to impersonate the writer and publish to the guarded fixture topic."
+  }
 }
 
 run "prod_preserves_deployed_schema" {
@@ -132,8 +173,15 @@ run "prod_preserves_deployed_schema" {
   assert {
     condition = (
       length(google_bigquery_table.activities_guarded) == 0 &&
+      length(google_bigquery_table.guarded_state) == 0 &&
       length(google_pubsub_topic.activity_rows_guarded) == 0 &&
-      length(google_pubsub_subscription.activity_rows_guarded) == 0
+      length(google_pubsub_subscription.activity_rows_guarded) == 0 &&
+      length(google_service_account.guarded_analytics_writer) == 0 &&
+      length(google_project_iam_member.guarded_analytics_jobs) == 0 &&
+      length(google_bigquery_table_iam_member.guarded_analytics_rows) == 0 &&
+      length(google_pubsub_subscription_iam_member.guarded_analytics_subscriber) == 0 &&
+      length(google_service_account_iam_member.guarded_analytics_impersonation) == 0 &&
+      length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
     )
     error_message = "The guarded writer resources are staged in dev only."
   }

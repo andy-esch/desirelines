@@ -25,9 +25,11 @@ type rowInput struct {
 
 var scratchTopic = regexp.MustCompile(`^scratch-shadow-[0-9a-f]{12}$`)
 
+const guardedTopic = "desirelines-activity-rows-guarded-dev"
+
 func run() error {
-	if len(os.Args) != 2 || !scratchTopic.MatchString(os.Args[1]) {
-		return fmt.Errorf("expected a scratch dev topic")
+	if len(os.Args) != 2 || (os.Args[1] != guardedTopic && !scratchTopic.MatchString(os.Args[1])) {
+		return fmt.Errorf("expected a guarded or scratch dev topic")
 	}
 	var input rowInput
 	if err := json.NewDecoder(os.Stdin).Decode(&input); err != nil {

@@ -148,8 +148,11 @@ be planned against tables that already exist and fail.
 ## Guarded writer staging
 
 The [dev staging resources](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
-prepare `activities_guarded` and a separate pull queue. Its topic follows the
-shared [activity-row schema revision policy](../runbooks/activity-row-schema-changes.md).
+provide a guarded table, connection and ordering state, and a separate pull
+queue under the shared
+[schema revision policy](../runbooks/activity-row-schema-changes.md). The
+[manual rehearsal](../../scripts/ops/README.md#analytics-shadow-rehearsal)
+uses synthetic fixtures. Activity ingestion continues through native CDC.
 
 ## What the open questions resolved to
 
