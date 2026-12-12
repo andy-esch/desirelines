@@ -87,11 +87,11 @@ BEGIN
     -- remove another connection's alias.
     IF EXISTS (
         SELECT 1 FROM desirelines.activities a
-        WHERE a.user_id = p_user_id AND a.source = p_source
-          AND NOT EXISTS (
-              SELECT 1 FROM desirelines.activity_external_ids m
-              WHERE m.activity_id = a.id AND m.source = p_source AND m.external_owner_id <> ''
-          )
+        LEFT JOIN desirelines.activity_external_ids m
+            ON m.activity_id = a.id AND m.source = p_source
+        WHERE a.user_id = p_user_id
+          AND (a.source = p_source OR m.activity_id IS NOT NULL)
+          AND NULLIF(m.external_owner_id, '') IS NULL
     ) OR EXISTS (
         SELECT 1 FROM desirelines.activity_external_ids m
         JOIN desirelines.activities a ON a.id = m.activity_id

@@ -180,6 +180,48 @@ def test_ambiguous_mapping_stops_purge(db_session, mapping_change):
     db_session.execute(REQUIRE_BINDING, BINDING)
 
 
+@pytest.mark.parametrize("binding_present", [True, False], ids=["active", "retry"])
+@pytest.mark.parametrize(
+    ("activity_source", "unknown_owner"),
+    [("strava", None), ("canary", "")],
+    ids=["same-source", "cross-source"],
+)
+def test_known_mapping_does_not_hide_unknown_alias(
+    db_session, binding_present, activity_source, unknown_owner
+):
+    if binding_present:
+        db_session.execute(INSERT_BINDING, BINDING)
+    insert_activity(db_session, 55, ActivityOwner(OWNER.uid, "333"))
+    activity_id = activity_id_for(db_session, 55)
+    db_session.execute(
+        text("UPDATE desirelines.activities SET source = :source WHERE id = :id"),
+        {"id": activity_id, "source": activity_source},
+    )
+    db_session.execute(
+        text(
+            "UPDATE desirelines.activity_external_ids SET source = :source WHERE activity_id = :id"
+        ),
+        {"id": activity_id, "source": activity_source},
+    )
+    db_session.execute(
+        text("""
+        INSERT INTO desirelines.activity_external_ids
+            (source, external_id, activity_id, external_owner_id)
+        VALUES ('strava', '56', :id, :owner)
+        """),
+        {"id": activity_id, "owner": unknown_owner},
+    )
+
+    with (
+        pytest.raises(DBAPIError, match="ambiguous mappings"),
+        db_session.begin_nested(),
+    ):
+        db_session.execute(PURGE, BINDING)
+    assert activity_id_for(db_session, 56) == activity_id
+    if binding_present:
+        db_session.execute(REQUIRE_BINDING, BINDING)
+
+
 @pytest.mark.parametrize("operation", [REQUIRE_BINDING, PURGE], ids=["write", "purge"])
 def test_binding_must_match_uid_and_exact_generation(db_session, operation):
     db_session.execute(INSERT_BINDING, BINDING)
