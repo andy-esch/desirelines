@@ -145,7 +145,7 @@ that happens, the system has two layers of protection:
    just check-upstream-sports
    ```
 
-   That script downloads `https://developers.strava.com/swagger/swagger.json`,
+   That script downloads `https://developers.strava.com/swagger/sport_type.json`,
    extracts the `SportType` enum, and diffs it against this file. It also
    surfaces any other drift you may not have been alerted about yet.
 
@@ -165,9 +165,11 @@ that happens, the system has two layers of protection:
 
 ### CI mode
 
-`just check-upstream-sports --strict` exits non-zero on drift. Suitable
-for a scheduled CI job that posts to Slack or opens an issue when Strava
-ships a new sport before we register it.
+`.github/workflows/sport-types.yml` runs the check every week with
+`--strict --allow-fetch-failure` and posts to Slack when it fails. Exit 1 means
+Strava lists a type we don't map: follow the steps above from step 2. Exit 2
+means the check itself is broken, for example because Strava moved the file.
+A temporary Strava outage does not fail the job.
 
 ## Related
 

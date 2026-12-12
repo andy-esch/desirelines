@@ -1,0 +1,33 @@
+name: Strava sport types
+
+# Strava adds sport types without notice, and an unmapped type is left out of
+# sport filters and charts. Runs weekly rather than on PRs because drift comes
+# from Strava, not from a change in this repo.
+on:
+  schedule:
+    - cron: "41 14 * * 1" # Mondays, 14:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sport-types:
+    name: Sport type drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Compare Strava's sport types with the registry
+        run: python3 scripts/ops/check-strava-sports.py --strict --allow-fetch-failure
+
+      - name: Notify Slack on failure
+        if: failure()
+        uses: ./.github/actions/notify-slack
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+          headline: ":warning: *Strava sport type check failed*: Strava lists a type we don't map, or the check can no longer read Strava's list"
+          context: "weekly sport type check"

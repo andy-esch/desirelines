@@ -159,7 +159,7 @@ resource "google_monitoring_alert_policy" "unknown_sport_type_detected" {
       **Action**:
       1. Cross-check against Strava's current `SportType` enum:
          `just check-upstream-sports` (or
-         https://developers.strava.com/swagger/swagger.json → `SportType`).
+         https://developers.strava.com/swagger/sport_type.json).
       2. Add the value to the most fitting category in
          `schemas/sports/sport_types.json`. If none fits, leave it in
          "other" — that's a valid permanent state.

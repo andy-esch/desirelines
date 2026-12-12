@@ -381,7 +381,7 @@ sync-sport-config:
 # Surfaces sports Strava added before we registered them. Stdlib-only Python.
 #
 # Default mode warns but exits 0; `just check-upstream-sports --strict` exits
-# non-zero on drift (suitable for a scheduled CI job that posts to Slack).
+# non-zero on drift (the weekly sport-types.yml workflow uses this).
 check-upstream-sports +args='':
     @echo "🔍 Diffing Strava SportType enum against schemas/sports/sport_types.json..."
     @python3 scripts/ops/check-strava-sports.py {{args}}
