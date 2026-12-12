@@ -9,6 +9,7 @@ CI/CD workflows for Desirelines using GitHub Actions.
 | `ci.yml` | PR, push to main | Tests, lint, validate |
 | `deploy.yml` | Push to main | Build changed images, validate digests, sign provenance, trigger deploy repo |
 | `links.yml` | Weekly (Mondays), manual | Check external links in Markdown docs; posts to Slack on failure, never blocks merges |
+| `sport-types.yml` | Weekly (Mondays), manual | Check that every Strava sport type is in our registry; posts to Slack on failure, never blocks merges |
 
 ## Concurrency
 

@@ -135,39 +135,17 @@ that happens, the system has two layers of protection:
    `Strava sport_type detected with no registry mapping` pages on the
    first occurrence.
 
-### Reconciling a fired alert
+When the alert fires, follow the
+[runbook](../../docs/runbooks/unknown-sport-type-detected.md).
 
-1. Read the `unmapped_sport_type` label from the alert (e.g.,
-   `HighIntensityIntervalTraining`).
-2. Cross-check against Strava's current enum:
+### Weekly check
 
-   ```bash
-   just check-upstream-sports
-   ```
-
-   That script downloads `https://developers.strava.com/swagger/swagger.json`,
-   extracts the `SportType` enum, and diffs it against this file. It also
-   surfaces any other drift you may not have been alerted about yet.
-
-3. Add the value to the most-appropriate category in
-   `schemas/sports/sport_types.json`, under `mappings["strava.sport_type"].types`.
-   If none fit (e.g., a
-   brand-new Strava niche we don't track), leaving it in `other` is fine.
-
-4. Sync and verify:
-
-   ```bash
-   just sync-schemas
-   just verify-schemas
-   ```
-
-5. Ship a PR. The alert auto-closes 1h after the last firing.
-
-### CI mode
-
-`just check-upstream-sports --strict` exits non-zero on drift. Suitable
-for a scheduled CI job that posts to Slack or opens an issue when Strava
-ships a new sport before we register it.
+`.github/workflows/sport-types.yml` compares Strava's published list with this
+registry every week and posts to Slack when it fails. Run the same check with
+`just check-upstream-sports --strict`. Exit 1 means Strava lists a type we don't
+map, so add it as the runbook describes. Exit 2 means the check itself is broken,
+for example because Strava moved the file. A temporary Strava outage does not
+fail the weekly job.
 
 ## Related
 

@@ -137,7 +137,7 @@
       "displayName": "Workout",
       "mappings": {
         "strava.sport_type": {
-          "types": ["WeightTraining", "Crossfit", "Workout", "Pilates", "Elliptical", "StairStepper", "HIIT", "HighIntensityIntervalTraining"],
+          "types": ["WeightTraining", "Crossfit", "Workout", "Pilates", "Elliptical", "StairStepper", "HIIT", "HighIntensityIntervalTraining", "Dance", "PhysicalTherapy", "HybridRacing"],
           "excludedTypes": []
         }
       },
@@ -153,7 +153,7 @@
       "displayName": "Water Sports",
       "mappings": {
         "strava.sport_type": {
-          "types": ["Rowing", "Kayaking", "Canoeing", "StandUpPaddling", "Surfing", "Kitesurfing", "Windsurfing", "Sailing", "VirtualRow"],
+          "types": ["Rowing", "Kayaking", "Canoeing", "StandUpPaddling", "Surfing", "Kitesurf", "Windsurf", "Sail", "VirtualRow"],
           "excludedTypes": []
         }
       },
