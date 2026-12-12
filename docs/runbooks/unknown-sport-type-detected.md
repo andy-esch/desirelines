@@ -19,8 +19,7 @@ in "other" instead of their proper bucket.
 **Quick mitigations**:
 
 1. Cross-check against Strava's current `SportType` enum:
-   `just check-upstream-sports` (or read Strava's list directly:
-   <https://developers.strava.com/swagger/sport_type.json>).
+   `just check-upstream-sports`. It also lists any other types we are missing.
 2. Add the value to the most fitting category in
    `schemas/sports/sport_types.json`, in the category's
    `mappings["strava.sport_type"].types` list. If none fits, leaving it in "other" is a

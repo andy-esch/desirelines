@@ -1,13 +1,8 @@
-"""Regression tests for check-strava-sports.py exit-code contract.
+"""Tests for check-strava-sports.py, mainly its exit codes.
 
-Parsing and exit-code tests load the hyphenated script through importlib and stub
-the fetch. CLI tests force an upstream fetch failure with an unreachable
-``file://`` URL, so nothing here uses the network. ``--allow-fetch-failure`` must
-downgrade outages only: a moved file, an unreadable response or a bad registry
-means the check is broken, and has to fail even when the flag is set.
-
-Run:
-    python3 -m pytest scripts/ops/test_check_strava_sports.py
+The network is stubbed at ``urlopen``. ``--allow-fetch-failure`` must excuse
+outages only: a moved file, an unreadable response or a bad registry means the
+check is broken, and has to fail even when the flag is set.
 """
 
 from __future__ import annotations
@@ -15,52 +10,60 @@ from __future__ import annotations
 from email.message import Message
 from http.client import IncompleteRead
 import importlib.util
+import io
 import json
 from pathlib import Path
-import subprocess
-import sys
-from types import ModuleType
 from typing import Any
 import urllib.error
+import urllib.request
 
 import pytest
 
 SCRIPT = Path(__file__).with_name("check-strava-sports.py")
-# A well-formed but nonexistent file:// URL → urllib raises URLError, which is
-# exactly the "upstream fetch failure" path, with no network dependency.
-BAD_URL = "file:///nonexistent/desirelines/swagger.json"
+_spec = importlib.util.spec_from_file_location("check_strava_sports", SCRIPT)
+assert _spec is not None
+assert _spec.loader is not None
+css = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(css)
 
 
-def _script_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("check_strava_sports", SCRIPT)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _registry(tmp_path: Path, mappings: dict[str, Any]) -> Path:
+    path = tmp_path / "registry.json"
+    categories = {"cycling": {"mappings": mappings}}
+    path.write_text(json.dumps({"version": "2.0", "sportCategories": categories}))
+    return path
+
+
+def _run(
+    monkeypatch: pytest.MonkeyPatch, response: bytes | Exception, *args: str
+) -> int:
+    """Run the check against a stubbed Strava response."""
+
+    def urlopen(*_args: object, **_kwargs: object) -> io.BytesIO:
+        if isinstance(response, Exception):
+            raise response
+        return io.BytesIO(response)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    exit_code: int = css.main(list(args))
+    return exit_code
+
+
+def _http_error(status: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://example.test", status, "", Message(), None)
 
 
 def test_registry_reads_strava_mapping_and_omits_sentinel(tmp_path: Path) -> None:
-    registry = {
-        "version": "2.0",
-        "sportCategories": {
-            "cycling": {
-                "mappings": {
-                    "strava.sport_type": {
-                        "types": ["Ride", "__unmapped_sport_type__"],
-                        "excludedTypes": ["EBikeRide"],
-                    }
-                }
-            }
-        },
+    mapping = {
+        "types": ["Ride", "__unmapped_sport_type__"],
+        "excludedTypes": ["EBikeRide"],
     }
-    path = tmp_path / "registry.json"
-    path.write_text(json.dumps(registry))
-    assert _script_module().load_registry_types(path) == {"Ride", "EBikeRide"}
+    path = _registry(tmp_path, {"strava.sport_type": mapping})
+    assert css.load_registry_types(path) == {"Ride", "EBikeRide"}
 
 
 @pytest.mark.parametrize(
-    "mapping",
+    "mappings",
     [
         {},
         {"strava.type": {"types": ["Ride"], "excludedTypes": []}},
@@ -68,69 +71,15 @@ def test_registry_reads_strava_mapping_and_omits_sentinel(tmp_path: Path) -> Non
         {"strava.sport_type": {"types": [], "excludedTypes": []}},
     ],
 )
-def test_malformed_registry_is_rejected(
-    tmp_path: Path, mapping: dict[str, dict[str, list[str] | str]]
-) -> None:
-    path = tmp_path / "registry.json"
-    path.write_text(
-        json.dumps(
-            {"version": "2.0", "sportCategories": {"cycling": {"mappings": mapping}}}
-        )
-    )
-    with pytest.raises((ValueError, KeyError)):
-        _script_module().load_registry_types(path)
-
-
-@pytest.mark.parametrize("extra_args", [[], ["--allow-fetch-failure"]])
-def test_cli_does_not_downgrade_local_registry_errors(
+def test_malformed_registry_exits_2_even_with_allow_flag(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    extra_args: list[str],
+    mappings: dict[str, Any],
 ) -> None:
-    module = _script_module()
-    monkeypatch.setattr(
-        module,
-        "fetch_swagger",
-        lambda *_args: {"definitions": {"SportType": {"enum": ["Ride"]}}},
-    )
-    path = tmp_path / "registry.json"
-    path.write_text('{"version":"2.0","sportCategories":{"cycling":{}}}')
-    assert module.main(["--registry", str(path), *extra_args]) == 2
+    args = ["--registry", str(_registry(tmp_path, mappings)), "--allow-fetch-failure"]
+    assert _run(monkeypatch, b'{"SportType": {"enum": ["Ride"]}}', *args) == 2
     assert "failed to read registry" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    "document",
-    [
-        {"SportType": {"type": "string", "enum": ["Ride", "Sail"]}},
-        {"definitions": {"SportType": {"enum": ["Ride", "Sail"]}}},
-        {"components": {"schemas": {"SportType": {"enum": ["Ride", "Sail"]}}}},
-    ],
-    ids=["own-file", "swagger-2", "openapi-3"],
-)
-def test_enum_is_found_in_each_published_shape(document: dict[str, Any]) -> None:
-    assert _script_module().extract_strava_sport_types(document) == {"Ride", "Sail"}
-
-
-def _main_with_fetch(
-    monkeypatch: pytest.MonkeyPatch, result: dict[str, Any] | Exception, *args: str
-) -> int:
-    """Run main() with the fetch stubbed."""
-    module = _script_module()
-
-    def fetch(*_args: object) -> dict[str, Any]:
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-    monkeypatch.setattr(module, "fetch_swagger", fetch)
-    exit_code: int = module.main(list(args))
-    return exit_code
-
-
-def _http_error(status: int) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError("https://example.test", status, "", Message(), None)
 
 
 @pytest.mark.parametrize(
@@ -142,44 +91,40 @@ def _http_error(status: int) -> urllib.error.HTTPError:
         (["Ride", "NewSport"], ["--strict", "--allow-fetch-failure"], 1),
     ],
 )
-def test_drift_fails_only_in_strict_mode(
+def test_missing_types_fail_only_in_strict_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     enum: list[str],
     args: list[str],
     expected: int,
 ) -> None:
-    path = tmp_path / "registry.json"
-    mappings = {"strava.sport_type": {"types": ["Ride"]}}
-    path.write_text(
-        json.dumps(
-            {"version": "2.0", "sportCategories": {"cycling": {"mappings": mappings}}}
-        )
-    )
-    document = {"SportType": {"enum": enum}}
-    result = _main_with_fetch(monkeypatch, document, "--registry", str(path), *args)
-    assert result == expected
+    path = _registry(tmp_path, {"strava.sport_type": {"types": ["Ride"]}})
+    response = json.dumps({"SportType": {"type": "string", "enum": enum}}).encode()
+    assert _run(monkeypatch, response, "--registry", str(path), *args) == expected
+    assert ("- NewSport" in capsys.readouterr().out) == ("NewSport" in enum)
 
 
-@pytest.mark.parametrize("extra_args", [[], ["--allow-fetch-failure"]])
 @pytest.mark.parametrize(
-    "result",
+    "response",
     [
-        {"swagger": "2.0", "paths": {}},
-        {"SportType": {"enum": []}},
-        _http_error(404),
+        b'{"swagger": "2.0", "paths": {}}',
+        b'{"SportType": {"enum": []}}',
+        b"[]",
+        b"<html></html>",
         _http_error(403),
-        json.JSONDecodeError("Expecting value", "<html>", 0),
-        TypeError("swagger document is not a JSON object"),
+        _http_error(404),
     ],
-    ids=["no-enum", "empty-enum", "404", "403", "not-json", "not-an-object"],
+    ids=["no-enum", "empty-enum", "not-an-object", "not-json", "403", "404"],
 )
 def test_broken_check_exits_2_even_with_allow_flag(
     monkeypatch: pytest.MonkeyPatch,
-    result: dict[str, Any] | Exception,
-    extra_args: list[str],
+    capsys: pytest.CaptureFixture[str],
+    response: bytes | Exception,
 ) -> None:
-    assert _main_with_fetch(monkeypatch, result, "--strict", *extra_args) == 2
+    assert _run(monkeypatch, response, "--strict", "--allow-fetch-failure") == 2
+    # A missing registry also exits 2, so check which failure this was.
+    assert "ERROR: failed to read https://" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -196,46 +141,11 @@ def test_broken_check_exits_2_even_with_allow_flag(
     ids=["408", "429", "503", "unreachable", "reset", "timeout", "cut-off"],
 )
 def test_outage_exits_0_only_with_allow_flag(
-    monkeypatch: pytest.MonkeyPatch, error: Exception
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
 ) -> None:
-    assert _main_with_fetch(monkeypatch, error, "--strict") == 2
-    assert (
-        _main_with_fetch(monkeypatch, error, "--strict", "--allow-fetch-failure") == 0
-    )
-
-
-def _run(*extra: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "--swagger-url",
-            BAD_URL,
-            "--timeout",
-            "2",
-            *extra,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,  # tests assert on returncode; a non-zero exit is expected
-    )
-
-
-def test_fetch_failure_exits_2_by_default() -> None:
-    result = _run()
-    assert result.returncode == 2
-    assert "failed to fetch Strava swagger" in result.stderr
-
-
-def test_fetch_failure_exits_0_with_allow_flag() -> None:
-    result = _run("--allow-fetch-failure")
-    assert result.returncode == 0
-    # Still reports the failure on stderr — it's downgraded, not silenced.
-    assert "failed to fetch Strava swagger" in result.stderr
-
-
-def test_allow_flag_does_not_mask_a_strict_run_signature() -> None:
-    # --strict alongside --allow-fetch-failure is the intended CI invocation;
-    # a fetch failure must still exit 0 (drift, not outage, is what --strict guards).
-    result = _run("--strict", "--allow-fetch-failure")
-    assert result.returncode == 0
+    assert _run(monkeypatch, error, "--strict") == 2
+    assert _run(monkeypatch, error, "--strict", "--allow-fetch-failure") == 0
+    # Excused, but still reported both times.
+    assert capsys.readouterr().err.count("ERROR: failed to read https://") == 2

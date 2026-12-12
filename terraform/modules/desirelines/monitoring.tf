@@ -135,10 +135,6 @@ resource "google_logging_metric" "unknown_sport_type" {
 # That makes the alert exactly the signal we want: page once when a new
 # upstream sport appears, then go quiet so the operator can register it
 # without inbox noise.
-#
-# Action on fire: open the alert, read the `unmapped_sport_type` label,
-# add the value to the appropriate category in schemas/sports/sport_types.json,
-# run `just sync-schemas && just verify-schemas`, ship.
 resource "google_monitoring_alert_policy" "unknown_sport_type_detected" {
   display_name = "⚠️ Strava sport_type detected with no registry mapping"
   combiner     = "OR"
@@ -158,8 +154,7 @@ resource "google_monitoring_alert_policy" "unknown_sport_type_detected" {
 
       **Action**:
       1. Cross-check against Strava's current `SportType` enum:
-         `just check-upstream-sports` (or
-         https://developers.strava.com/swagger/sport_type.json).
+         `just check-upstream-sports`.
       2. Add the value to the most fitting category in
          `schemas/sports/sport_types.json`. If none fits, leave it in
          "other" — that's a valid permanent state.
