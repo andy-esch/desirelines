@@ -8,5 +8,5 @@ files(
 python_tests(
     name="tests",
     resolve="stravapipe",
-    dependencies=[":deploy_web_fixture"],
+    dependencies=[":deploy_web_fixture", "scripts/ops:gcp_env_fixture"],
 )
