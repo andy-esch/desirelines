@@ -988,33 +988,14 @@ func (h *Handler) handleActivityEvent(ctx context.Context, w http.ResponseWriter
 		return
 	}
 
-	// Strictly after the primary publish has succeeded, and strictly unable to
-	// change what happens next: see publishActivityRow.
+	// Record the analytics outcome after the primary publish succeeds.
 	h.publishActivityRow(ctx, owner, enriched, correlationID)
 
 	h.writeSuccess(w)
 }
 
-// publishActivityRow publishes the activity as a BigQuery CDC row on the side.
-// It is best-effort by construction and reports nothing back: no return value,
-// no error, no effect on the response already headed for Strava. Whatever
-// happens in here — a malformed payload, a dead topic, a panic — is logged,
-// counted, and dropped, because the webhook has already been handled
-// successfully by the time it runs. Callers must keep it that way.
-//
-// A nil rowPublisher means the feature is switched off, which is the default.
-//
-// Dropping a row is not symmetric. A dropped create or update is made good by
-// the activity's next event, if one comes, because that event upserts the whole
-// row. A dropped DELETE has no later event to correct it: the deleted activity
-// stays in activities_live permanently, since nothing reconciles that table
-// today.
-//
-// It publishes synchronously, so it does spend webhook-response time: one more
-// publish on a path that already makes one, bounded by whatever is left of
-// handleEventDeadline. That fits inside Strava's 2s expectation with room to
-// spare, and buys ordering that a detached goroutine would not — the row
-// cannot overtake the primary event it followed.
+// publishActivityRow sends a best-effort BigQuery CDC row after primary delivery.
+// It runs synchronously under the webhook deadline and reports a separate outcome.
 func (h *Handler) publishActivityRow(ctx context.Context, owner ports.CredentialOwner, enriched *generated.EnrichedEvent, correlationID string) {
 	if h.rowPublisher == nil {
 		return
@@ -1035,96 +1016,78 @@ func (h *Handler) publishActivityRow(ctx context.Context, owner ports.Credential
 		}
 	}()
 
-	body, changeType, skipReason, errDetail := h.buildActivityRow(ctx, owner, enriched, correlationID)
-	if skipReason != "" {
-		h.recordRowPublish(ctx, webhook, rowPublishSkipped, skipReason)
-		h.logger.Info("Skipping activity-row publish",
-			"correlation_id", correlationID,
-			"object_id", webhook.ObjectId,
-			"aspect_type", webhookproto.AspectTypeToString(webhook.AspectType),
-			"reason", skipReason)
-		return
-	}
-	if errDetail != "" {
-		// buildActivityRow already logged the failure.
-		h.recordRowPublish(ctx, webhook, rowPublishError, errDetail)
+	row := h.buildActivityRow(ctx, owner, enriched, correlationID)
+	if row.outcome != "" {
+		h.recordRowPublish(ctx, webhook, row.outcome, row.detail)
+		if row.outcome == rowPublishSkipped {
+			h.logger.Info("Skipping activity-row publish",
+				"correlation_id", correlationID,
+				"object_id", webhook.ObjectId,
+				"aspect_type", webhookproto.AspectTypeToString(webhook.AspectType),
+				"reason", row.detail)
+		}
 		return
 	}
 
-	if err := h.rowPublisher.PublishActivityRow(ctx, body, owner, correlationID); err != nil {
+	if err := h.rowPublisher.PublishActivityRow(ctx, row.body, owner, correlationID); err != nil {
 		h.recordRowPublish(ctx, webhook, rowPublishError, rowErrorPublish)
 		h.logger.Error("Activity-row publish failed, ignoring",
 			"correlation_id", correlationID,
 			"object_id", webhook.ObjectId,
-			"change_type", changeType,
+			"change_type", row.changeType,
 			"error", err)
 		return
 	}
 
-	h.recordRowPublish(ctx, webhook, rowPublishPublished, changeType)
+	h.recordRowPublish(ctx, webhook, rowPublishPublished, row.changeType)
 	h.logger.Info("Published activity row",
 		"correlation_id", correlationID,
 		"object_id", webhook.ObjectId,
-		"change_type", changeType)
+		"change_type", row.changeType)
 }
 
-// buildActivityRow maps a webhook event onto a CDC message body, re-fetching
-// the activity when the event did not carry one. Exactly one of three outcomes
-// is returned: a body with its change type, a skip reason for an event that
-// legitimately produces no row, or an error detail naming what failed. Failures
-// are logged here and counted by the caller.
-func (h *Handler) buildActivityRow(ctx context.Context, owner ports.CredentialOwner, enriched *generated.EnrichedEvent, correlationID string) (body []byte, changeType, skipReason, errDetail string) {
+type activityRowBuild struct {
+	body       []byte
+	changeType string
+	outcome    string // Telemetry outcome when the build skips or fails.
+	detail     string
+}
+
+// buildActivityRow produces a complete CDC row or classifies the failure for telemetry.
+func (h *Handler) buildActivityRow(ctx context.Context, owner ports.CredentialOwner, enriched *generated.EnrichedEvent, correlationID string) activityRowBuild {
 	webhook := enriched.Event
-	// Read once for the whole build: the sequence number's tiebreak orders
-	// events Strava stamped in the same second, and now() is the closest thing
-	// to their arrival order. The change type goes in too — it ranks a delete
-	// above an upsert at the same event_time — so the number is built per branch
-	// rather than up front.
-	// h.now(), not time.Now(): builtAt is the section-2 nanosecond tiebreak in
-	// bqrow.SequenceNumber below, so it participates in CDC ordering and must
-	// share the handler's single injected clock for deterministic tests.
+	// Capture the sequence's tiebreak before a metadata refetch can delay the build.
 	builtAt := h.now()
 
+	var row activityRowBuild
 	var err error
 	switch webhook.AspectType {
 	case generated.AspectType_ASPECT_TYPE_DELETE:
-		changeType = bqrow.ChangeTypeDelete
-		body, err = bqrow.BuildDelete(h.rowEncoding, webhook.ObjectId,
-			bqrow.SequenceNumber(webhook.EventTime, changeType, builtAt))
+		row.changeType = bqrow.ChangeTypeDelete
+		row.body, err = bqrow.BuildDelete(h.rowEncoding, webhook.ObjectId,
+			bqrow.SequenceNumber(webhook.EventTime, row.changeType, builtAt))
 	case generated.AspectType_ASPECT_TYPE_CREATE, generated.AspectType_ASPECT_TYPE_UPDATE:
 		rawActivity := enriched.RawActivity
 		if rawActivity == nil && webhook.AspectType == generated.AspectType_ASPECT_TYPE_UPDATE {
-			// A metadata-only edit — a rename, a visibility change, a photo
-			// added — arrives with no activity payload, because the primary
-			// pipeline can apply it from the webhook alone. A CDC upsert
-			// replaces the whole row, so the row publish needs the complete
-			// activity or it cannot publish at all.
-			//
-			// Fetched here rather than by widening shouldFetchActivity: that
-			// would attach the payload to the primary envelope too, turning
-			// every rename into a full PostgreSQL row upsert plus a region
-			// retag. Keeping the extra call inside the best-effort block means
-			// this feature cannot change what the source of truth receives.
+			// A CDC upsert replaces the full row. Refetch here to keep the
+			// primary event's metadata-only update path intact.
 			var fetchErr error
 			rawActivity, fetchErr = h.fetchActivityForRow(ctx, owner, webhook, correlationID)
 			if fetchErr != nil {
 				if skip := rowSkipReasonFor(fetchErr); skip != "" {
-					return nil, "", skip, ""
+					return activityRowBuild{outcome: rowPublishSkipped, detail: skip}
 				}
-				// Not a settled athlete-side fact, so something is actually
-				// wrong — see rowErrorRefetch.
-				return nil, "", "", rowErrorRefetch
+				return activityRowBuild{outcome: rowPublishError, detail: rowErrorRefetch}
 			}
 		}
 		if rawActivity == nil {
-			// A CREATE whose fetch already found the activity gone.
-			return nil, "", rowSkipNoActivity, ""
+			return activityRowBuild{outcome: rowPublishSkipped, detail: rowSkipNoActivity}
 		}
-		changeType = bqrow.ChangeTypeUpsert
-		body, err = bqrow.BuildUpsert(h.rowEncoding, rawActivity,
-			bqrow.SequenceNumber(webhook.EventTime, changeType, builtAt))
+		row.changeType = bqrow.ChangeTypeUpsert
+		row.body, err = bqrow.BuildUpsert(h.rowEncoding, rawActivity,
+			bqrow.SequenceNumber(webhook.EventTime, row.changeType, builtAt))
 	default:
-		return nil, "", rowSkipUnsupportedAspect, ""
+		return activityRowBuild{outcome: rowPublishSkipped, detail: rowSkipUnsupportedAspect}
 	}
 
 	if err != nil {
@@ -1132,22 +1095,12 @@ func (h *Handler) buildActivityRow(ctx context.Context, owner ports.CredentialOw
 			"object_id", webhook.ObjectId,
 			"aspect_type", webhookproto.AspectTypeToString(webhook.AspectType),
 			"error", err)
-		return nil, "", "", rowErrorBuild
+		return activityRowBuild{outcome: rowPublishError, detail: rowErrorBuild}
 	}
-	return body, changeType, "", ""
+	return row
 }
 
-// rowSkipReasonFor maps a re-fetch failure to a skip reason, or "" when the
-// failure deserves to be counted as an error.
-//
-// The dividing line is whether retrying could ever help. An activity that no
-// longer exists, an athlete with no stored tokens, and an athlete whose
-// authorization Strava has revoked are all settled facts about the world: the
-// row publish can do nothing about them and neither can an on-caller. A Strava
-// outage, a rate limit or a timeout is a different thing entirely, and sustained
-// it means rows have quietly stopped updating — which is what the error-rate
-// alert exists to catch. Filing a permanent condition as an error would page
-// someone for a user's account state.
+// rowSkipReasonFor classifies permanent refetch failures as expected skips.
 func rowSkipReasonFor(err error) string {
 	switch {
 	case errors.Is(err, ports.ErrActivityNotFound):
@@ -1161,15 +1114,8 @@ func rowSkipReasonFor(err error) string {
 	}
 }
 
-// fetchActivityForRow re-fetches an activity that its webhook did not carry, so
-// a metadata-only edit can still produce a complete CDC row.
-//
-// The error is returned rather than flattened to nil because the caller has to
-// tell two very different situations apart: an activity that no longer exists
-// (nothing to publish, expected) from Strava refusing to serve one that does
-// (the feature is failing). Logged at Warn either way — this runs after the
-// webhook is already handled, and a missed row self-corrects on the next event
-// carrying a payload.
+// fetchActivityForRow fetches the full activity for a metadata-only update.
+// The caller uses the error to distinguish skips from refetch failures.
 func (h *Handler) fetchActivityForRow(ctx context.Context, owner ports.CredentialOwner, webhook *generated.WebhookEvent, correlationID string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.rowRefetchTimeout)
 	defer cancel()
