@@ -115,7 +115,5 @@ if [ "$ENV_NAME" = "prod" ]; then
 fi
 echo ""
 echo "🔄 Next steps:"
-echo "   1. Set up temporary impersonation:"
-echo "      just auth-impersonate"
-echo "   2. Run terraform bootstrap:"
-echo "      cd terraform && terraform apply -var=\"gcp_project_id=$PROJECT_ID\""
+echo "   Create the state bucket as this service account:"
+echo "      cd terraform && GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=$SA_EMAIL terraform apply -var=\"gcp_project_id=$PROJECT_ID\""
