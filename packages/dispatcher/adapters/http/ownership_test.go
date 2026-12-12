@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/andy-esch/desirelines/packages/dispatcher/ports"
@@ -40,16 +41,19 @@ func TestWebhookOwnershipRouting(t *testing.T) {
 			if w.Code != http.StatusOK || primary.PublishedCount() != 1 || rows.PublishedCount() != 1 {
 				t.Fatalf("status=%d primary=%d rows=%d", w.Code, primary.PublishedCount(), rows.PublishedCount())
 			}
-			if calls != 1 || len(admission.CalledWith) != 1 || admission.CalledWith[0] != uid || len(strava.FetchedOwners) != 1 || strava.FetchedOwners[0] != owner {
+			wantOwners := []ports.CredentialOwner{owner}
+			if calls != 1 ||
+				!slices.Equal(admission.CalledWith, []string{uid}) ||
+				!slices.Equal(strava.FetchedOwners, wantOwners) {
 				t.Fatalf("mapping/admission/fetch lost original owner: calls=%d admission=%v fetch=%v", calls, admission.CalledWith, strava.FetchedOwners)
 			}
 			if primary.Published[0].Event.OwnerId != testOwnerID {
 				t.Fatal("provider event owner was replaced by app UID")
 			}
-			if len(primary.ActivityOwners) != 1 || primary.ActivityOwners[0] != owner {
+			if !slices.Equal(primary.ActivityOwners, wantOwners) {
 				t.Fatalf("activity handoff lost original owner: %v", primary.ActivityOwners)
 			}
-			if len(rows.Owners) != 1 || rows.Owners[0] != owner {
+			if !slices.Equal(rows.Owners, wantOwners) {
 				t.Fatalf("analytics row lost original owner: %v", rows.Owners)
 			}
 			assertResolvedDeauthorization(t, h, event, owner, deauth, strava, tokens, admission)
