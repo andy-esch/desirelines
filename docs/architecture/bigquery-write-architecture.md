@@ -40,8 +40,10 @@ Write activities to BigQuery with a **Pub/Sub BigQuery subscription in CDC
 mode**, from a **schema-bound topic whose schema is the activity row itself**
 (the `bq_activity_rows` proto — a second profile generated from the same
 BigQuery table schema as `bq_activities`, which stays as it is because the
-Storage Write API and the Pub/Sub subscription want different encodings). Pub/Sub writes rows directly to BigQuery; there is
-**no subscriber service, no staging table, no MERGE, no DML**.
+Storage Write API and the Pub/Sub subscription want different encodings).
+Pub/Sub writes rows directly to BigQuery. The dispatcher includes the captured
+connection binding for replay in [message attributes](../guides/activity-connection-registry.md#activity-events-and-backfill).
+The direct subscription orders writes using the CDC fields in the body.
 
 Two tables:
 
@@ -157,15 +159,9 @@ originally guessed wrong.
   BigQuery timestamp, which Strava's RFC 3339 already is. So the CDC profile
   declares timestamps as `string` and the producer forwards them untouched —
   unlike the Storage Write profile, which requires int64 micros.
-- **The CDC keys are message body fields**, not attributes.
-  `_CHANGE_SEQUENCE_NUMBER` is hex sections separated by `/`, compared as
-  unsigned numbers. BigQuery keeps the largest per key and *ignores* anything
-  numbering below what that key has already seen, so the number has to be
-  non-decreasing — a section that can move backwards drops writes silently
-  rather than reordering them. Section 2 therefore leads with a change-type
-  rank, so a `DELETE` outranks an `UPSERT` carrying the same `event_time`
-  instead of the two resolving by whichever the dispatcher happened to build
-  first (which would resurrect deleted rows).
+- **CDC ordering.** The [sequence builder](../../packages/dispatcher/adapters/bqrow/row.go)
+  ranks events by Strava's `event_time`, then gives a same-second `DELETE`
+  precedence over an `UPSERT` for the same key.
 - **`photos.urls` must be JSON *text*, not a nested object.** The original note
   here said the opposite. Sending the object BigQuery rejects the whole message
   with `JSON Object: 'urls' is incompatible with BigQuery field 'urls' of type
@@ -175,9 +171,8 @@ originally guessed wrong.
 - **Partial updates are re-fetched, not skipped.** A title-only webhook carries
   no activity payload, and a CDC `UPSERT` replaces the whole row. The row
   publisher re-fetches the activity rather than skipping, so metadata edits
-  reach the table. The fetch is deliberately inside the best-effort block and
-  bounded by its own short timeout, so it cannot enrich the primary envelope or
-  spend the webhook's response budget.
+  reach the table. The extra fetch runs after the primary event is published
+  and shares the webhook deadline.
 - **The table can declare no REQUIRED column but the key.** Under
   `use_topic_schema` Pub/Sub compares the two schemas statically, and every
   proto2 field is `optional`, so a REQUIRED column at any depth is incompatible.
@@ -186,6 +181,8 @@ originally guessed wrong.
 
 ## Known limits
 
+- **Disconnect cleanup.** See the [BigQuery purge limits](../guides/deauthorization-cleanup.md#consumer-behavior)
+  before relying on `activities_live` deletion for reconnect.
 - **Freshness is bounded by Strava's webhook surface.** Strava sends activity
   update events for title, type and privacy changes only. A photo, description
   or gear change with no accompanying edit of those three produces no event, so

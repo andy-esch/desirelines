@@ -39,6 +39,12 @@ PostgreSQL and Firestore use the UID. BigQuery uses the Strava subject. Every
 store gets a cleanup attempt. Conflicts, invalid bindings and store failures
 retry and can reach the DLQ.
 
+The BigQuery cleanup currently attempts a subject-scoped `DELETE` on
+`activities_live`. BigQuery blocks that DML while the table receives CDC streams
+or has unapplied changes. A successful delete also needs protection from
+delayed or replayed upserts before it can serve as a reconnect checkpoint.
+[BigQuery CDC limitations](https://docs.cloud.google.com/bigquery/docs/change-data-capture#limitations)
+
 V1 remains usable after registry removal, including when a store fails or an
 ACK is lost. Desirelines targets cleanup within 48 hours of revocation. See
 [Strava's API Policy §7.4](https://www.strava.com/legal/api_policy).

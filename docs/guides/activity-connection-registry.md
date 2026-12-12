@@ -90,6 +90,12 @@ its captured binding to create, update and delete Pub/Sub messages:
 | `activity_owner_subject` | Captured Strava athlete ID, matching the webhook `owner_id` |
 | `activity_owner_generation` | Captured lookup creation timestamp |
 
+The [analytics row publisher](../../packages/dispatcher/adapters/pubsub/publisher.go)
+also carries these attributes alongside the existing CDC body. They retain the
+owner for replay, including DELETE rows that only carry a key and CDC fields.
+The direct BigQuery subscription consumes the row body. Generation enforcement
+requires a writer that checks the captured binding in its write transaction.
+
 The [writer](../../packages/stravapipe/src/stravapipe/cloudrun/postgres_writer_app.py)
 checks the complete binding against the active registry pair before opening a
 PostgreSQL transaction. An untagged delivery uses the legacy registry routing and

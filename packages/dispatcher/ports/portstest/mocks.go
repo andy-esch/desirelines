@@ -108,33 +108,35 @@ func (m *MockPublisher) PublishedRawActivities() []map[string]any {
 	return result
 }
 
-// MockRawPublisher is a mock implementation of the RawPublisher interface for
+// MockActivityRowPublisher is a mock implementation of the ActivityRowPublisher interface for
 // testing. Safe for concurrent use.
-type MockRawPublisher struct {
+type MockActivityRowPublisher struct {
 	mu sync.Mutex
-	// PublishErr is the error to return from PublishRaw. Set during test setup.
+	// PublishErr is the error to return from PublishActivityRow. Set during test setup.
 	PublishErr error
 	// Published tracks the body of every successfully published message.
 	Published [][]byte
+	Owners    []ports.CredentialOwner
 }
 
-// PublishRaw implements the mock raw publisher.
-func (m *MockRawPublisher) PublishRaw(_ context.Context, data []byte, _ string) error {
+// PublishActivityRow records the row and captured connection.
+func (m *MockActivityRowPublisher) PublishActivityRow(_ context.Context, data []byte, owner ports.CredentialOwner, _ string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.PublishErr == nil {
 		m.Published = append(m.Published, data)
+		m.Owners = append(m.Owners, owner)
 	}
 	return m.PublishErr
 }
 
-// Close implements the RawPublisher interface for MockRawPublisher.
-func (m *MockRawPublisher) Close(_ context.Context) error {
+// Close implements the ActivityRowPublisher interface for MockActivityRowPublisher.
+func (m *MockActivityRowPublisher) Close(_ context.Context) error {
 	return nil
 }
 
 // PublishedCount returns the number of published messages.
-func (m *MockRawPublisher) PublishedCount() int {
+func (m *MockActivityRowPublisher) PublishedCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.Published)
@@ -142,7 +144,7 @@ func (m *MockRawPublisher) PublishedCount() int {
 
 // PublishedBodies returns every published message body parsed as a map, for
 // easy assertion. A body that fails to parse yields a single "_parse_error" key.
-func (m *MockRawPublisher) PublishedBodies() []map[string]any {
+func (m *MockActivityRowPublisher) PublishedBodies() []map[string]any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	result := make([]map[string]any, 0, len(m.Published))

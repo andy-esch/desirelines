@@ -138,20 +138,27 @@ def test_attributes_and_ordering_key_preserved_without_stale_validation_metadata
 
 
 @pytest.mark.parametrize("tagged", [False, True])
-def test_activity_replay_preserves_the_original_ownership(tagged: bool) -> None:
-    attributes = {}
-    if tagged:
-        attributes = {
-            "activity_owner_version": "1",
-            "activity_owner_provider": "strava",
-            "activity_owner_uid": "independent-uid",
-            "activity_owner_subject": "98765",
-            "activity_owner_generation": "2026-12-03T00:00:00.123456789Z",
-        }
-    data = b'{"aspect_type":"delete","object_type":"activity","owner_id":98765}'
-    _, topic, subscription = dlq.destinations("postgres-writer", "dev")
+@pytest.mark.parametrize(
+    ("service", "encoding", "data"),
+    [
+        (
+            "postgres-writer",
+            "JSON",
+            b'{"aspect_type":"delete","object_type":"activity","owner_id":98765}',
+        ),
+        ("activity-rows", "BINARY", PROTOBUF_CDC),
+    ],
+)
+def test_activity_replay_preserves_the_original_ownership(
+    service: str, encoding: str, data: bytes, tagged: bool
+) -> None:
+    fixture_path = (
+        Path(__file__).parents[2] / "schemas/test-fixtures/activity_ownership.json"
+    )
+    attributes = json.loads(fixture_path.read_text()) if tagged else {}
+    _, topic, subscription = dlq.destinations(service, "dev")
     transport = Transport([received(data, attributes=attributes)])
-    assert dlq.replay(transport, topic, subscription, "JSON", dry_run=False) == 1
+    assert dlq.replay(transport, topic, subscription, encoding, dry_run=False) == 1
     assert transport.bodies("publish") == [
         {
             "messages": [

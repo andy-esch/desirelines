@@ -306,7 +306,7 @@ func initDependencies(cfg *config.Config, log *slog.Logger, meter metric.Meter, 
 	// assigning a nil *Publisher straight into the interface field would
 	// produce a non-nil interface and defeat the handler's own nil check.
 	var rowPublisher *pubsub.Publisher
-	var rowPublisherPort ports.RawPublisher
+	var rowPublisherPort ports.ActivityRowPublisher
 	if cfg.ActivityRowPublishEnabled {
 		rowPublisher, err = pubsub.NewPublisher(startupCtx, cfg.GCPProjectID, cfg.GCPPubSubActivityRowsTopicID, log, pubsubHist, tracer)
 		if err != nil {

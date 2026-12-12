@@ -30,8 +30,9 @@ gcloud pubsub subscriptions pull desirelines-activity-rows-dlq-monitoring-<env> 
 - Edit the [source schema](../../schemas/bigquery/activities_full.json); its
   [generator](../../schemas/bigquery/generate_proto.py) derives the relaxed live
   schema used by [Terraform](../../terraform/modules/desirelines/bigquery_subscription.tf).
-- Kill switch: set `dispatcher_activity_row_publish_enabled = false` and
-  redeploy. Nothing reads the table, so stopping is always safe.
+- Set `dispatcher_activity_row_publish_enabled = false` and redeploy to pause
+  new analytics publications. The mirror stops receiving new activity events
+  while PostgreSQL continues serving product reads.
 
 **If still stuck**: [activity-row-publish-failing.md](activity-row-publish-failing.md)
 covers the other half — rows that never left the dispatcher. This alert only

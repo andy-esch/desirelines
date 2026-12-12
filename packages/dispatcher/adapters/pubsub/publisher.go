@@ -159,13 +159,17 @@ func (p *Publisher) Publish(ctx context.Context, enriched *generated.EnrichedEve
 	default:
 		return errors.New("unsupported activity event aspect")
 	}
-	return p.publishEnriched(ctx, enriched, correlationID, map[string]string{
+	return p.publishEnriched(ctx, enriched, correlationID, activityOwnerAttributes(owner))
+}
+
+func activityOwnerAttributes(owner ports.CredentialOwner) map[string]string {
+	return map[string]string{
 		activityOwnerVersionAttribute: "1",
 		"activity_owner_uid":          owner.UID,
 		"activity_owner_provider":     activityconnection.Provider,
 		"activity_owner_subject":      strconv.FormatInt(owner.Subject, 10),
 		"activity_owner_generation":   owner.Generation,
-	})
+	}
 }
 
 func validateCapturedOwner(owner ports.CredentialOwner) error {
@@ -231,16 +235,18 @@ func (p *Publisher) publishEnriched(ctx context.Context, enriched *generated.Enr
 	return nil
 }
 
-// PublishRaw sends data verbatim as the message body, for topics whose
-// consumer defines the wire format. It shares the publish timeout, tracing and metrics.
+// PublishActivityRow preserves the CDC body and carries the captured connection in attributes.
 // Returns ErrPublisherClosed if called after Close.
-func (p *Publisher) PublishRaw(ctx context.Context, data []byte, correlationID string) error {
-	id, err := p.publishBytes(ctx, data, correlationID, nil)
+func (p *Publisher) PublishActivityRow(ctx context.Context, data []byte, owner ports.CredentialOwner, correlationID string) error {
+	if err := validateCapturedOwner(owner); err != nil {
+		return fmt.Errorf("invalid activity row owner: %w", err)
+	}
+	id, err := p.publishBytes(ctx, data, correlationID, activityOwnerAttributes(owner))
 	if err != nil {
 		return err
 	}
 
-	p.logger.Debug("Successfully published raw message to PubSub",
+	p.logger.Debug("Successfully published activity row to PubSub",
 		"message_id", id,
 		"correlation_id", correlationID,
 		"topic", p.topic,

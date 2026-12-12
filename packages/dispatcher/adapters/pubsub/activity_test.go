@@ -24,7 +24,8 @@ func activityForPublishTest() (*generated.EnrichedEvent, ports.CredentialOwner) 
 	}}, owner
 }
 
-func TestPublishActivityCarriesCapturedBinding(t *testing.T) {
+func readActivityAttributeFixture(t *testing.T) map[string]string {
+	t.Helper()
 	path := filepath.Join("..", "..", "..", "..", "schemas", "test-fixtures", "activity_ownership.json")
 	data, readErr := os.ReadFile(path) //nolint:gosec // Repository fixture relative to this test.
 	if readErr != nil {
@@ -34,6 +35,11 @@ func TestPublishActivityCarriesCapturedBinding(t *testing.T) {
 	if err := json.Unmarshal(data, &want); err != nil {
 		t.Fatal(err)
 	}
+	return want
+}
+
+func TestPublishActivityCarriesCapturedBinding(t *testing.T) {
+	want := readActivityAttributeFixture(t)
 	want["correlation_id"], want["dispatcher_received_at_unix_ms"] = "activity-test", "1234"
 
 	for _, aspect := range []generated.AspectType{
@@ -68,6 +74,29 @@ func TestPublishActivityCarriesCapturedBinding(t *testing.T) {
 			entry := json.NewDecoder(&logs)
 			assertPublishLog(t, entry, messages[0].ID, "activity_owner_version", want["activity_owner_version"])
 		})
+	}
+}
+
+func TestPublishActivityRowCarriesCapturedBinding(t *testing.T) {
+	p, server := newTestPublisher(t)
+	_, owner := activityForPublishTest()
+	body := []byte{0, 128, 255} // The publisher treats the serialized row as opaque.
+	ctx := WithWebhookReceivedAt(context.Background(), time.UnixMilli(1234))
+	if err := p.PublishActivityRow(ctx, body, owner, "analytics-test"); err != nil {
+		t.Fatal(err)
+	}
+	owner.Generation = ""
+	if err := p.PublishActivityRow(ctx, body, owner, "analytics-test"); err == nil {
+		t.Fatal("accepted an activity row without a generation")
+	}
+	messages := server.Messages()
+	if len(messages) != 1 || !bytes.Equal(messages[0].Data, body) {
+		t.Fatal("publisher did not preserve the bound activity row")
+	}
+	want := readActivityAttributeFixture(t)
+	want["correlation_id"], want["dispatcher_received_at_unix_ms"] = "analytics-test", "1234"
+	if !maps.Equal(messages[0].Attributes, want) {
+		t.Fatalf("attributes = %v, want %v", messages[0].Attributes, want)
 	}
 }
 

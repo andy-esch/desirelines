@@ -15,6 +15,13 @@ python_tests(
     dependencies=[
         "scripts/ops/check-strava-sports.py:ops0",
         "scripts/ops/count-unstamped-goals.py:ops0",
-        "schemas/test-fixtures:deletion_ownership_fixture",
     ],
+    overrides={
+        "test_dlq_replay.py": {
+            "dependencies": [
+                "schemas/test-fixtures:activity_ownership_fixture",
+                "schemas/test-fixtures:deletion_ownership_fixture",
+            ],
+        },
+    },
 )

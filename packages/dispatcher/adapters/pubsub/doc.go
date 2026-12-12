@@ -1,8 +1,8 @@
 // Package pubsub provides a Google Cloud Pub/Sub adapter for the dispatcher.
 //
 // This adapter implements [ports.Publisher] to publish Strava webhook events
-// to a Pub/Sub topic for downstream processing, and [ports.RawPublisher] for
-// topics whose consumer defines the wire format (see Message Format below).
+// to a Pub/Sub topic for downstream processing, and [ports.ActivityRowPublisher]
+// to send activity rows to the analytics topic.
 //
 // # Basic Usage
 //
@@ -26,10 +26,8 @@
 //   - Data: JSON-serialized webhook event (with string enum values for compatibility)
 //   - Attributes: request tracing and the activity's captured connection binding
 //
-// [Publisher.PublishRaw] sends a body the caller has already serialized,
-// with transport tracing and metrics. It exists for topics
-// where the consumer, not this adapter, dictates the message format — the
-// BigQuery subscription, which reads JSON matched against a table schema.
+// [Publisher.PublishActivityRow] sends a serialized JSON or Protobuf CDC row
+// with the same activity ownership attributes and transport tracing.
 //
 // # Timeouts
 //

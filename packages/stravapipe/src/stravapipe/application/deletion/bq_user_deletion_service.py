@@ -1,7 +1,6 @@
-"""Delete an athlete's BigQuery data on Strava deauthorization.
+"""Submit athlete-scoped BigQuery deletes on Strava deauthorization.
 
-See docs/guides/deauthorization-cleanup.md for policy and retries.
-The live table uses one DML statement per athlete to avoid per-activity CDC deletes.
+See docs/guides/deauthorization-cleanup.md for CDC limits and retries.
 """
 
 from dataclasses import dataclass
@@ -24,13 +23,7 @@ class BQDeletionResult:
 
 
 class BQUserDeletionService:
-    """Delete all BigQuery data for a user on deauthorization.
-
-    Process:
-    1. Delete from activities
-    2. Delete from activities_staging
-    3. Delete from activities_live
-    """
+    """Submit deletes against the athlete's legacy and live analytics tables."""
 
     def __init__(self, client: BigQueryClientWrapper, *, dataset_id: str):
         self._client = client
@@ -42,9 +35,7 @@ class BQUserDeletionService:
     def run(
         self, subject: str, correlation_id: str, event_time: int
     ) -> BQDeletionResult:
-        """Delete all BigQuery data for a user.
-
-        All operations are idempotent — safe to retry on partial failure.
+        """Delete rows matching the captured Strava subject from each table.
 
         Args:
             subject: Strava athlete ID (string)
