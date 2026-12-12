@@ -145,6 +145,12 @@ so their history survived). They come out by hand with `bq rm` when the history
 is no longer wanted. Do not re-add them as Terraform resources — a create would
 be planned against tables that already exist and fail.
 
+## Guarded writer staging
+
+The [dev staging resources](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
+prepare `activities_guarded` and a separate pull queue. Its topic follows the
+shared [activity-row schema revision policy](../runbooks/activity-row-schema-changes.md).
+
 ## What the open questions resolved to
 
 Recorded here because several answers were counter-intuitive and two were

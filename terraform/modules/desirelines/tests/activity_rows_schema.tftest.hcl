@@ -1,5 +1,5 @@
-# Schema/topic/table contracts for bigquery_subscription.tf.
-# Live proof: docs/runbooks/activity-row-schema-changes.md#verify-delivery-and-rollback
+# Schema, table and subscription contracts for analytics ingestion.
+# Native CDC verification: docs/runbooks/activity-row-schema-changes.md#verify-delivery-and-rollback
 mock_provider "google" {}
 mock_provider "google-beta" {}
 mock_provider "external" {
@@ -32,6 +32,14 @@ variables {
 run "dev_preserves_deployed_schema" {
   command = plan
 
+  override_resource {
+    target          = google_pubsub_schema.activity_rows
+    override_during = plan
+    values = {
+      id = "projects/desirelines-test/schemas/activity-rows"
+    }
+  }
+
   assert {
     condition = (
       google_pubsub_schema.activity_rows.name == "desirelines-activity-rows-dev-693d93a6" &&
@@ -56,11 +64,43 @@ run "dev_preserves_deployed_schema" {
 
   assert {
     condition = (
+      google_pubsub_subscription.activities_live_writer.topic == google_pubsub_topic.activity_rows.name &&
+      google_pubsub_topic_iam_member.dispatcher_activity_rows_publisher.topic == google_pubsub_topic.activity_rows.name &&
+      one([
+        for env in google_cloud_run_v2_service.dispatcher.template[0].containers[0].env : env.value
+        if env.name == "GCP_PUBSUB_ACTIVITY_ROWS_TOPIC"
+      ]) == google_pubsub_topic.activity_rows.name &&
       google_pubsub_topic.activity_rows.schema_settings[0].encoding == "BINARY" &&
       coalesce(google_pubsub_topic.activity_rows.schema_settings[0].first_revision_id, "unbounded") == "unbounded" &&
       coalesce(google_pubsub_topic.activity_rows.schema_settings[0].last_revision_id, "unbounded") == "unbounded"
     )
-    error_message = "Binary producers must keep an open schema revision range during rolling deployments."
+    error_message = "Native CDC must keep its publisher, binary topic and open schema revision range."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.activities_guarded[0].table_id == "activities_guarded" &&
+      google_bigquery_table.activities_guarded[0].dataset_id == google_bigquery_table.activities_live.dataset_id &&
+      google_bigquery_table.activities_guarded[0].schema == google_bigquery_table.activities_live.schema &&
+      google_bigquery_table.activities_guarded[0].clustering == google_bigquery_table.activities_live.clustering &&
+      google_bigquery_table.activities_guarded[0].table_constraints == google_bigquery_table.activities_live.table_constraints
+    )
+    error_message = "The guarded table must preserve the analytics schema, primary key and clustering at a distinct table address."
+  }
+
+  assert {
+    condition = (
+      google_pubsub_topic.activity_rows_guarded[0].name != google_pubsub_topic.activity_rows.name &&
+      google_pubsub_topic.activity_rows_guarded[0].schema_settings[0].schema == google_pubsub_schema.activity_rows.id &&
+      google_pubsub_topic.activity_rows_guarded[0].schema_settings[0].encoding == "BINARY" &&
+      google_pubsub_topic.activity_rows_guarded[0].message_retention_duration == "604800s" &&
+      google_pubsub_subscription.activity_rows_guarded[0].topic == google_pubsub_topic.activity_rows_guarded[0].name &&
+      google_pubsub_subscription.activity_rows_guarded[0].message_retention_duration == "604800s" &&
+      google_pubsub_subscription.activity_rows_guarded[0].expiration_policy[0].ttl == "" &&
+      length(google_pubsub_subscription.activity_rows_guarded[0].bigquery_config) == 0 &&
+      length(google_pubsub_subscription.activity_rows_guarded[0].push_config) == 0
+    )
+    error_message = "The guarded pull queue must use a separate binary topic bound to the existing activity-row schema."
   }
 }
 
@@ -87,5 +127,14 @@ run "prod_preserves_deployed_schema" {
       google_bigquery_table.activities_live.table_constraints[0].primary_key[0].columns == tolist(["id"])
     )
     error_message = "Production must preserve table identity, CDC key, clustering and stored deletion protection."
+  }
+
+  assert {
+    condition = (
+      length(google_bigquery_table.activities_guarded) == 0 &&
+      length(google_pubsub_topic.activity_rows_guarded) == 0 &&
+      length(google_pubsub_subscription.activity_rows_guarded) == 0
+    )
+    error_message = "The guarded writer resources are staged in dev only."
   }
 }

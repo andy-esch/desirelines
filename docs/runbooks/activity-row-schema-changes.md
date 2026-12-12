@@ -16,7 +16,7 @@ Run both test suites without cloud credentials: `just tf-test`.
   or adding/removing required/repeated fields. The
   [table allowlist](../../schemas/bigquery/README.md#changing-the-live-schema)
   imposes separate constraints; rejected edits require a migration.
-- Update the table in place. `prevent_destroy` blocks destructive table plans
+- Update `activities_live` in place. `prevent_destroy` blocks destructive plans
   in dev/prod; prod also keeps stored `deletion_protection`. Removing the resource
   block removes the plan guard; neither protection blocks direct API deletion.
   The deployment repository's `.github/scripts/bigquery-schema-guard.js` checks
@@ -26,7 +26,9 @@ Run both test suites without cloud credentials: `just tf-test`.
 
 ## Inspect and adopt
 
-Inspect revisions before and after changes, using the actual topic binding:
+Inspect the revisions on the native topic before and after a change. The
+[guarded dev topic](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
+shares that schema, so verify its binding as part of the dev check.
 
 ```bash
 environment=dev                           # repeat with prod
