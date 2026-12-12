@@ -217,7 +217,7 @@ type Handler struct {
 	secretProvider       ports.SecretProvider
 	publisher            ports.Publisher
 	deauthPublisher      ports.DeauthPublisher
-	rowPublisher         ports.RawPublisher
+	rowPublisher         ports.ActivityRowPublisher
 	stravaClient         ports.StravaClient
 	tokenStore           ports.TokenStore
 	connections          ports.ConnectionResolver
@@ -265,7 +265,7 @@ type HandlerConfig struct {
 	// RowPublisher enables the best-effort second publish of each activity as
 	// a BigQuery CDC row. Nil — the default — disables it entirely; that is
 	// what the feature flag being off looks like from in here.
-	RowPublisher ports.RawPublisher
+	RowPublisher ports.ActivityRowPublisher
 	// RowPublishCounter counts the outcome of every row publish attempt
 	// (published / skipped / error). Optional; nil disables the metric.
 	RowPublishCounter metric.Int64Counter
@@ -1051,7 +1051,7 @@ func (h *Handler) publishActivityRow(ctx context.Context, owner ports.Credential
 		return
 	}
 
-	if err := h.rowPublisher.PublishRaw(ctx, body, correlationID); err != nil {
+	if err := h.rowPublisher.PublishActivityRow(ctx, body, owner, correlationID); err != nil {
 		h.recordRowPublish(ctx, webhook, rowPublishError, rowErrorPublish)
 		h.logger.Error("Activity-row publish failed, ignoring",
 			"correlation_id", correlationID,

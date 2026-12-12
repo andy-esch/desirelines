@@ -28,7 +28,7 @@ var rowPublishTestActivity = []byte(`{"id":12345,"name":"Morning Run","sport_typ
 
 type rowPublishSetup struct {
 	// rowPublisher is what the feature flag controls: nil means off.
-	rowPublisher ports.RawPublisher
+	rowPublisher ports.ActivityRowPublisher
 	rowCounter   *sdkmetric.ManualReader
 	primary      *portstest.MockPublisher
 	strava       *portstest.MockStravaClient
@@ -161,7 +161,7 @@ func TestActivityRowPublish_ChangeTypes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rowPublisher := &portstest.MockRawPublisher{}
+			rowPublisher := &portstest.MockActivityRowPublisher{}
 			setup := &rowPublishSetup{
 				rowPublisher: rowPublisher,
 				primary:      &portstest.MockPublisher{},
@@ -205,7 +205,7 @@ func TestActivityRowPublish_ChangeTypes(t *testing.T) {
 func TestActivityRowPublish_RefetchDoesNotEnrichPrimaryEnvelope(t *testing.T) {
 	primary := &portstest.MockPublisher{}
 	strava := &portstest.MockStravaClient{FetchResult: rowPublishTestActivity}
-	rowPublisher := &portstest.MockRawPublisher{}
+	rowPublisher := &portstest.MockActivityRowPublisher{}
 
 	payload := activityWebhook("update")
 	payload.Updates = map[string]any{"title": "New name"}
@@ -230,7 +230,7 @@ func TestActivityRowPublish_RefetchDoesNotEnrichPrimaryEnvelope(t *testing.T) {
 // The flag is off by default, and off means the handler holds no publisher at
 // all — there is no code path from a webhook to the rows topic.
 func TestActivityRowPublish_DisabledPublishesNothing(t *testing.T) {
-	rowPublisher := &portstest.MockRawPublisher{}
+	rowPublisher := &portstest.MockActivityRowPublisher{}
 	primary := &portstest.MockPublisher{}
 
 	setup := &rowPublishSetup{
@@ -259,29 +259,29 @@ func TestActivityRowPublish_DisabledPublishesNothing(t *testing.T) {
 func TestActivityRowPublish_FailureDoesNotAffectWebhook(t *testing.T) {
 	tests := []struct {
 		name         string
-		rowPublisher ports.RawPublisher
+		rowPublisher ports.ActivityRowPublisher
 		strava       *portstest.MockStravaClient
 	}{
 		{
 			name:         "publish error",
-			rowPublisher: &portstest.MockRawPublisher{PublishErr: errors.New("topic unavailable")},
+			rowPublisher: &portstest.MockActivityRowPublisher{PublishErr: errors.New("topic unavailable")},
 			strava:       &portstest.MockStravaClient{FetchResult: rowPublishTestActivity},
 		},
 		{
 			// Mapping failure: the activity JSON has no id, so no row can be
 			// addressed. The primary publish carries the same payload happily.
 			name:         "unmappable activity payload",
-			rowPublisher: &portstest.MockRawPublisher{},
+			rowPublisher: &portstest.MockActivityRowPublisher{},
 			strava:       &portstest.MockStravaClient{FetchResult: []byte(`{"name":"no id here"}`)},
 		},
 		{
 			name:         "malformed activity payload",
-			rowPublisher: &portstest.MockRawPublisher{},
+			rowPublisher: &portstest.MockActivityRowPublisher{},
 			strava:       &portstest.MockStravaClient{FetchResult: []byte(`{"id":`)},
 		},
 		{
 			name:         "publisher panics",
-			rowPublisher: panicRawPublisher{},
+			rowPublisher: panicActivityRowPublisher{},
 			strava:       &portstest.MockStravaClient{FetchResult: rowPublishTestActivity},
 		},
 	}
@@ -308,17 +308,17 @@ func TestActivityRowPublish_FailureDoesNotAffectWebhook(t *testing.T) {
 	}
 }
 
-// panicRawPublisher is the worst case the recover() in publishActivityRow
+// panicActivityRowPublisher is the worst case the recover() in publishActivityRow
 // exists for: a publisher that blows up after the webhook has already been
 // handled successfully.
-type panicRawPublisher struct{}
+type panicActivityRowPublisher struct{}
 
-func (panicRawPublisher) PublishRaw(context.Context, []byte, string) error {
+func (panicActivityRowPublisher) PublishActivityRow(context.Context, []byte, ports.CredentialOwner, string) error {
 	//nolint:forbidigo // panicking IS the behavior under test; the handler must survive it
 	panic("publisher exploded")
 }
 
-func (panicRawPublisher) Close(context.Context) error { return nil }
+func (panicActivityRowPublisher) Close(context.Context) error { return nil }
 
 // Every activity event records exactly one row-publish outcome, so the counter
 // can be read as "what happened to the rows we owed BigQuery".
@@ -327,14 +327,14 @@ func TestActivityRowPublish_RecordsOutcome(t *testing.T) {
 		name         string
 		payload      webhookproto.StravaWebhookJSON
 		stravaErr    error
-		rowPublisher ports.RawPublisher
+		rowPublisher ports.ActivityRowPublisher
 		wantResult   string
 		wantDetail   string
 	}{
 		{
 			name:         "published",
 			payload:      activityWebhook("create"),
-			rowPublisher: &portstest.MockRawPublisher{},
+			rowPublisher: &portstest.MockActivityRowPublisher{},
 			wantResult:   rowPublishPublished,
 			wantDetail:   bqrow.ChangeTypeUpsert,
 		},
@@ -346,7 +346,7 @@ func TestActivityRowPublish_RecordsOutcome(t *testing.T) {
 				return p
 			}(),
 			stravaErr:    ports.ErrActivityNotFound,
-			rowPublisher: &portstest.MockRawPublisher{},
+			rowPublisher: &portstest.MockActivityRowPublisher{},
 			wantResult:   rowPublishSkipped,
 			wantDetail:   rowSkipNoActivity,
 		},
@@ -361,7 +361,7 @@ func TestActivityRowPublish_RecordsOutcome(t *testing.T) {
 				return p
 			}(),
 			stravaErr:    ports.ErrTokenNotFound,
-			rowPublisher: &portstest.MockRawPublisher{},
+			rowPublisher: &portstest.MockActivityRowPublisher{},
 			wantResult:   rowPublishSkipped,
 			wantDetail:   rowSkipNoTokens,
 		},
@@ -376,7 +376,7 @@ func TestActivityRowPublish_RecordsOutcome(t *testing.T) {
 				return p
 			}(),
 			stravaErr:    fmt.Errorf("proactive token refresh failed: %w", ports.ErrStravaAuthFailed),
-			rowPublisher: &portstest.MockRawPublisher{},
+			rowPublisher: &portstest.MockActivityRowPublisher{},
 			wantResult:   rowPublishSkipped,
 			wantDetail:   rowSkipAuthRevoked,
 		},
@@ -392,14 +392,14 @@ func TestActivityRowPublish_RecordsOutcome(t *testing.T) {
 				return p
 			}(),
 			stravaErr:    errors.New("strava api unavailable"),
-			rowPublisher: &portstest.MockRawPublisher{},
+			rowPublisher: &portstest.MockActivityRowPublisher{},
 			wantResult:   rowPublishError,
 			wantDetail:   rowErrorRefetch,
 		},
 		{
 			name:         "error",
 			payload:      activityWebhook("create"),
-			rowPublisher: &portstest.MockRawPublisher{PublishErr: errors.New("topic unavailable")},
+			rowPublisher: &portstest.MockActivityRowPublisher{PublishErr: errors.New("topic unavailable")},
 			wantResult:   rowPublishError,
 			wantDetail:   rowErrorPublish,
 		},
@@ -483,7 +483,7 @@ func TestActivityRowPublish_RefetchIsBounded(t *testing.T) {
 	t.Run("fetch gets its own deadline, not the request budget", func(t *testing.T) {
 		strava := &portstest.MockStravaClient{FetchResult: rowPublishTestActivity}
 		setup := &rowPublishSetup{
-			rowPublisher: &portstest.MockRawPublisher{},
+			rowPublisher: &portstest.MockActivityRowPublisher{},
 			primary:      &portstest.MockPublisher{},
 			strava:       strava,
 		}
@@ -506,7 +506,7 @@ func TestActivityRowPublish_RefetchIsBounded(t *testing.T) {
 
 	t.Run("a slow Strava is cut off and does not delay the response", func(t *testing.T) {
 		primary := &portstest.MockPublisher{}
-		rowPublisher := &portstest.MockRawPublisher{}
+		rowPublisher := &portstest.MockActivityRowPublisher{}
 		setup := &rowPublishSetup{
 			rowPublisher: rowPublisher,
 			primary:      primary,
@@ -543,7 +543,7 @@ func TestActivityRowPublish_RefetchIsBounded(t *testing.T) {
 func TestActivityRowPublish_EncodingIsSelectable(t *testing.T) {
 	publishOne := func(t *testing.T, enc bqrow.Encoding) []byte {
 		t.Helper()
-		rowPublisher := &portstest.MockRawPublisher{}
+		rowPublisher := &portstest.MockActivityRowPublisher{}
 		setup := &rowPublishSetup{
 			rowPublisher: rowPublisher,
 			primary:      &portstest.MockPublisher{},

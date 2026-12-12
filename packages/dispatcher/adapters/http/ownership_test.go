@@ -30,7 +30,7 @@ func TestWebhookOwnershipRouting(t *testing.T) {
 				r.UID, r.Provenance, r.BootstrapID = uid, "oauth", ""
 				return r, nil
 			}}
-			rows := &portstest.MockRawPublisher{}
+			rows := &portstest.MockActivityRowPublisher{}
 			h := NewHandler(primary, deauth, &portstest.MockSecretProvider{}, strava, tokens, resolver, admission, gcplog.NewNoOpLogger(), &HandlerConfig{RowPublisher: rows})
 			owner := ports.CredentialOwner{UID: uid, Subject: testOwnerID, Generation: portstest.FixtureGeneration}
 			// Metadata-only update exercises the secondary fetch after primary publish.
@@ -48,6 +48,9 @@ func TestWebhookOwnershipRouting(t *testing.T) {
 			}
 			if len(primary.ActivityOwners) != 1 || primary.ActivityOwners[0] != owner {
 				t.Fatalf("activity handoff lost original owner: %v", primary.ActivityOwners)
+			}
+			if len(rows.Owners) != 1 || rows.Owners[0] != owner {
+				t.Fatalf("analytics row lost original owner: %v", rows.Owners)
 			}
 			assertResolvedDeauthorization(t, h, event, owner, deauth, strava, tokens, admission)
 		})

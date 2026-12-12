@@ -67,7 +67,7 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 			if err := p.PublishDeauth(ctx, enriched, owner, "confirmed-grant"); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.PublishRaw(ctx, []byte("raw-body"), "raw"); err != nil {
+			if err := p.PublishActivityRow(ctx, []byte("raw-body"), owner, "row"); err != nil {
 				t.Fatal(err)
 			}
 			messages := server.Messages()
@@ -97,7 +97,7 @@ func TestPublishDeauthBindsOwnerWithoutChangingBody(t *testing.T) {
 			assertPublishLog(t, decoder, messages[0].ID, "deletion_owner_version", want["deletion_owner_version"])
 			for key := range messages[1].Attributes {
 				if strings.HasPrefix(key, "deletion_owner_") {
-					t.Fatalf("ownership leaked to raw publication: %s", key)
+					t.Fatalf("deauth metadata leaked to activity row: %s", key)
 				}
 			}
 		})
