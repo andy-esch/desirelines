@@ -53,6 +53,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          # The secret scan reads every commit.
+          fetch-depth: 0
 
       # --- Fast checks first (fail fast) ---
 
@@ -94,7 +97,7 @@ jobs:
       - name: Check proto breaking changes
         if: github.event_name == 'pull_request'
         run: |
-          git fetch origin main:main --depth=1
+          git fetch origin main:main
           just proto-breaking
 
       # --- Slow check last (~4 min) ---
@@ -104,6 +107,13 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.work.sum
+
+      # Keep the version in step with .pre-commit-config.yaml.
+      - name: Install gitleaks
+        run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
+
+      - name: Scan commits for secrets
+        run: just secrets-check
 
       - name: Set up Python
         uses: actions/setup-python@v7

@@ -137,6 +137,17 @@
     },
     {
       "customType": "regex",
+      "description": "Track gitleaks in CI and in the pre-commit hook together, so both scan with the same rules. The shared dependency name puts both bumps in one PR.",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/", "/^\\.pre-commit-config\\.yaml$/"],
+      "matchStrings": [
+        "go install github\\.com/zricethezav/gitleaks/v8@(?<currentValue>v[0-9.]+)",
+        "repo: https://github\\.com/gitleaks/gitleaks\\s+rev: (?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "gitleaks/gitleaks",
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
       "description": "Track the pinned govulncheck CI installs for the Go vulnerability gate; github-actions does not extract versions from go install commands.",
       "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
       "matchStrings": ["go install golang\\.org/x/vuln/cmd/govulncheck@(?<currentValue>v[0-9.]+)"],

@@ -39,6 +39,12 @@ repos:
     exclude: /generated/
     types: [file]
 
+# Secret scanning. Keep the version in step with CI's gitleaks install.
+- repo: https://github.com/gitleaks/gitleaks
+  rev: v8.30.1
+  hooks:
+  - id: gitleaks
+
 # Terraform validation and formatting
 - repo: https://github.com/antonbabenko/pre-commit-terraform
   rev: v1.96.3
