@@ -145,6 +145,14 @@ so their history survived). They come out by hand with `bq rm` when the history
 is no longer wanted. Do not re-add them as Terraform resources — a create would
 be planned against tables that already exist and fail.
 
+## Guarded writer staging
+
+The [dev module](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
+defines the `activities_guarded` table with the live row schema and stages a
+separate Protobuf topic and pull subscription. Both retain messages for seven
+days. Topic retention lets a later subscription seek back to those publications.
+The writer's identity, delivery and replay gates belong to the handoff stage.
+
 ## What the open questions resolved to
 
 Recorded here because several answers were counter-intuitive and two were

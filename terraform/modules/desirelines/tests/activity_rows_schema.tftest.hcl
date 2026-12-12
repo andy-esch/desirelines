@@ -1,4 +1,4 @@
-# Schema/topic/table contracts for bigquery_subscription.tf.
+# Schema, table and subscription contracts for analytics ingestion.
 # Live proof: docs/runbooks/activity-row-schema-changes.md#verify-delivery-and-rollback
 mock_provider "google" {}
 mock_provider "google-beta" {}
@@ -62,6 +62,31 @@ run "dev_preserves_deployed_schema" {
     )
     error_message = "Binary producers must keep an open schema revision range during rolling deployments."
   }
+
+  assert {
+    condition = (
+      google_bigquery_table.activities_guarded[0].table_id == "activities_guarded" &&
+      google_bigquery_table.activities_guarded[0].dataset_id == google_bigquery_table.activities_live.dataset_id &&
+      google_bigquery_table.activities_guarded[0].schema == google_bigquery_table.activities_live.schema &&
+      google_bigquery_table.activities_guarded[0].clustering == tolist(["id"]) &&
+      google_bigquery_table.activities_guarded[0].table_constraints[0].primary_key[0].columns == tolist(["id"])
+    )
+    error_message = "The guarded table must preserve the analytics schema, primary key and clustering at a distinct table address."
+  }
+
+  assert {
+    condition = (
+      google_pubsub_topic.activity_rows_guarded[0].name != google_pubsub_topic.activity_rows.name &&
+      google_pubsub_topic.activity_rows_guarded[0].schema_settings[0].encoding == "BINARY" &&
+      google_pubsub_topic.activity_rows_guarded[0].message_retention_duration == "604800s" &&
+      google_pubsub_subscription.activity_rows_guarded[0].topic == google_pubsub_topic.activity_rows_guarded[0].name &&
+      google_pubsub_subscription.activity_rows_guarded[0].message_retention_duration == "604800s" &&
+      google_pubsub_subscription.activity_rows_guarded[0].expiration_policy[0].ttl == "" &&
+      length(google_pubsub_subscription.activity_rows_guarded[0].bigquery_config) == 0 &&
+      length(google_pubsub_subscription.activity_rows_guarded[0].push_config) == 0
+    )
+    error_message = "The guarded transport must be a separate binary topic with a durable pull subscription."
+  }
 }
 
 run "prod_preserves_deployed_schema" {
@@ -87,5 +112,14 @@ run "prod_preserves_deployed_schema" {
       google_bigquery_table.activities_live.table_constraints[0].primary_key[0].columns == tolist(["id"])
     )
     error_message = "Production must preserve table identity, CDC key, clustering and stored deletion protection."
+  }
+
+  assert {
+    condition = (
+      length(google_bigquery_table.activities_guarded) == 0 &&
+      length(google_pubsub_topic.activity_rows_guarded) == 0 &&
+      length(google_pubsub_subscription.activity_rows_guarded) == 0
+    )
+    error_message = "The guarded writer resources are staged in dev only."
   }
 }
