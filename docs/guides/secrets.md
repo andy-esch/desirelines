@@ -112,6 +112,8 @@ infisical run --env=local -- your-command
 
 ## Rotating Secrets
 
+If a secret was committed to Git, also follow [Secret scanning](./ci.md#secret-scanning).
+
 ### Strava Credentials
 
 1. Generate new credentials in Strava API settings

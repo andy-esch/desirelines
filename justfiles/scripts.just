@@ -67,6 +67,11 @@ planning-refs-check:
     fi
     echo "✅ No private planning references"
 
+# Scan every commit on this branch for secrets. For what to do about a finding,
+# see "Secret scanning" in docs/guides/ci.md. Redacted because CI logs are public.
+secrets-check:
+    @go run github.com/betterleaks/betterleaks@v1.10.1 git --config .betterleaks.toml --log-opts=HEAD --redact --verbose --legacy-print --no-banner
+
 ci-typecheck:
     pants check scripts/ci::
 
