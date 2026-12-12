@@ -147,11 +147,9 @@ be planned against tables that already exist and fail.
 
 ## Guarded writer staging
 
-The [dev module](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
-defines the `activities_guarded` table with the live row schema and stages a
-separate Protobuf topic and pull subscription. Both retain messages for seven
-days. Topic retention lets a later subscription seek back to those publications.
-The writer's identity, delivery and replay gates belong to the handoff stage.
+The [dev staging resources](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
+prepare `activities_guarded` and a separate pull queue. Its topic follows the
+shared [activity-row schema revision policy](../runbooks/activity-row-schema-changes.md).
 
 ## What the open questions resolved to
 
