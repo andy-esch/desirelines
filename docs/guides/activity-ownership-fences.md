@@ -66,5 +66,10 @@ cleanup under the writer role.
 
 [V0020](../../schemas/database/migrations/V0020__prepare_activity_connection_generations.sql)
 prepares an empty, private table keyed by source and provider subject. It stores
-the app UID and exact Firestore generation. A later release will provision
-bindings and enforce them in the activity transaction.
+the app UID and exact Firestore generation.
+[V0021](../../schemas/database/migrations/V0021__stage_activity_connection_fence.sql)
+stages the transaction guard and scoped purge for the migration owner. Both use
+Read Committed and take the connection lock before activity locks. A purge closes
+the binding and removes its activities and owned fences atomically. Ambiguous
+mappings require reconciliation. Runtime grants, binding provisioning and
+enforcement follow in later releases.
