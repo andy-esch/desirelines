@@ -107,7 +107,7 @@
     },
     "workout": {
       "displayName": "Workout",
-      "stravaTypes": ["WeightTraining", "Crossfit", "Workout", "Pilates", "Elliptical", "StairStepper", "HIIT", "HighIntensityIntervalTraining"],
+      "stravaTypes": ["WeightTraining", "Crossfit", "Workout", "Pilates", "Elliptical", "StairStepper", "HIIT", "HighIntensityIntervalTraining", "Dance", "PhysicalTherapy", "HybridRacing"],
       "excludedTypes": [],
       "primaryMetric": "time_minutes",
       "metrics": ["time_minutes", "activities", "activity_ids"],
@@ -119,7 +119,7 @@
     },
     "watersports": {
       "displayName": "Water Sports",
-      "stravaTypes": ["Rowing", "Kayaking", "Canoeing", "StandUpPaddling", "Surfing", "Kitesurfing", "Windsurfing", "Sailing", "VirtualRow"],
+      "stravaTypes": ["Rowing", "Kayaking", "Canoeing", "StandUpPaddling", "Surfing", "Kitesurf", "Windsurf", "Sail", "VirtualRow"],
       "excludedTypes": [],
       "primaryMetric": "distance_meters",
       "metrics": ["distance_meters", "time_minutes", "activities", "activity_ids"],
