@@ -75,8 +75,8 @@ just proto-check-backend # Regenerate the Go and Python protobuf code and diff i
 - No commit on the branch contains a secret (see [Secret scanning](#secret-scanning))
 - Internal Markdown links (relative paths and anchors) resolve. External links are checked weekly by `links.yml` instead, so an outside site's outage can't block a merge.
 
-CI pins `actionlint` and `gitleaks`, with Renovate custom managers for their
-`go install` versions. For the workflow check alone, run `just workflow-lint` locally.
+CI pins actionlint, with a Renovate custom manager for its `go install`
+version. For this workflow check alone, run `just workflow-lint` locally.
 
 Release tooling in `scripts/ci/` is also tested, linted and type-checked in the
 Python job. Its tests use temporary Git repositories and GitHub/registry stubs, covering
@@ -95,15 +95,15 @@ just proto-gen-backend # Regenerate the Go and Python protobuf code
 
 #### Secret scanning
 
-`gitleaks` reads every commit on the branch, because a secret pushed to this
+`betterleaks` reads every commit on the branch, because a secret pushed to this
 public repo stays exposed after it is deleted. The [pre-commit hook](#pre-commit-hooks)
 checks staged changes the same way. When either one finds something:
 
 - **A real secret, already pushed:** [rotate it](./secrets.md#rotating-secrets)
-  first, then add the finding's fingerprint to `.gitleaksignore`.
+  first, then add the finding's fingerprint to `.betterleaksignore`.
 - **A real secret, not pushed:** remove it from the commit.
 - **Not a secret:** use an obviously fake value, or add the fingerprint to
-  `.gitleaksignore` with the reason.
+  `.betterleaksignore` with the reason.
 
 ### 2. Python
 
@@ -482,7 +482,7 @@ pre-commit run --all-files
 - Python: `ruff` (lint + format)
 - JavaScript: `prettier`, `oxlint`
 - Terraform: `terraform_fmt`, `terraform_validate`
-- Secrets: `gitleaks`
+- Secrets: `betterleaks`
 - General: trailing whitespace, YAML/JSON validation
 
 See `.pre-commit-config.yaml` for full configuration.

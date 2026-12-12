@@ -1,0 +1,15 @@
+# Rules for the pre-commit hook and `just secrets-check`. See "Secret scanning"
+# in docs/guides/ci.md.
+
+[extend]
+useDefault = true
+
+# The built-in rule also flags placeholders such as "user:pass@localhost". Skip a
+# match (filter returns true) unless the host has a dot and the password has at
+# least 8 characters and is not "password", a $VARIABLE or <password>.
+[[rules]]
+id = "generic-credential-uri"
+filter = '''
+let host = filter.findMatch(finding["match"], `@[^/?]*`);
+!(host contains ".") || filter.matchesAny(finding["secret"], [`^.{0,7}$`, `(?i)^password$`, `[$<{]`])
+'''

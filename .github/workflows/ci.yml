@@ -107,9 +107,6 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.work.sum
 
-      - name: Install gitleaks
-        run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
-
       - name: Scan commits for secrets
         run: just secrets-check
 

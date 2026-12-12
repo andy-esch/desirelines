@@ -39,11 +39,12 @@ repos:
     exclude: /generated/
     types: [file]
 
-# Secret scanning (Renovate keeps this version in step with CI)
-- repo: https://github.com/gitleaks/gitleaks
-  rev: v8.30.1
+# Secret scanning (Renovate keeps this version in step with `just secrets-check`)
+- repo: https://github.com/betterleaks/betterleaks
+  rev: v1.10.1
   hooks:
-  - id: gitleaks
+  - id: betterleaks
+    args: [--config, .betterleaks.toml, --legacy-print] # prints the fingerprint
 
 # Terraform validation and formatting
 - repo: https://github.com/antonbabenko/pre-commit-terraform
