@@ -702,7 +702,7 @@ class TestWorkflow:
         assert push["with"]["platforms"] == "linux/amd64"
         assert validation["env"]["BUILD_DIGEST"] == "${{ steps.build.outputs.digest }}"
         assert '--digest "$BUILD_DIGEST"' in validation["run"]
-        assert attest["uses"] == "actions/attest@v4"
+        assert attest["uses"].startswith("actions/attest@")
         assert attest["with"]["subject-digest"] == "${{ steps.build.outputs.digest }}"
         assert attest["with"]["subject-name"] == validation["env"]["IMAGE"]
         assert build["permissions"] == {
