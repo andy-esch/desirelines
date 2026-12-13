@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 
-# Complete Environment Bootstrap Script
+# Bootstrap a GCP project for Terraform: APIs, the Terraform service account and
+# the state bucket. The desirelines-deploy repo deploys everything else.
 # Prerequisites: Set your gcloud project to match the environment first
 # Usage:
 #   gcloud config set project desirelines-<environment>
-#   ./scripts/bootstrap-environment.sh <environment>
+#   ./scripts/ops/setup/bootstrap-environment.sh <environment>
 # Example:
 #   gcloud config set project desirelines-dev
-#   ./scripts/bootstrap-environment.sh dev
+#   ./scripts/ops/setup/bootstrap-environment.sh dev
 
 set -euo pipefail
 
@@ -30,9 +31,8 @@ PROJECT_ID="desirelines-$ENV_NAME"
 SA_NAME="terraform-desirelines"
 SA_EMAIL="$SA_NAME@$PROJECT_ID.iam.gserviceaccount.com"
 
-echo "🚀 Bootstrapping complete $ENV_NAME environment for desirelines"
+echo "🚀 Bootstrapping $ENV_NAME environment for desirelines"
 echo "   Project: $PROJECT_ID"
-echo "   This will take 5-10 minutes..."
 echo ""
 
 # =============================================================================
@@ -71,20 +71,17 @@ fi
 echo "✅ Prerequisites validated"
 
 # =============================================================================
-# Step 2: Create Terraform Service Account
+# Step 2: Enable APIs and create the Terraform service account
 # =============================================================================
 echo ""
-echo "2️⃣ Creating terraform service account..."
+echo "2️⃣ Enabling APIs and creating the Terraform service account..."
 
-# Enable all required APIs
-echo "   Enabling required APIs..."
+# Terraform needs iamcredentials to impersonate the service account.
 gcloud services enable \
   iam.googleapis.com \
+  iamcredentials.googleapis.com \
   cloudresourcemanager.googleapis.com \
   artifactregistry.googleapis.com \
-  cloudfunctions.googleapis.com \
-  cloudbuild.googleapis.com \
-  eventarc.googleapis.com \
   run.googleapis.com \
   pubsub.googleapis.com \
   bigquery.googleapis.com \
@@ -92,177 +89,36 @@ gcloud services enable \
   storage.googleapis.com \
   --quiet
 
-# Create service account
-echo "   Creating service account: $SA_EMAIL"
-if gcloud iam service-accounts describe "$SA_EMAIL" >/dev/null 2>&1; then
-  echo "   ✅ Service account already exists"
-else
-  echo "   Creating new service account..."
-  if gcloud iam service-accounts create "$SA_NAME" \
-    --display-name="Terraform Desirelines $ENV_NAME Environment" \
-    --description="Service account for managing Terraform infrastructure in $ENV_NAME environment"; then
-    echo "   ✅ Service account created successfully"
-  else
-    echo "   ❌ Error: Failed to create service account $SA_EMAIL"
-    echo "   Please check permissions and try again"
-    exit 1
-  fi
-fi
-
-# Grant project-level roles
-for role in \
-  "roles/artifactregistry.admin" \
-  "roles/bigquery.admin" \
-  "roles/cloudfunctions.admin" \
-  "roles/pubsub.admin" \
-  "roles/iam.serviceAccountAdmin" \
-  "roles/resourcemanager.projectIamAdmin" \
-  "roles/editor" \
-  "roles/secretmanager.admin"; do
-  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-    --member="serviceAccount:$SA_EMAIL" \
-    --role="$role" --quiet
-done
-
-# Grant impersonation permissions
-CURRENT_USER=$(gcloud config get-value account)
-echo "   Granting impersonation permissions to $CURRENT_USER"
-
-echo "     Adding roles/iam.serviceAccountTokenCreator..."
-if gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
-  --member="user:$CURRENT_USER" \
-  --role="roles/iam.serviceAccountTokenCreator"; then
-  echo "     ✅ serviceAccountTokenCreator granted"
-else
-  echo "     ❌ Failed to grant serviceAccountTokenCreator"
-  exit 1
-fi
-
-echo "     Adding roles/iam.serviceAccountUser..."
-if gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
-  --member="user:$CURRENT_USER" \
-  --role="roles/iam.serviceAccountUser"; then
-  echo "     ✅ serviceAccountUser granted"
-else
-  echo "     ❌ Failed to grant serviceAccountUser"
-  exit 1
-fi
-
-# Grant cross-project permissions for prod environment
-if [ "$ENV_NAME" = "prod" ]; then
-  echo "   Setting up cross-project permissions..."
-  echo "     Granting read access to dev project resources..."
-
-  # Grant read access to dev project for Terraform state and function sources
-  # Need both bucket metadata (bucketViewer) and object access (objectViewer)
-  gcloud projects add-iam-policy-binding "desirelines-dev" \
-    --member="serviceAccount:$SA_EMAIL" \
-    --role="roles/storage.bucketViewer" || echo "     ⚠️  Warning: Could not grant bucket read access"
-
-  gcloud projects add-iam-policy-binding "desirelines-dev" \
-    --member="serviceAccount:$SA_EMAIL" \
-    --role="roles/storage.objectViewer" || echo "     ⚠️  Warning: Could not grant object read access"
-
-  # Grant Cloud Functions service account access to dev function sources
-  PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format="value(projectNumber)")
-  CF_SERVICE_ACCOUNT="service-$PROJECT_NUMBER@gcf-admin-robot.iam.gserviceaccount.com"
-  echo "     Granting Cloud Functions service ($CF_SERVICE_ACCOUNT) access to dev function sources..."
-  if gcloud projects add-iam-policy-binding "desirelines-dev" \
-    --member="serviceAccount:$CF_SERVICE_ACCOUNT" \
-    --role="roles/storage.objectViewer"; then
-    echo "     ✅ Cloud Functions service granted object read access to dev project"
-  else
-    echo "     ❌ Failed to grant CF service object read access to dev project"
-    echo "     You may need to run this manually:"
-    echo "     gcloud projects add-iam-policy-binding desirelines-dev \\"
-    echo "       --member=\"serviceAccount:$CF_SERVICE_ACCOUNT\" \\"
-    echo "       --role=\"roles/storage.objectViewer\""
-    exit 1
-  fi
-
-  echo "     ✅ Cross-project read permissions configured"
-fi
-
-echo "✅ Terraform service account created with proper permissions"
+"$(dirname "${BASH_SOURCE[0]}")/bootstrap-terraform-sa.sh" "$ENV_NAME"
 
 # =============================================================================
-# Step 3: Set up authentication and create state bucket
+# Step 3: Create the state bucket
 # =============================================================================
 echo ""
-echo "3️⃣ Setting up authentication and terraform state..."
+echo "3️⃣ Creating the Terraform state bucket..."
 
-# Set up impersonation
-echo "   Setting up service account impersonation..."
-if gcloud auth application-default print-access-token >/dev/null 2>&1; then
-  echo "   ✅ Authentication already configured"
-else
-  echo "   ⚠️  Please configure impersonation manually:"
-  echo "      just auth-impersonate"
-  echo "   This sets temporary impersonation (recommended over permanent application default credentials)"
+# Terraform uses application default credentials and ignores the impersonation that
+# `just auth-impersonate` sets for gcloud. With this variable it acts as the service
+# account or fails, so it can't create resources under a personal account.
+export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$SA_EMAIL"
+if ! gcloud auth application-default print-access-token >/dev/null 2>&1; then
+  echo "❌ Error: Terraform needs application default credentials"
+  echo "   Run: gcloud auth application-default login"
   exit 1
 fi
+echo "   ✅ Terraform will run as $SA_EMAIL"
 
-# Create terraform state bucket
+APPLY_ARGS=(-var="gcp_project_id=$PROJECT_ID")
+if [ "$ENV_NAME" != "prod" ]; then
+  # Prod omits this, so Terraform shows its plan and waits for a typed "yes".
+  APPLY_ARGS+=(-auto-approve)
+fi
 cd terraform
 terraform init
-terraform apply -var="gcp_project_id=$PROJECT_ID" -auto-approve
+terraform apply "${APPLY_ARGS[@]}"
 cd ..
 
 echo "✅ Terraform state bucket created"
-
-# =============================================================================
-# Step 4: Verify Infisical secrets configuration
-# =============================================================================
-echo ""
-echo "4️⃣ Verifying secrets configuration..."
-
-# Secrets are managed in Infisical and synced to GCP Secret Manager.
-# Terraform will create the secret containers; Infisical populates the values.
-# See docs/guides/secrets.md for setup instructions.
-
-echo "   Secrets are managed via Infisical."
-echo "   Ensure the following before proceeding:"
-echo "   1. Infisical project has secrets in /backend/secrets for $ENV_NAME environment"
-echo "   2. GCP Secret Manager sync is configured in Infisical"
-echo ""
-echo "   See docs/guides/secrets.md for details."
-echo ""
-read -p "Have you configured Infisical secrets for $ENV_NAME? (y/N): " -r </dev/tty
-if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-  echo "❌ Please configure Infisical secrets first, then re-run this script."
-  exit 1
-fi
-
-echo "✅ Secrets configuration verified"
-
-# =============================================================================
-# Step 5: Package functions (skip for local environment)
-# =============================================================================
-echo ""
-
-if [[ "$ENV_NAME" == "local" ]]; then
-  echo "5️⃣ Skipping function packaging (local environment)"
-  echo "   Functions will run locally in Docker containers"
-  CURRENT_SHA="local-dev"
-else
-  echo "5️⃣ Packaging functions..."
-  pants package functions::
-  CURRENT_SHA=$(git rev-parse --short HEAD)
-  echo "✅ Functions packaged with SHA: $CURRENT_SHA"
-fi
-
-# =============================================================================
-# Step 6: Deploy infrastructure
-# =============================================================================
-echo ""
-echo "6️⃣ Deploying infrastructure..."
-
-cd "terraform/environments/$ENV_NAME"
-terraform init -backend-config="bucket=$PROJECT_ID-terraform-state"
-terraform apply -var="function_source_tag=$CURRENT_SHA" -auto-approve
-cd ../../..
-
-echo "✅ Infrastructure deployed"
 
 # =============================================================================
 # Summary
@@ -273,15 +129,9 @@ echo ""
 echo "📋 Summary:"
 echo "   Project: $PROJECT_ID"
 echo "   Terraform SA: $SA_EMAIL"
-echo "   Function SHA: $CURRENT_SHA"
 echo "   State bucket: $PROJECT_ID-terraform-state"
 echo ""
-echo "🔄 Next steps:"
-echo "   • Test the webhook endpoint"
-echo "   • Verify BigQuery datasets were created"
-echo "   • Check Cloud Functions are deployed"
-echo ""
-echo "⚡ To deploy updates:"
-echo "   pants package functions::"
-echo "   cd terraform/environments/$ENV_NAME"
-echo "   terraform apply -var=\"function_source_tag=\$(git rev-parse --short HEAD)\""
+echo "🔄 Next steps (see docs/guides/bootstrap.md):"
+echo "   1. Set up the Infisical secrets for $ENV_NAME and their sync to GCP"
+echo "   2. Build and publish images: just build-publish"
+echo "   3. Deploy the infrastructure from the desirelines-deploy repo"

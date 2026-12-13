@@ -1,5 +1,10 @@
 shell_sources()
 
+files(
+    name="gcp_env_fixture",
+    sources=["_gcp_env.sh"],
+)
+
 python_sources(
     name="ops0",
 )

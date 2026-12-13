@@ -22,7 +22,14 @@ This guide shows how to bootstrap a complete desirelines environment (dev or pro
    - Configure GCP Secret Manager sync in Infisical dashboard
    - See [secrets.md](./secrets.md) for details
 
-## One-Command Bootstrap
+4. **Sign in to Google Cloud** (manual):
+
+   ```bash
+   gcloud config set project desirelines-dev
+   gcloud auth application-default login  # used by Terraform
+   ```
+
+## Bootstrap the Project
 
 ```bash
 ./scripts/ops/setup/bootstrap-environment.sh dev
@@ -31,12 +38,20 @@ This guide shows how to bootstrap a complete desirelines environment (dev or pro
 The script will:
 
 1. Validate prerequisites (project exists, billing enabled)
-2. Create terraform service account with required permissions
-3. Set up authentication and impersonation
-4. Create terraform state bucket
-5. Verify Infisical secrets are configured
-6. Build and publish Docker images
-7. Deploy complete infrastructure
+2. Create the Terraform service account and grant its permissions
+3. Create the Terraform state bucket, running Terraform as that service account.
+   For prod, Terraform shows its plan and waits for you to type `yes`.
+
+Then publish the images and deploy everything else:
+
+```bash
+just build-publish
+
+# From the desirelines-deploy repo
+cd desirelines-deploy/environments/dev
+terraform init
+infisical run --env=dev --path=/ci/deploy -- terraform apply
+```
 
 ## What Gets Created
 
@@ -59,15 +74,8 @@ The script will:
 
 ## Updating the Environment
 
-After the initial bootstrap, deploy changes by merging to main (auto-deploys to dev).
-
-For manual deployment, use the `desirelines-deploy` repo:
-
-```bash
-cd desirelines-deploy/environments/dev
-infisical run --env=dev --path=/ci/deploy -- terraform plan
-infisical run --env=dev --path=/ci/deploy -- terraform apply
-```
+Merging to main deploys to dev. For prod and manual recovery, see the
+[deployment guide](./deployment.md).
 
 ## Troubleshooting
 
@@ -85,42 +93,25 @@ infisical run --env=dev --path=/ci/deploy -- terraform apply
    - Check secrets exist: `gcloud secrets list --project=desirelines-dev`
    - See [secrets.md](./secrets.md) for setup instructions
 
-4. **Permission errors during terraform apply**
-   - The terraform service account may need additional roles
-   - Run: `./scripts/ops/setup/bootstrap-terraform-sa.sh dev`
-   - Ensure you have Owner/Editor role on the project
-
-### Manual Recovery
-
-If the bootstrap script fails partway through:
-
-```bash
-# Create terraform SA only
-./scripts/ops/setup/bootstrap-terraform-sa.sh dev
-
-# Build and publish images
-just build-publish
-
-# Deploy terraform only (from desirelines-deploy repo)
-cd desirelines-deploy/environments/dev
-terraform init
-infisical run --env=dev --path=/ci/deploy -- terraform apply
-```
+4. **Permission errors while creating the state bucket**
+   - The permissions the script has just granted usually take a few minutes to apply
+   - Wait, then run the script again. It is safe to repeat.
 
 ## Environment Cleanup
 
-To completely tear down an environment (from `desirelines-deploy` repo):
-
 ```bash
-cd desirelines-deploy/environments/dev  # or prod
+# From the desirelines-deploy repo
+cd desirelines-deploy/environments/dev
 infisical run --env=dev --path=/ci/deploy -- terraform destroy
 ```
 
-This removes all infrastructure but preserves:
+This fails until you remove the protection on some resources. Look for
+`prevent_destroy` and `deletion_protection` in
+[the module](../../terraform/modules/desirelines/).
 
-- The terraform state bucket (for safety)
-- The terraform service account
-- Secrets in Secret Manager (managed by Infisical)
+It also deletes the Secret Manager secrets, though their values stay in Infisical. The
+state bucket and the Terraform service account come from the bootstrap script, so they
+remain.
 
 ## Related
 

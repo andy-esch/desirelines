@@ -22,16 +22,10 @@ For authenticated local dev, run `just start-frontend` to start Firebase emulato
 | `production`  | `.env.production`    | `.env.production.local`       | `just deploy-web prod` |
 | `test`        | `.env.test`          | None (uses mocks)             | `npm test`             |
 
-**Setup**: For local development, Firebase emulators are enabled by default — no `.local` file needed. For staging/production deploys, create `.local` files with your real Firebase credentials:
-
-```bash
-# Staging / production — add Firebase credentials
-# See the committed .env.{mode} files for required variables
-vi .env.staging.local
-vi .env.production.local
-```
-
-Get Firebase credentials: [Firebase Console](https://console.firebase.google.com/) → Project → Settings → Your apps
+**Setup**: Local development uses the Firebase emulators, so it needs no `.local` file. For
+staging and production, `just deploy-web` exports the `.local` file from Infisical
+(`/frontend`) before the build and deletes it afterwards. Change the values in Infisical,
+not in the file.
 
 ## Mapbox token
 
@@ -72,15 +66,7 @@ To provision it:
 
 ## Deployment
 
-```bash
-# Dev/staging
-just deploy-web dev
-
-# Production
-just deploy-web prod
-```
-
-Deploy script checks for required `.env.*.local` files and fails with helpful error if missing.
+See [Web Frontend](../../docs/guides/deployment.md#web-frontend) in the deployment guide.
 
 ## Tech Stack
 
@@ -131,15 +117,13 @@ src/
 
 ## Troubleshooting
 
-| Issue                  | Solution                                                                          |
-| ---------------------- | --------------------------------------------------------------------------------- |
-| `auth/invalid-api-key` | Check `.env.*.local` exists with correct Firebase credentials                     |
-| CORS errors            | Use `http://localhost:8084` for local dev or `/api` for deployed environments     |
-| Env vars not updating  | Restart dev server or delete `build/` and rebuild                                 |
-| Missing `.env.*.local` | Deploy script will fail — create from the committed `.env.{mode}` template        |
+| Issue                  | Solution                                                                      |
+| ---------------------- | ----------------------------------------------------------------------------- |
+| `auth/invalid-api-key` | Check the Firebase values in Infisical (`/frontend`), then deploy again       |
+| CORS errors            | Use `http://localhost:8084` for local dev or `/api` for deployed environments |
+| Env vars not updating  | Restart dev server or delete `build/` and rebuild                             |
 
 ## Docs
 
 - **Environment setup**: See table above + committed `.env.{mode}` files
-- **Deployment**: `just deploy-web --help`
 - **Architecture**: `docs/architecture/`

@@ -224,7 +224,8 @@ from provenance/readiness checks.
 
 ## Web Frontend
 
-Deploys to Firebase Hosting. Now handled by `deploy-web.yml` in the deploy repo (runs after backend deploy).
+`deploy-web.yml` in the deploy repo publishes to Firebase Hosting after each backend
+deploy. It does not publish the Firestore security rules.
 
 ### Local Deploy
 
@@ -234,9 +235,12 @@ Configuration is managed by **Infisical**. Ensure you have the Infisical CLI ins
 # Dev/staging
 just deploy-web dev
 
-# Production
+# Production (asks you to type "yes")
 just deploy-web prod
 ```
+
+Both also publish the Firestore security rules. Add `--hosting-only` to leave the
+live rules as they are.
 
 ---
 
@@ -292,7 +296,6 @@ to produce signed release evidence.
 | Error | Fix |
 |-------|-----|
 | `denied: Permission denied` | `gcloud auth configure-docker us-central1-docker.pkg.dev` |
-| `.env.*.local not found` | Create env file per `packages/web/README.md` |
 | Webhook not receiving events | Check OAuth2 - see [strava-webhook.md](./strava-webhook.md) |
 | `ModuleNotFoundError` | Fix the committed build inputs and merge to main for a new signed release build |
 

@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 
-# Deploy web application to Firebase Hosting
+# Deploy the web application to Firebase Hosting, with the Firestore security rules
+# unless --hosting-only is given. Prod asks for a typed "yes" first.
 # Usage: ./scripts/ops/deploy/deploy-web.sh <environment> [--hosting-only]
 # Example: ./scripts/ops/deploy/deploy-web.sh dev
-#
-# This script:
-# 1. Builds the web app with environment-specific configuration
-# 2. Deploys to Firebase Hosting using firebase CLI
 #
 # Prerequisites:
 # - Firebase CLI installed (npm install -g firebase-tools)
 # - Firebase Hosting infrastructure created via Terraform
 # - Authenticated with firebase CLI (firebase login)
+# - Infisical CLI installed and logged in (infisical login)
 
 set -euo pipefail
 
@@ -19,6 +17,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 WEB_DIR="${PROJECT_ROOT}/packages/web"
+
+# shellcheck source=/dev/null  # path is resolved at runtime, not lintable
+source "${SCRIPT_DIR}/../_gcp_env.sh"
 
 # Check arguments
 if [ $# -lt 1 ] || [ $# -gt 2 ]; then
@@ -59,7 +60,7 @@ case "$ENVIRONMENT" in
 esac
 
 # Cleanup trap to ensure secret files are removed
-trap 'rm -f .env.staging.local .env.production.local' EXIT
+trap 'rm -f "${WEB_DIR}/.env.staging.local" "${WEB_DIR}/.env.production.local"' EXIT
 
 echo "🚀 Deploying web application to Firebase Hosting"
 echo "📍 Environment: $ENVIRONMENT"
@@ -96,6 +97,16 @@ cd "$WEB_DIR"
 if [ ! -f "package.json" ]; then
   echo "❌ Error: package.json not found in $WEB_DIR"
   exit 1
+fi
+
+if [ "$ENVIRONMENT" = "prod" ]; then
+  if [ "$DEPLOY_TARGETS" = "hosting" ]; then
+    DETAILS="   Publishes the web app only. The live Firestore security rules stay as they are."
+  else
+    DETAILS="   Publishes the web app AND the Firestore security rules in firestore.rules.
+   To leave the live rules as they are, cancel and add --hosting-only."
+  fi
+  confirm_destructive prod "Deploying to PRODUCTION ($FIREBASE_PROJECT)" "$DETAILS"
 fi
 
 # Fetch secrets from Infisical
