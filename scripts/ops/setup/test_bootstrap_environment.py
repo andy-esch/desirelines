@@ -8,8 +8,12 @@ import pytest
 
 SCRIPT = Path(__file__).with_name("bootstrap-environment.sh")
 
+# Like gcloud on a deployed project, which has a conditional binding, this refuses a
+# role without --condition.
 GCLOUD = """#!/bin/sh
 case "$*" in
+  "projects add-iam-policy-binding "*--condition=None) ;;
+  "projects add-iam-policy-binding "*) exit 1 ;;
   "config get-value project") echo "$TEST_PROJECT" ;;
   "config get-value account") echo operator@example.test ;;
   "auth application-default print-access-token") exit "$TEST_ADC_EXIT" ;;
@@ -61,6 +65,7 @@ def test_terraform_runs_as_the_service_account_and_prod_reviews_the_plan(
 ) -> None:
     result, calls = bootstrap(tmp_path, environment)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "Terraform service account ready" in result.stdout
     project = f"desirelines-{environment}"
     account = f"terraform-desirelines@{project}.iam.gserviceaccount.com"
     assert calls == [

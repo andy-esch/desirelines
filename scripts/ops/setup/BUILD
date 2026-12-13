@@ -1,12 +1,12 @@
 shell_sources()
 
 files(
-    name="bootstrap_environment_fixture",
-    sources=["bootstrap-environment.sh"],
+    name="bootstrap_fixture",
+    sources=["bootstrap-environment.sh", "bootstrap-terraform-sa.sh"],
 )
 
 python_tests(
     name="tests",
     resolve="stravapipe",
-    dependencies=[":bootstrap_environment_fixture"],
+    dependencies=[":bootstrap_fixture"],
 )

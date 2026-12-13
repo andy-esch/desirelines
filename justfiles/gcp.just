@@ -1,4 +1,4 @@
-# Impersonate Terraform service account
+# Make gcloud impersonate the Terraform service account (Terraform itself ignores this)
 auth-impersonate:
     @current_project=$(gcloud config get-value project); \
     echo "🔑 Impersonating terraform-desirelines@$current_project.iam.gserviceaccount.com..."; \

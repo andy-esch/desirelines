@@ -74,15 +74,8 @@ infisical run --env=dev --path=/ci/deploy -- terraform apply
 
 ## Updating the Environment
 
-After the initial bootstrap, deploy changes by merging to main (auto-deploys to dev).
-
-For manual deployment, use the `desirelines-deploy` repo:
-
-```bash
-cd desirelines-deploy/environments/dev
-infisical run --env=dev --path=/ci/deploy -- terraform plan
-infisical run --env=dev --path=/ci/deploy -- terraform apply
-```
+Merging to main deploys to dev. For prod and manual recovery, see the
+[deployment guide](./deployment.md).
 
 ## Troubleshooting
 
@@ -100,34 +93,25 @@ infisical run --env=dev --path=/ci/deploy -- terraform apply
    - Check secrets exist: `gcloud secrets list --project=desirelines-dev`
    - See [secrets.md](./secrets.md) for setup instructions
 
-4. **Permission errors during terraform apply**
-   - The terraform service account may need additional roles
-   - Run: `./scripts/ops/setup/bootstrap-terraform-sa.sh dev`
-   - Ensure you have Owner/Editor role on the project
-
-### Manual Recovery
-
-If the bootstrap script fails partway through, fix the cause and run it again. To
-create only the Terraform service account:
-
-```bash
-./scripts/ops/setup/bootstrap-terraform-sa.sh dev
-```
+4. **Permission errors while creating the state bucket**
+   - The permissions the script has just granted usually take a few minutes to apply
+   - Wait, then run the script again. It is safe to repeat.
 
 ## Environment Cleanup
 
-To completely tear down an environment (from `desirelines-deploy` repo):
-
 ```bash
-cd desirelines-deploy/environments/dev  # or prod
+# From the desirelines-deploy repo
+cd desirelines-deploy/environments/dev
 infisical run --env=dev --path=/ci/deploy -- terraform destroy
 ```
 
-This removes all infrastructure but preserves:
+This fails until you remove the protection on some resources. Look for
+`prevent_destroy` and `deletion_protection` in
+[the module](../../terraform/modules/desirelines/).
 
-- The terraform state bucket (for safety)
-- The terraform service account
-- Secrets in Secret Manager (managed by Infisical)
+It also deletes the Secret Manager secrets, though their values stay in Infisical. The
+state bucket and the Terraform service account come from the bootstrap script, so they
+remain.
 
 ## Related
 

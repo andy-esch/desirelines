@@ -71,20 +71,17 @@ fi
 echo "✅ Prerequisites validated"
 
 # =============================================================================
-# Step 2: Create Terraform Service Account
+# Step 2: Enable APIs and create the Terraform service account
 # =============================================================================
 echo ""
-echo "2️⃣ Creating terraform service account..."
+echo "2️⃣ Enabling APIs and creating the Terraform service account..."
 
-# Enable all required APIs
-echo "   Enabling required APIs..."
+# Terraform needs iamcredentials to impersonate the service account.
 gcloud services enable \
   iam.googleapis.com \
+  iamcredentials.googleapis.com \
   cloudresourcemanager.googleapis.com \
   artifactregistry.googleapis.com \
-  cloudfunctions.googleapis.com \
-  cloudbuild.googleapis.com \
-  eventarc.googleapis.com \
   run.googleapis.com \
   pubsub.googleapis.com \
   bigquery.googleapis.com \
@@ -92,104 +89,13 @@ gcloud services enable \
   storage.googleapis.com \
   --quiet
 
-# Create service account
-echo "   Creating service account: $SA_EMAIL"
-if gcloud iam service-accounts describe "$SA_EMAIL" >/dev/null 2>&1; then
-  echo "   ✅ Service account already exists"
-else
-  echo "   Creating new service account..."
-  if gcloud iam service-accounts create "$SA_NAME" \
-    --display-name="Terraform Desirelines $ENV_NAME Environment" \
-    --description="Service account for managing Terraform infrastructure in $ENV_NAME environment"; then
-    echo "   ✅ Service account created successfully"
-  else
-    echo "   ❌ Error: Failed to create service account $SA_EMAIL"
-    echo "   Please check permissions and try again"
-    exit 1
-  fi
-fi
-
-# Grant project-level roles
-for role in \
-  "roles/artifactregistry.admin" \
-  "roles/bigquery.admin" \
-  "roles/cloudfunctions.admin" \
-  "roles/pubsub.admin" \
-  "roles/iam.serviceAccountAdmin" \
-  "roles/resourcemanager.projectIamAdmin" \
-  "roles/editor" \
-  "roles/secretmanager.admin"; do
-  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-    --member="serviceAccount:$SA_EMAIL" \
-    --role="$role" --quiet
-done
-
-# Grant impersonation permissions
-CURRENT_USER=$(gcloud config get-value account)
-echo "   Granting impersonation permissions to $CURRENT_USER"
-
-echo "     Adding roles/iam.serviceAccountTokenCreator..."
-if gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
-  --member="user:$CURRENT_USER" \
-  --role="roles/iam.serviceAccountTokenCreator"; then
-  echo "     ✅ serviceAccountTokenCreator granted"
-else
-  echo "     ❌ Failed to grant serviceAccountTokenCreator"
-  exit 1
-fi
-
-echo "     Adding roles/iam.serviceAccountUser..."
-if gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
-  --member="user:$CURRENT_USER" \
-  --role="roles/iam.serviceAccountUser"; then
-  echo "     ✅ serviceAccountUser granted"
-else
-  echo "     ❌ Failed to grant serviceAccountUser"
-  exit 1
-fi
-
-# Grant cross-project permissions for prod environment
-if [ "$ENV_NAME" = "prod" ]; then
-  echo "   Setting up cross-project permissions..."
-  echo "     Granting read access to dev project resources..."
-
-  # Grant read access to dev project for Terraform state and function sources
-  # Need both bucket metadata (bucketViewer) and object access (objectViewer)
-  gcloud projects add-iam-policy-binding "desirelines-dev" \
-    --member="serviceAccount:$SA_EMAIL" \
-    --role="roles/storage.bucketViewer" || echo "     ⚠️  Warning: Could not grant bucket read access"
-
-  gcloud projects add-iam-policy-binding "desirelines-dev" \
-    --member="serviceAccount:$SA_EMAIL" \
-    --role="roles/storage.objectViewer" || echo "     ⚠️  Warning: Could not grant object read access"
-
-  # Grant Cloud Functions service account access to dev function sources
-  PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format="value(projectNumber)")
-  CF_SERVICE_ACCOUNT="service-$PROJECT_NUMBER@gcf-admin-robot.iam.gserviceaccount.com"
-  echo "     Granting Cloud Functions service ($CF_SERVICE_ACCOUNT) access to dev function sources..."
-  if gcloud projects add-iam-policy-binding "desirelines-dev" \
-    --member="serviceAccount:$CF_SERVICE_ACCOUNT" \
-    --role="roles/storage.objectViewer"; then
-    echo "     ✅ Cloud Functions service granted object read access to dev project"
-  else
-    echo "     ❌ Failed to grant CF service object read access to dev project"
-    echo "     You may need to run this manually:"
-    echo "     gcloud projects add-iam-policy-binding desirelines-dev \\"
-    echo "       --member=\"serviceAccount:$CF_SERVICE_ACCOUNT\" \\"
-    echo "       --role=\"roles/storage.objectViewer\""
-    exit 1
-  fi
-
-  echo "     ✅ Cross-project read permissions configured"
-fi
-
-echo "✅ Terraform service account created with proper permissions"
+"$(dirname "${BASH_SOURCE[0]}")/bootstrap-terraform-sa.sh" "$ENV_NAME"
 
 # =============================================================================
-# Step 3: Set up authentication and create state bucket
+# Step 3: Create the state bucket
 # =============================================================================
 echo ""
-echo "3️⃣ Setting up authentication and terraform state..."
+echo "3️⃣ Creating the Terraform state bucket..."
 
 # Terraform uses application default credentials and ignores the impersonation that
 # `just auth-impersonate` sets for gcloud. With this variable it acts as the service
@@ -202,7 +108,6 @@ if ! gcloud auth application-default print-access-token >/dev/null 2>&1; then
 fi
 echo "   ✅ Terraform will run as $SA_EMAIL"
 
-# Create terraform state bucket
 APPLY_ARGS=(-var="gcp_project_id=$PROJECT_ID")
 if [ "$ENV_NAME" != "prod" ]; then
   # Prod omits this, so Terraform shows its plan and waits for a typed "yes".
