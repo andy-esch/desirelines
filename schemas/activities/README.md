@@ -69,9 +69,8 @@ Representative mappings:
   `desirelines.activities.year`.
 - `map` is not an activities-table column. It produces
   `desirelines.activity_routes.route` and drives region reconciliation.
-- `hide_from_home` is written by detailed CREATE ingestion to BigQuery, but the
-  summary endpoint cannot supply it, so backfill records
-  `leave_unavailable`.
+- `hide_from_home` reaches only BigQuery, from detailed CREATE ingestion, so
+  backfill records `not_applicable`.
 
 ## Persisted-Field Change Checklist
 

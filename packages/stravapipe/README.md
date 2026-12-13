@@ -1,6 +1,6 @@
 # stravapipe
 
-Strava data pipeline - processes webhook events and syncs to BigQuery and PostgreSQL.
+Strava data pipeline: writes activities to PostgreSQL, backfills history, and deletes user data on deauthorization.
 
 ## Services
 
@@ -32,7 +32,8 @@ packages/stravapipe/
 │   ├── adapters/               # External service clients
 │   │   ├── strava/             # Strava API
 │   │   ├── firestore/          # Per-user token storage
-│   │   ├── gcp/                # BigQuery, Cloud Storage
+│   │   ├── gcp/                # BigQuery client (deauthorization deletes)
+│   │   ├── postgres/           # Activity repository
 │   │   └── proto/              # Protobuf adapters (webhook)
 │   ├── domain/                 # Domain models
 │   ├── types/                  # Type definitions
@@ -114,7 +115,6 @@ See [Docker Guide](../../docs/guides/docker.md) and [Deployment Guide](../../doc
 
 Each service has its own config class in `config/`:
 
-- `BQInserterConfig` - GCP project, BigQuery dataset
 - `PostgresWriterConfig` - GCP project, PostgreSQL connection string, Firestore database
 - `DeletionServiceConfig` - GCP project, PG connection, BigQuery dataset, Firestore database
 - `BackfillConfig` - Athlete ID, years, PG connection, Firestore database, Strava client creds
@@ -170,7 +170,7 @@ POSTGRES_MAX_OVERFLOW=3     # Burst capacity (5 total max)
 
 The PostgreSQL writer resolves the event's Strava subject through the server-owned
 connection registry. Backfill captures the same UID/subject pair, revalidates it
-before each sink write, and aborts on ownership failure. PostgreSQL stores the
+before each batch, and aborts on ownership failure. PostgreSQL stores the
 app UID; BigQuery retains the source athlete ID. See the
 [ownership rollout gates](../../docs/guides/activity-ownership-fences.md) before
 deploying these changes: DELETEs retry until the separate fence activation.

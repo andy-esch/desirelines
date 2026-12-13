@@ -98,10 +98,11 @@ _CDC_COLUMNS: list[dict[str, Any]] = [
 # Committed field-number assignments.
 #
 # Rows are published as binary against a Pub/Sub topic schema, where a field's
-# NUMBER is its wire identity. Numbering by position would make appending a column
-# safe but inserting or reordering one silently destructive: every following
-# field shifts and in-flight messages decode into the wrong fields. Locking the assignments makes position irrelevant — a column can move
-# anywhere in the BQ schema and keep its number.
+# NUMBER is its wire identity. Numbering by position would make appending a
+# column safe but inserting or reordering one silently destructive: every
+# following field shifts and in-flight messages decode into the wrong fields.
+# Locking the assignments lets a column move anywhere in the BQ schema and keep
+# its number.
 #
 # Regenerating updates this file: existing paths keep their number, new ones get
 # the next free one in their message. Numbers are never reused.

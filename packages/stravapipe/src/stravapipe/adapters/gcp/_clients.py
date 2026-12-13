@@ -3,12 +3,8 @@ import logging
 from typing import Any
 
 from google.api_core.exceptions import BadRequest
-from google.cloud.bigquery import (
-    ArrayQueryParameter,
-    QueryJobConfig,
-    ScalarQueryParameter,
-)
 from google.cloud.bigquery import Client as BigQueryClient
+from google.cloud.bigquery import QueryJobConfig, ScalarQueryParameter
 
 from stravapipe.exceptions import BigQueryError, StreamingBufferDMLError
 
@@ -33,8 +29,7 @@ class BigQueryClientWrapper:
     def execute_dml_query(
         self,
         query: str,
-        query_parameters: Sequence[ScalarQueryParameter | ArrayQueryParameter]
-        | None = None,
+        query_parameters: Sequence[ScalarQueryParameter] | None = None,
     ) -> int:
         """Execute DML query (DELETE, INSERT, UPDATE).
 

@@ -291,7 +291,7 @@ go-format +args='':
 # and this recipe is invoked from CI's lightweight validation job, which
 # doesn't install uv. Any Python 3.11+ on PATH works.
 generate-bq-proto:
-    @echo "🔨 Generating BQ activities .proto from JSON schema..."
+    @echo "🔨 Generating BigQuery activity-row .proto from JSON schema..."
     @python3 schemas/bigquery/generate_proto.py
 
 # Generate Python/Go protos via Pants and sync to source tree

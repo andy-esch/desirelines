@@ -703,7 +703,7 @@ resource "google_service_account_iam_member" "deletion_service_impersonation" {
 # Backfill Job IAM
 # ==============================================================================
 # Backfill needs Firestore for ownership lookups and OAuth token rotation,
-# plus PG writer and Strava API secrets. BigQuery access is opt-in.
+# plus PG writer and Strava API secrets.
 
 # Backfill reads credentials and conditionally persists refreshed tokens.
 resource "google_project_iam_member" "backfill_firestore" {

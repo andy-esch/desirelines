@@ -1,6 +1,5 @@
 from stravapipe.exceptions import (
     ActivityNotFoundError,
-    BigQueryError,
     ConfigurationError,
     DataValidationError,
     StravaApiError,
@@ -8,26 +7,6 @@ from stravapipe.exceptions import (
     StravaRateLimitError,
     StravaTokenError,
 )
-
-
-class TestBigQueryError:
-    def test_bigquery_error_without_errors(self):
-        error = BigQueryError("Test message")
-        assert str(error) == "Test message"
-        assert error.errors == []
-
-    def test_bigquery_error_with_errors(self):
-        # This test covers the missing line 59: list(errors) if errors
-        test_errors = [{"error": "field_error"}, {"error": "type_error"}]
-        error = BigQueryError("Test message", errors=test_errors)
-        assert str(error) == "Test message"
-        assert error.errors == test_errors
-        assert error.errors is not test_errors  # Should be a copy
-
-    def test_bigquery_error_with_empty_errors(self):
-        error = BigQueryError("Test message", errors=[])
-        assert str(error) == "Test message"
-        assert error.errors == []
 
 
 class TestStravaApiError:

@@ -219,8 +219,8 @@ def record_duration(
 
     Usage::
 
-        with record_duration(bq_hist, {"operation": "insert_rows"}):
-            bq_client.insert_rows(...)
+        with record_duration(pg_hist, {"operation": "insert"}):
+            repository.upsert(...)
 
     On exception, adds result=error; on success, result=success. Timing and
     histogram recording are fail-open: instrumentation cannot alter the body's

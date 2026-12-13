@@ -1,8 +1,5 @@
 """Custom exceptions for stravapipe package."""
 
-from collections.abc import Sequence
-from typing import Any
-
 
 class StravaPipeError(Exception):
     """Base exception for all stravapipe errors."""
@@ -67,10 +64,6 @@ class ActivityNotFoundError(StravaApiError):
 
 class BigQueryError(StravaPipeError):
     """Raised when BigQuery operations fail."""
-
-    def __init__(self, message: str, errors: Sequence[dict[str, Any]] | None = None):
-        super().__init__(message)
-        self.errors = list(errors) if errors else []
 
 
 class StreamingBufferDMLError(BigQueryError):

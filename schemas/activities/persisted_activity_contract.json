@@ -34,7 +34,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "available_zones"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return this detailed analytics field."
     },
     "average_cadence": {
@@ -89,7 +89,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "best_efforts"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed best-effort records."
     },
     "calories": {
@@ -155,7 +155,7 @@
         "target": "display_hide_heartrate_option"
       },
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return this detailed visibility field."
     },
     "distance": {
@@ -210,7 +210,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "embed_token"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return the detailed embed token."
     },
     "end_latlng": {
@@ -300,7 +300,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "hide_from_home"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return this detailed visibility field."
     },
     "id": {
@@ -342,7 +342,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "laps"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed lap records."
     },
     "location_city": {
@@ -482,7 +482,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "photos"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed photo metadata."
     },
     "pr_count": {
@@ -518,7 +518,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "segment_efforts"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed segment efforts."
     },
     "splits_metric": {
@@ -527,7 +527,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "splits_metric"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed metric splits."
     },
     "splits_standard": {
@@ -536,7 +536,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "splits_standard"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed standard splits."
     },
     "sport_type": {
@@ -598,7 +598,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "stats_visibility"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed stats-visibility records."
     },
     "suffer_score": {

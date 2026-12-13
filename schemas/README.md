@@ -7,7 +7,7 @@ Data schemas and contracts for the desirelines monorepo.
 | Directory | Purpose | Used By |
 |-----------|---------|---------|
 | [`activities/`](activities/) | Persisted-field compatibility contract | `stravapipe`, schema contributors |
-| [`bigquery/`](bigquery/) | BigQuery table schemas | CDC topic schema |
+| [`bigquery/`](bigquery/) | BigQuery activity schema and proto generator | `dispatcher`, Terraform |
 | [`database/`](database/) | PostgreSQL migrations (Flyway) | `postgres-writer` (stravapipe), `api-gateway` |
 | [`proto/`](proto/) | Protocol Buffer contracts | `api-gateway`, `dispatcher`, `stravapipe`, `web` |
 | [`sports/`](sports/) | Sport type configuration | `api-gateway`, `web` frontend |
@@ -19,7 +19,7 @@ Data schemas and contracts for the desirelines monorepo.
   Strava fields to live ingestion, backfill, PostgreSQL, BigQuery, and required
   historical-data decisions.
 
-- **BigQuery**: JSON schemas defining the `activities` table. Source of truth for BQ table structure.
+- **BigQuery**: JSON schema for activity rows. Source of truth for the `activities_live` table and the generated proto.
 
 - **Database**: Flyway migrations for PostgreSQL (Neon-hosted). Shared by `postgres-writer` and `api-gateway`.
 

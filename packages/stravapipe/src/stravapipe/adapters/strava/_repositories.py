@@ -676,7 +676,6 @@ class StravaActivitiesRepo(ReadDetailedActivities):
     def read_activity_by_id(self, activity_id: int) -> DetailedStravaActivity:
         """Fetch a detailed Activity from Strava (all ~60 fields).
 
-        Used by BQ inserter for full activity storage.
         https://developers.strava.com/docs/reference/#api-models-DetailedActivity
         """
         raw = self._client.get_activity(activity_id)
@@ -690,7 +689,7 @@ class StravaActivitiesRepo(ReadDetailedActivities):
         Returns SummaryActivity objects (not DetailedActivity). This is much more
         efficient for bulk operations: 1 API call per 100 activities vs 1 per activity.
 
-        Missing fields (will be NULL in BigQuery):
+        Fields the list endpoint omits:
         - segment_efforts, splits_metric, splits_standard, laps, best_efforts
         - hide_from_home, photos, embed_token
         - stats_visibility, display_hide_heartrate_option, available_zones

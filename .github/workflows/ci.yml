@@ -29,7 +29,6 @@ env:
 
   # Test environment variables (needed for Python tests)
   GCP_PROJECT_ID: "test-project"
-  GCP_BIGQUERY_DATASET: "test_dataset"
   GCP_BUCKET_NAME: "test-bucket"
   GCP_PUBSUB_TOPIC: "test-topic"
   STRAVA_CLIENT_ID: "123"

@@ -158,7 +158,7 @@ See [observability.md → Logs ↔ Trace correlation](../architecture/observabil
 
 ### "Same span name appears twice in one trace"
 
-Root spans are **service-prefixed** (`postgres_writer.webhook.process`) so that parallel subscribers on the same Pub/Sub event don't collide visually. If you see an un-prefixed `webhook.process` span, you're looking at an old trace from before that change shipped — confirm the deploy version against `provider.go` history. Older traces may also show a second `bq_inserter.webhook.process` branch, from before the BigQuery write moved onto the CDC subscription.
+Root spans are **service-prefixed** (`postgres_writer.webhook.process`) so that parallel subscribers on the same Pub/Sub event don't collide visually. If you see an un-prefixed `webhook.process` span, you're looking at an old trace from before that change shipped — confirm the deploy version against `provider.go` history.
 
 ## Pulling a trace by scenario
 

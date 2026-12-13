@@ -7,7 +7,7 @@
 # - PubSub message flow and backlogs
 # - Cloud Run resource utilization
 # - PubSub push-delivery performance
-# - Application metrics (OTel) — Strava/Postgres/BigQuery latency, webhook
+# - Application metrics (OTel) — Strava/Postgres latency, webhook
 #   counters, event-age distribution, owner-check outcomes, and
 #   postgres-writer operation latency.
 #
@@ -184,10 +184,10 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
           }
         },
 
-        # Postgres Writer DLQ - Row 8, Left
+        # Postgres Writer DLQ - Row 8
         {
           yPos   = 8
-          width  = 6
+          width  = 12
           height = 4
           widget = {
             title = "PostgreSQL Writer DLQ Messages"

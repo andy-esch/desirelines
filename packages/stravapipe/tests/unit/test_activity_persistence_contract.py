@@ -281,14 +281,16 @@ def test_postgres_contract_matches_model_and_repository_mapping():
     assert params["source"] == "strava"
 
 
-def test_backfill_writes_only_fields_postgres_stores():
+def test_backfill_applies_only_to_fields_postgres_stores():
     """PostgreSQL is the backfill's only destination."""
     for name, disposition in _contract()["fields"].items():
         # The athlete ID is stored with the external-ID mapping instead.
-        if disposition["backfill"] != "write" or name == "athlete":
+        if name == "athlete":
             continue
         kinds = {mapping["kind"] for mapping in disposition["postgres"]}
-        assert kinds != {"not_persisted"}, name
+        assert (disposition["backfill"] == "not_applicable") == (
+            kinds == {"not_persisted"}
+        ), name
 
 
 def test_bigquery_contract_matches_table_schema_and_summary_exclusions():
@@ -338,12 +340,12 @@ def test_detailed_and_summary_projections_land_shared_fields_equivalently():
     assert detailed_params["manual"] is False
 
 
-def test_detail_only_field_is_explicitly_unavailable_to_summary_backfill():
+def test_detail_only_field_is_unavailable_from_the_list_endpoint():
     disposition = _contract()["fields"]["hide_from_home"]
     assert disposition["detailed"] == "available"
     assert disposition["summary"] == "unavailable"
     assert disposition["live"] == "create_write"
-    assert disposition["backfill"] == "leave_unavailable"
+    assert disposition["backfill"] == "not_applicable"
 
 
 def test_full_polyline_is_detailed_only_while_summary_polyline_is_shared():
