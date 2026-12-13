@@ -31,7 +31,7 @@ web-build mode="staging":
 web-preview port="4173" mode="staging":
     cd packages/web && npm run preview -- --port {{port}} --mode {{mode}}
 
-# Deploy web frontend and Firestore rules (--hosting-only skips the rules). Prod asks first
+# Deploy web frontend and Firestore rules (--hosting-only skips the rules)
 deploy-web env *flags:
     ./scripts/ops/deploy/deploy-web.sh {{env}} {{flags}}
 

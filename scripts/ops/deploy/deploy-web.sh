@@ -5,14 +5,11 @@
 # Usage: ./scripts/ops/deploy/deploy-web.sh <environment> [--hosting-only]
 # Example: ./scripts/ops/deploy/deploy-web.sh dev
 #
-# This script:
-# 1. Builds the web app with environment-specific configuration
-# 2. Deploys to Firebase using firebase CLI
-#
 # Prerequisites:
 # - Firebase CLI installed (npm install -g firebase-tools)
 # - Firebase Hosting infrastructure created via Terraform
 # - Authenticated with firebase CLI (firebase login)
+# - Infisical CLI installed and logged in (infisical login)
 
 set -euo pipefail
 
@@ -21,7 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 WEB_DIR="${PROJECT_ROOT}/packages/web"
 
-# shellcheck source=scripts/ops/_gcp_env.sh
+# shellcheck source=/dev/null  # path is resolved at runtime, not lintable
 source "${SCRIPT_DIR}/../_gcp_env.sh"
 
 # Check arguments
