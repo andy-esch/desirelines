@@ -51,7 +51,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The secret scan reads every commit, so no step may refetch with --depth.
           fetch-depth: 0
@@ -59,7 +59,7 @@ jobs:
       # --- Fast checks first (fail fast) ---
 
       - name: Lint Markdown
-        uses: DavidAnson/markdownlint-cli2-action@v25
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:
           globs: '**/*.md'
           config: '.github/.markdownlint-cli2.yaml'
@@ -67,14 +67,14 @@ jobs:
       # Internal links only (relative paths and anchors), so an outside site's
       # outage can't block a merge. External links run weekly in links.yml.
       - name: Check internal Markdown links
-        uses: tcort/github-action-markdown-link-check@v1
+        uses: tcort/github-action-markdown-link-check@e047c5b37f24ab722bbef1a27b6fab7f96bc4068 # v1.1.3
         with:
           config-file: '.github/mlc_internal.json'
           folder-path: '.'
           use-quiet-mode: 'yes'
 
       - name: Set up Just
-        uses: extractions/setup-just@v4
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
       - name: Validate OpenAPI spec
         run: just openapi-lint --format=github-actions
@@ -83,9 +83,10 @@ jobs:
         run: just verify-schemas
 
       - name: Install buf
-        uses: bufbuild/buf-setup-action@v1
+        uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1.7.0
         with:
-          github_token: ${{ github.token }}
+          version: 1.76.0
+          setup_only: true
 
       - name: Lint proto files
         run: just proto-lint
@@ -102,7 +103,7 @@ jobs:
       # --- Checks that need Go, Python or Pants ---
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.work.sum
@@ -111,12 +112,12 @@ jobs:
         run: just secrets-check
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Set up Pants
-        uses: pantsbuild/actions/init-pants@v11
+        uses: pantsbuild/actions/init-pants@0aaef864bd133c4055feb6adad0bfdce0de1c2e4 # v11
         with:
           gha-cache-key: v1-validation
           named-caches-hash: ${{ hashFiles('packages/*/go.sum', 'packages/stravapipe/uv.lock', 'go.work.sum', 'pants.toml') }}
@@ -172,22 +173,22 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       # Go needed for pants
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.work.sum
 
       - name: Set up Pants
-        uses: pantsbuild/actions/init-pants@v11
+        uses: pantsbuild/actions/init-pants@0aaef864bd133c4055feb6adad0bfdce0de1c2e4 # v11
         with:
           gha-cache-key: v1-ci-python
           named-caches-hash: ${{ hashFiles('packages/stravapipe/uv.lock', 'pants.toml') }}
@@ -198,7 +199,7 @@ jobs:
       # env and does not put `uv` on PATH. Same action/version the
       # integration-tests job uses.
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Without this, setup-uv installs whatever uv is newest that day.
           # pyproject.toml isn't at the repo root, so the action's default
@@ -227,7 +228,7 @@ jobs:
       # block a merge — seven separate third-party dependencies on the critical path
       # for information that is advisory.
       - name: Upload Python coverage
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./dist/coverage/python/coverage.xml
@@ -286,10 +287,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.work.sum
@@ -307,7 +308,7 @@ jobs:
           go test -v -race -coverpkg=./... -coverprofile=coverage.out ./...
 
       - name: Upload coverage
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./packages/${{ matrix.package }}/coverage.out
@@ -338,7 +339,7 @@ jobs:
           fi
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.16.0
           working-directory: packages/${{ matrix.package }}
@@ -398,10 +399,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
           cache: 'npm'
@@ -415,17 +416,16 @@ jobs:
       # change ships with its regenerated code and a generator bump can't add unrelated
       # churn to the next one. Needs npm ci first: the ts-proto plugin is a dev dependency.
       - name: Set up Just
-        uses: extractions/setup-just@v4
-
-      - name: Read the pinned protoc version
-        id: protoc
-        run: echo "version=$(just --evaluate protoc_version)" >> "$GITHUB_OUTPUT"
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
       - name: Install protoc
-        uses: arduino/setup-protoc@v3
-        with:
-          version: ${{ steps.protoc.outputs.version }}
-          repo-token: ${{ github.token }}
+        run: |
+          version="$(just --evaluate protoc_version)"
+          archive="$RUNNER_TEMP/protoc.zip"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-linux-x86_64.zip"
+          unzip -q "$archive" -d "$RUNNER_TEMP/protoc"
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
 
       - name: Check generated protobuf TypeScript
         run: just proto-check-web
@@ -448,7 +448,7 @@ jobs:
         run: npm run test:coverage
 
       - name: Upload coverage
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./packages/web/coverage/lcov.info
@@ -478,16 +478,16 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.work.sum
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # See the note on the pants-python job's "Set up uv" step.
           version-file: packages/stravapipe/pyproject.toml
@@ -504,7 +504,7 @@ jobs:
         run: uv python install
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -554,7 +554,7 @@ jobs:
         run: go test -tags=integration -v -race -coverpkg=./... -coverprofile=coverage.integration.out ./adapters/postgres/...
 
       - name: Upload Go integration coverage
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./packages/apigateway/coverage.integration.out
@@ -574,7 +574,7 @@ jobs:
             --db-url="postgresql+psycopg://desirelines:test_password@localhost:5432/desirelines_test?options=-csearch_path%3Ddesirelines,extensions,public"
 
       - name: Upload Python integration coverage
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./packages/stravapipe/coverage.integration.xml
@@ -612,41 +612,41 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.work.sum
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: packages/stravapipe/pyproject.toml
           enable-cache: true
           cache-dependency-glob: packages/stravapipe/uv.lock
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
           cache: 'npm'
           cache-dependency-path: packages/web/package-lock.json
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # Build the emulator image with GHA layer caching so repeat runs skip the
       # ~1GB firebase-tools/Java install. load:true makes it available to
       # `docker run` below.
       - name: Build Firebase emulator image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: local-dev/containers/firebase-emulators
           load: true
@@ -702,7 +702,7 @@ jobs:
       # coverage. Upload before Python, so an unrelated failure cannot drop it.
       - name: Upload apigateway Firestore integration coverage
         if: ${{ !cancelled() && hashFiles('packages/apigateway/coverage.firestore.out') != '' }}
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./packages/apigateway/coverage.firestore.out
@@ -712,7 +712,7 @@ jobs:
 
       - name: Upload dispatcher Firestore integration coverage
         if: ${{ !cancelled() && hashFiles('packages/dispatcher/coverage.firestore.out') != '' }}
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./packages/dispatcher/coverage.firestore.out
@@ -722,7 +722,7 @@ jobs:
 
       - name: Upload shared Firestore integration coverage
         if: ${{ !cancelled() && hashFiles('packages/shared/coverage.firestore.out') != '' }}
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./packages/shared/coverage.firestore.out
@@ -741,7 +741,7 @@ jobs:
 
       - name: Upload Python Firestore integration coverage
         if: ${{ !cancelled() && hashFiles('packages/stravapipe/coverage.firestore.xml') != '' }}
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./packages/stravapipe/coverage.firestore.xml
@@ -761,7 +761,7 @@ jobs:
         run: npx vitest run --config vitest.integration.config.ts --coverage
 
       - name: Upload web integration coverage
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./packages/web/coverage-integration/lcov.info
@@ -779,14 +779,14 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Read Terraform version
         id: tf-version
         run: echo "version=$(cat terraform/.terraform-version)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v4
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: ${{ steps.tf-version.outputs.version }}
           # Lifecycle tests expect some plans to fail; avoid wrapper error annotations.
@@ -824,7 +824,7 @@ jobs:
         run: python3 scripts/ci/activity_table_lifecycle.py
 
       - name: Setup TFLint
-        uses: terraform-linters/setup-tflint@v6
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
         with:
           tflint_version: v0.66.0
 

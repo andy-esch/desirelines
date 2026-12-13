@@ -357,13 +357,13 @@ just tf-validate-all
 
 **Go:**
 
-- Standard `actions/setup-go@v5` caching
+- Standard `actions/setup-go` caching
 - Cache key: `go.work.sum`
 - Caches: Go modules, build cache
 
 **Web/React:**
 
-- npm cache via `actions/setup-node@v4`
+- npm cache via `actions/setup-node`
 - Cache key: `packages/web/package-lock.json`
 
 ## Troubleshooting
@@ -451,6 +451,33 @@ run: pants test ::    # Fails - YAML interprets :: as syntax
 - Reads existing tool configs (no duplication)
 - Same commands work locally and in CI
 - Centralized dependency management
+
+## Dependency Updates
+
+Renovate opens update PRs before 6am on Mondays (New York time), three days or more after a
+release. Outside that window it doesn't update or rebase its branches. Security fixes skip both
+waits. Settings and the reason for each group are in `renovate.json`.
+
+**Run it now:** the [Dependency Dashboard](https://github.com/andy-esch/desirelines/issues/152)
+lists every pending update. Tick an update to open its PR, or tick the last box on the page to
+make Renovate check again.
+
+**Rebase a PR:** tick "rebase/retry" at the bottom of the PR, or its entry on the dashboard.
+Renovate rebuilds the branch from `main`, which **discards any commits you added**. To keep them,
+use GitHub's **Update branch** instead.
+
+**Fix a PR:** push a new commit to its branch. After that, or after **Update branch**, Renovate
+leaves the branch alone, so finish and merge it yourself.
+
+- **Go:** Renovate doesn't run `go work sync`, so "Verify Go workspace is tidy" can fail. Run
+  `just go-tidy-fix` and commit the result. The check matters: CI tests the modules together, but
+  each image builds from its own `go.mod`, so without the sync it can ship versions CI didn't test.
+- **npm:** see [Renovate's npm](#4-webreact).
+- **Protobuf generators:** see [Generated protobuf code](#generated-protobuf-code).
+
+**GitHub Actions** are pinned to commit SHAs, because a tag can be moved to different code. The
+comment after each SHA is its version, and Renovate updates both. A new action can be added by
+tag, and Renovate then opens a PR to pin it.
 
 ## Development Workflow
 

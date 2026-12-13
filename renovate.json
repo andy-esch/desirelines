@@ -4,7 +4,8 @@
     "config:recommended",
     ":dependencyDashboard",
     ":semanticCommits",
-    "group:monorepos"
+    "group:monorepos",
+    "helpers:pinGitHubActionDigests"
   ],
   "timezone": "America/New_York",
   "schedule": ["before 6am on monday"],
@@ -25,7 +26,7 @@
   },
   "packageRules": [
     {
-      "description": "Group all non-major updates by manager — keeps majors as individual PRs for review. Specific rules below (vite, go version, terraform) override per Renovate's last-rule-wins semantics.",
+      "description": "Group all non-major updates by manager, leaving majors as individual PRs for review. Keep the groups large: main requires up-to-date branches, so PRs merge one at a time and each extra one costs a branch update and a full CI run. Give a package its own group below only when its updates regularly need manual work, as the protobuf generators do. Later rules win.",
       "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
       "groupName": "all non-major ({{manager}})"
     },
@@ -45,6 +46,13 @@
       "matchDepNames": ["go", "golang"],
       "allowedVersions": "1.26.x",
       "groupName": "go version"
+    },
+    {
+      "description": "Tell the reader of a Go PR how to fix a failed workspace check. Renovate tidies each module, but it runs `go work sync`, which go-tidy-check requires, only for vendored modules. Don't split the Go modules into smaller groups: they share indirect dependencies, so each group would need the same fix.",
+      "matchManagers": ["gomod"],
+      "prBodyNotes": [
+        "If **Verify Go workspace is tidy** fails, run `just go-tidy-fix` on this branch and push the result as a new commit."
+      ]
     },
     {
       "description": "Update the go.mod Go directives with the toolchain pins. Renovate otherwise treats them as compatibility floors and leaves them unchanged.",
@@ -136,6 +144,15 @@
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.*)$",
       "versioningTemplate": "regex:^(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the buf version CI installs; the github-actions manager updates buf-action itself but not its version input.",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": ["uses: bufbuild/buf-action@[^\\n]+\\n\\s+with:\\n\\s+version: (?<currentValue>[0-9.]+)"],
+      "depNameTemplate": "bufbuild/buf",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
     },
     {
       "customType": "regex",
