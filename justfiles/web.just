@@ -39,7 +39,7 @@ deploy-web env *flags:
 # ts-proto, pinned exactly in packages/web/package.json, it makes regeneration on an unchanged
 # proto a no-op. CI installs this version. To bump either, see "Generated protobuf code" in
 # docs/guides/ci.md.
-protoc_version := "36.2"
+protoc_version := "37.0"
 
 # Generate TypeScript protos via npm/protoc
 proto-gen-web:
