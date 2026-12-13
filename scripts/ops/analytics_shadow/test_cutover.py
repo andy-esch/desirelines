@@ -1,13 +1,11 @@
-from datetime import UTC, datetime
-from unittest.mock import Mock
+from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock, call
 
-from ops.analytics_shadow.cutover import native_route_frozen, read_evidence, verify
-from ops.dlq_replay import ReplayError
+from ops.analytics_shadow.cutover import read_evidence, verify
 import pytest
 
 NOW = datetime(2026, 12, 13, 13, tzinfo=UTC)
-NATIVE = "projects/desirelines-dev/subscriptions/desirelines-activities-live-writer-dev"
-TOPIC = "projects/desirelines-dev/topics/desirelines-activity-rows-dev"
+PROJECT = "desirelines-prod"
 
 
 def receipt(op: str, sequence: int, disposition: str = "applied") -> dict[str, str]:
@@ -32,22 +30,25 @@ def capture(*receipts: dict[str, str]) -> dict[str, object]:
         "capture_start": "2026-12-13T12:34:00Z",
         "capture_end": "2026-12-13T12:45:00Z",
         "native_delivered_through": "2026-12-13T12:40:00Z",
+        "native_apply_watermark": "2026-12-13T12:41:00Z",
         "receipts": list(receipts),
     }
 
 
+UPSERT = receipt("UPSERT", 1)
+DELETE = receipt("DELETE", 2)
+
+
 def test_latest_applied_delete_is_the_seed_and_pending_stays_out() -> None:
-    initial = receipt("UPSERT", 1)
-    deletion = receipt("DELETE", 2)
     pending = receipt("UPSERT", 3, "pending")
-    evidence = read_evidence(capture(pending, deletion, initial), NOW)
+    evidence = read_evidence(capture(pending, DELETE, UPSERT), NOW)
 
     (seed,) = evidence.seeds
     assert (seed.id, seed.subject, seed.op, seed.seq) == (
         9007199254741001,
         31,
         "DELETE",
-        deletion["seq"],
+        DELETE["seq"],
     )
     assert evidence.pending == 1
 
@@ -56,33 +57,27 @@ def test_latest_applied_delete_is_the_seed_and_pending_stays_out() -> None:
     ("raw", "message"),
     [
         (
-            {**capture(receipt("UPSERT", 1)), "observed_publications": 2},
+            {**capture(UPSERT), "observed_publications": 2},
             "independent publication count",
         ),
         (
-            capture(
-                {
-                    "message_id": "1",
-                    "published_at": "2026-12-13T12:37:00Z",
-                    "disposition": "hold",
-                }
-            ),
+            capture({**UPSERT, "disposition": "hold"}),
             "needs reconciliation",
         ),
         (
-            capture(receipt("UPSERT", 1), receipt("UPSERT", 1)),
+            capture(UPSERT, UPSERT),
             "unique broker message IDs",
         ),
         (
-            capture(receipt("UPSERT", 1), {**receipt("DELETE", 2), "subject": "32"}),
+            capture(UPSERT, {**DELETE, "subject": "32"}),
             "conflicting ownership",
         ),
         (
-            capture({**receipt("UPSERT", 1), "published_at": "2026-12-13T12:42:00Z"}),
+            capture({**UPSERT, "published_at": "2026-12-13T12:42:00Z"}),
             "after the native delivery bound",
         ),
         (
-            capture({**receipt("UPSERT", 1), "published_at": "2026-12-13T12:45:00Z"}),
+            capture({**UPSERT, "published_at": "2026-12-13T12:45:00Z"}),
             "outside the capture window",
         ),
     ],
@@ -94,23 +89,41 @@ def test_ambiguous_or_incomplete_capture_stops(
         read_evidence(raw, NOW)
 
 
-def test_missing_native_subscription_is_checked_against_the_source_topic() -> None:
-    pubsub = Mock()
-    pubsub.request.side_effect = [
-        ReplayError("Pub/Sub GET failed (HTTP 404)"),
-        {"subscriptions": [NATIVE]},
+@pytest.mark.parametrize("table", ["activities_live", "activities_guarded"])
+def test_renamed_direct_subscription_stops_before_bigquery(table: str) -> None:
+    clients = Mock()
+    clients.db.project = PROJECT
+    subscriptions = f"projects/{PROJECT}/subscriptions"
+    alias = {
+        "name": "alternate",
+        "bigqueryConfig": {"table": f"{PROJECT}.desirelines.{table}"},
+    }
+    clients.pubsub.request.side_effect = [
+        {"nextPageToken": "next/+page"},
+        {"subscriptions": [alias]},
     ]
 
-    assert not native_route_frozen(pubsub, NATIVE, TOPIC)
-
-
-def test_active_native_subscription_stops_before_bigquery() -> None:
-    clients = Mock()
-    clients.db.project = "desirelines-prod"
-    clients.pubsub.request.return_value = {"detached": False}
-
-    with pytest.raises(ValueError, match="freeze the native subscription"):
+    with pytest.raises(ValueError, match="detach direct BigQuery subscriptions"):
         verify(clients.db, clients.pubsub, "desirelines", read_evidence(capture(), NOW))
 
+    assert clients.pubsub.request.call_args_list == [
+        call("GET", subscriptions),
+        call("GET", subscriptions + "?pageToken=next%2F%2Bpage"),
+    ]
     clients.db.query.assert_not_called()
     clients.db.get_table.assert_not_called()
+
+
+@pytest.mark.parametrize("seconds", [-1, 1])
+def test_gate_requires_the_reviewed_watermark(seconds: int) -> None:
+    clients = Mock()
+    clients.db.project = PROJECT
+    clients.pubsub.request.return_value = {}
+    table = clients.db.get_table.return_value
+    table.table_type = "TABLE"
+    table.table_constraints.primary_key.columns = ["id"]
+    evidence = read_evidence(capture(), NOW)
+    actual = evidence.native_apply_watermark + timedelta(seconds=seconds)
+    clients.db.query.return_value.result.return_value = [{"source_watermark": actual}]
+    with pytest.raises(ValueError, match="watermark differs"):
+        verify(clients.db, clients.pubsub, "desirelines", evidence)

@@ -52,28 +52,21 @@ help locate residual rows or deliveries.
 
 ## Analytics cutover gate
 
-After quiescing native publishing, draining and detaching its subscription,
-and preparing the guarded copy and ordering seed, run
-`just bq-guarded-cutover-check evidence.json prod`. Keep writers paused
-through verification. The command reads `activities_live`,
-`activities_guarded`, and `activities_guarded_order` from the same dataset
-and returns nonzero if the copy, native apply watermark, or seed disagrees
-with the reviewed capture.
-
-The evidence JSON uses these fields:
+Drain and detach direct BigQuery subscriptions for the source and copy. With
+writers paused, run `just bq-guarded-cutover-check evidence.json prod` against
+the prepared copy and seed. Keep the reviewed evidence JSON in a protected
+local file. The check needs permission to list project subscriptions.
 
 | Field | Required evidence |
 | --- | --- |
 | `capture_start`, `capture_end` | Inclusive start and exclusive end in UTC. |
 | `observed_publications` | Independently verified publication count for the window. |
-| `native_delivered_through` | UTC upper bound from native delivery and drain evidence. |
-| `receipts` | One entry per broker message, with `message_id`, `published_at` (UTC) and `disposition` (`applied`, `pending` or `hold`). Applied and pending receipts also carry the decoded `id`, `subject`, `uid`, `generation`, `seq` and `op`. Use decimal strings for `id` and `subject`. |
+| `native_delivered_through`, `native_apply_watermark` | UTC delivery upper bound and exact frozen [apply watermark](https://docs.cloud.google.com/bigquery/docs/change-data-capture#monitor-table-upsert-operation-progress) from the past seven days. |
+| `receipts` | Per-message `message_id`, UTC `published_at`, and `disposition` (`applied`, `pending`, `hold`). Include decoded `id`, `subject`, `uid`, `generation`, `seq`, and `op` for applied and pending messages. IDs and subjects are decimal strings. |
 
-Use a protected local file and retain only the check summary. The gate trusts
-the reviewed receipt classifications. It requires the highest applied sequence
-for each activity, including deletes. Pending receipts stay out of the seed.
-A hold blocks the gate until reconciliation. A successful check is one
-checkpoint before switching readers or enabling the guarded writer.
+Seed the highest reviewed applied sequence per activity, including deletes.
+Keep pending events queued and reconcile holds before rerunning the check.
+Retain the check summary for the handoff.
 
 ## Related
 

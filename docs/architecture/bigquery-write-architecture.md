@@ -144,8 +144,8 @@ queue under the shared
 [schema revision policy](../runbooks/activity-row-schema-changes.md). The
 [manual rehearsal](../../scripts/ops/README.md#analytics-shadow-rehearsal)
 uses synthetic fixtures. Activity ingestion continues through native CDC.
-The [cutover gate](../../scripts/ops/README.md#analytics-cutover-gate) verifies
-the frozen baseline copy and ordering seed before switching writers.
+Use the [cutover gate](../../scripts/ops/README.md#analytics-cutover-gate)
+before switching writers.
 
 ## What the open questions resolved to
 

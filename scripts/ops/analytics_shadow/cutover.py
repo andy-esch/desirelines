@@ -7,16 +7,18 @@ import json
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import urlencode
 
 from google.cloud import bigquery
 from ops.analytics_shadow.worker import SEQUENCE
 from ops.dlq_replay import PubSub, ReplayError
 
 from stravapipe.adapters.firestore.activity_connection import validate_generation
-from stravapipe.domain.ownership import ActivityOwner
+from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 
 MAX_RECEIPTS = 1_000
 MAX_BYTES_BILLED = 1024**3
+BASELINE_AGE_DAYS = 7
 
 
 @dataclass(frozen=True)
@@ -29,7 +31,7 @@ class Seed:
 
 @dataclass(frozen=True)
 class Evidence:
-    native_delivered_through: datetime
+    native_apply_watermark: datetime
     seeds: tuple[Seed, ...]
     pending: int
 
@@ -42,11 +44,11 @@ def timestamp(value: str) -> datetime:
 
 
 def read_evidence(raw: dict[str, Any], now: datetime) -> Evidence:
-    start, end, delivered = (
-        timestamp(raw[key])
-        for key in ("capture_start", "capture_end", "native_delivered_through")
-    )
-    if not start < end <= now or not start <= delivered <= now:
+    start = timestamp(raw["capture_start"])
+    end = timestamp(raw["capture_end"])
+    delivered = timestamp(raw["native_delivered_through"])
+    watermark = timestamp(raw["native_apply_watermark"])
+    if not (start < end <= now and start <= delivered <= watermark <= now):
         raise ValueError("invalid capture or native delivery boundary")
     receipts = raw["receipts"]
     count = raw["observed_publications"]
@@ -58,20 +60,17 @@ def read_evidence(raw: dict[str, Any], now: datetime) -> Evidence:
     ):
         raise ValueError("capture count differs from the independent publication count")
 
-    identities: set[str] = set()
+    identities = [receipt["message_id"] for receipt in receipts]
+    if (
+        any(not isinstance(item, str) or not item for item in identities)
+        or len(set(identities)) != count
+    ):
+        raise ValueError("capture must contain unique broker message IDs")
     sequences: set[tuple[int, str]] = set()
     owners: dict[int, ActivityOwner] = {}
     applied: list[Seed] = []
     pending = 0
     for receipt in receipts:
-        message_id = receipt["message_id"]
-        if (
-            not isinstance(message_id, str)
-            or not message_id
-            or message_id in identities
-        ):
-            raise ValueError("capture must contain unique broker message IDs")
-        identities.add(message_id)
         published = timestamp(receipt["published_at"])
         if not start <= published < end:
             raise ValueError("receipt outside the capture window")
@@ -103,19 +102,25 @@ def read_evidence(raw: dict[str, Any], now: datetime) -> Evidence:
             raise ValueError("applied receipt lies after the native delivery bound")
         applied.append(Seed(activity_id, int(owner.subject), seq, op))
     latest = {seed.id: seed for seed in sorted(applied, key=lambda seed: seed.seq)}
-    return Evidence(delivered, tuple(latest.values()), pending)
+    return Evidence(watermark, tuple(latest.values()), pending)
 
 
-def native_route_frozen(pubsub: PubSub, subscription: str, topic: str) -> bool:
-    try:
-        return pubsub.request("GET", subscription).get("detached", False) is True
-    except ReplayError as failure:
-        if str(failure) != "Pub/Sub GET failed (HTTP 404)":
-            raise
-        attached = pubsub.request("GET", f"{topic}/subscriptions")
-        return not attached.get("nextPageToken") and subscription not in attached.get(
-            "subscriptions", []
-        )
+def native_routes_frozen(pubsub: PubSub, project: str, root: str) -> bool:
+    path = f"projects/{project}/subscriptions"
+    tables = {f"{root}.activities_live", f"{root}.activities_guarded"}
+    suffix = ""
+    while True:
+        page = pubsub.request("GET", path + suffix)
+        if any(
+            not sub.get("detached")
+            and sub.get("bigqueryConfig", {}).get("table") in tables
+            for sub in page.get("subscriptions", [])
+        ):
+            return False
+        token = page.get("nextPageToken")
+        if not token:
+            return True
+        suffix = "?" + urlencode({"pageToken": token})
 
 
 def verify(
@@ -124,40 +129,39 @@ def verify(
     dataset: str,
     evidence: Evidence,
 ) -> str:
-    environment = db.project.removeprefix("desirelines-")
     if db.project not in {"desirelines-dev", "desirelines-prod"}:
         raise ValueError("expected a Desirelines project")
-    if dataset == "desirelines":
-        subscription = f"desirelines-activities-live-writer-{environment}"
-        topic = f"desirelines-activity-rows-{environment}"
-    elif environment == "dev" and re.fullmatch(r"scratch_shadow_[0-9a-f]{12}", dataset):
-        topic = f"scratch-shadow-{dataset.removeprefix('scratch_shadow_')}"
-        subscription = f"{topic}-native"
-    else:
+    scratch = db.project == "desirelines-dev" and re.fullmatch(
+        r"scratch_shadow_[0-9a-f]{12}", dataset
+    )
+    if dataset != "desirelines" and not scratch:
         raise ValueError("expected the Desirelines dataset or a disposable dev dataset")
-    native = f"projects/{db.project}/subscriptions/{subscription}"
-    source_topic = f"projects/{db.project}/topics/{topic}"
-    if not native_route_frozen(pubsub, native, source_topic):
-        raise ValueError("freeze the native subscription before checking the copy")
 
     root = f"{db.project}.{dataset}"
+    if not native_routes_frozen(pubsub, db.project, root):
+        raise ValueError(
+            "detach direct BigQuery subscriptions before checking the copy"
+        )
     source = db.get_table(f"{root}.activities_live", timeout=15)
     copy = db.get_table(f"{root}.activities_guarded", timeout=15)
+    constraints = copy.table_constraints
+    key = constraints.primary_key if constraints is not None else None
     if (
         source.table_type != "TABLE"
         or copy.table_type != "TABLE"
         or source.schema != copy.schema
         or source.clustering_fields != copy.clustering_fields
-        or copy.table_constraints is None
-        or copy.table_constraints.primary_key is None
-        or copy.table_constraints.primary_key.columns != ["id"]
+        or key is None
+        or key.columns != ["id"]
     ):
         raise ValueError(
             "the physical copy must preserve schema, clustering and the activity primary key"
         )
 
-    # Identifiers are fixed names in an allowlisted project/dataset. Receipts are bound data.
+    # Read the applied CDC baseline without a runtime merge of pending changes.
+    # The query rejects watermarks outside the same staleness window.
     sql = f"""
+SET @@max_staleness_override = INTERVAL {BASELINE_AGE_DAYS} DAY;
 WITH expected AS (
   SELECT
     CAST(JSON_VALUE(item, '$.id') AS INT64) AS id,
@@ -182,7 +186,8 @@ watermarks AS (
   WHERE table_name IN ('activities_live', 'activities_guarded')
 )
 SELECT
-  (SELECT watermark FROM watermarks WHERE table_name = 'activities_live') AS source_watermark,
+  (SELECT watermark FROM watermarks WHERE table_name = 'activities_live'
+    AND watermark >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {BASELINE_AGE_DAYS} DAY)) AS source_watermark,
   (SELECT watermark FROM watermarks WHERE table_name = 'activities_guarded') AS copy_watermark,
   (SELECT COUNT(*) - COUNT(DISTINCT id) FROM source_rows) AS invalid_source_keys,
   (SELECT COUNT(*) - COUNT(DISTINCT id) FROM copy_rows) AS invalid_copy_keys,
@@ -213,18 +218,17 @@ SELECT
         ),
     )
     report = dict(next(iter(job.result(timeout=65, job_retry=None))).items())
-    watermark = report.pop("source_watermark")
-    if watermark is None or watermark < evidence.native_delivered_through:
+    if report.pop("source_watermark") != evidence.native_apply_watermark:
         raise ValueError(
-            f"native CDC apply watermark has not reached the delivery bound (job {job.job_id})"
+            f"native apply watermark differs from the reviewed baseline or is too old (job {job.job_id})"
         )
     if report.pop("copy_watermark") is not None:
         raise ValueError(f"the guarded copy already has CDC history (job {job.job_id})")
     failures = ", ".join(f"{key}={value}" for key, value in report.items() if value)
     if failures:
         raise ValueError(f"copy or seed mismatch (job {job.job_id}): {failures}")
-    if not native_route_frozen(pubsub, native, source_topic):
-        raise ValueError("native subscription resumed during the check")
+    if not native_routes_frozen(pubsub, db.project, root):
+        raise ValueError("a direct BigQuery subscription resumed during the check")
     return str(job.job_id)
 
 
@@ -234,13 +238,18 @@ def main() -> None:
     parser.add_argument("--environment", choices=("dev", "prod"), default="dev")
     parser.add_argument("--dataset", default="desirelines")
     args = parser.parse_args()
-    evidence = read_evidence(json.loads(args.evidence.read_text()), datetime.now(UTC))
-    with bigquery.Client(
-        project=f"desirelines-{args.environment}", location="US"
-    ) as db:
-        job = verify(db, PubSub(), args.dataset, evidence)
+    try:
+        evidence = read_evidence(
+            json.loads(args.evidence.read_text()), datetime.now(UTC)
+        )
+        with bigquery.Client(
+            project=f"desirelines-{args.environment}", location="US"
+        ) as db:
+            job = verify(db, PubSub(), args.dataset, evidence)
+    except (ActivityOwnershipError, ReplayError, ValueError) as failure:
+        raise SystemExit(f"Cutover blocked: {failure}") from None
     print(
-        f"PASS: frozen copy and {len(evidence.seeds)} ordering seeds match. "
+        f"PASS: desirelines-{args.environment}.{args.dataset} copy and {len(evidence.seeds)} seeds match. "
         f"{evidence.pending} captured events remain pending. BigQuery job {job}."
     )
 
