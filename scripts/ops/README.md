@@ -50,6 +50,31 @@ removes its fixture rows. It skips unrelated deliveries and leaves them
 unacknowledged. After an interruption, the printed fixture and job IDs can
 help locate residual rows or deliveries.
 
+## Analytics cutover gate
+
+After quiescing native publishing, draining and detaching its subscription,
+and preparing the guarded copy and ordering seed, run
+`just bq-guarded-cutover-check evidence.json prod`. Keep writers paused
+through verification. The command reads `activities_live`,
+`activities_guarded`, and `activities_guarded_order` from the same dataset
+and returns nonzero if the copy, native apply watermark, or seed disagrees
+with the reviewed capture.
+
+The evidence JSON uses these fields:
+
+| Field | Required evidence |
+| --- | --- |
+| `capture_start`, `capture_end` | Inclusive start and exclusive end in UTC. |
+| `observed_publications` | Independently verified publication count for the window. |
+| `native_delivered_through` | UTC upper bound from native delivery and drain evidence. |
+| `receipts` | One entry per broker message, with `message_id`, `published_at` (UTC) and `disposition` (`applied`, `pending` or `hold`). Applied and pending receipts also carry the decoded `id`, `subject`, `uid`, `generation`, `seq` and `op`. Use decimal strings for `id` and `subject`. |
+
+Use a protected local file and retain only the check summary. The gate trusts
+the reviewed receipt classifications. It requires the highest applied sequence
+for each activity, including deletes. Pending receipts stay out of the seed.
+A hold blocks the gate until reconciliation. A successful check is one
+checkpoint before switching readers or enabling the guarded writer.
+
 ## Related
 
 - [Bootstrap Guide](../../docs/guides/bootstrap.md) - Full environment setup walkthrough

@@ -21,6 +21,7 @@ from stravapipe.domain.ownership import ActivityOwner
 
 PROJECT = "desirelines-dev"
 LABELS = {"purpose": "synthetic-shadow-writer"}
+SEQUENCE = re.compile(r"[0-9A-F]{16}/[0-9A-F]{16}")
 
 
 def row_message(descriptor: Path) -> type[Message]:
@@ -52,7 +53,7 @@ def decode(message: dict[str, Any], row_type: type[Message]) -> dict[str, Any]:
     )
     operation = row.pop("_CHANGE_TYPE")
     sequence = row.pop("_CHANGE_SEQUENCE_NUMBER")
-    if not re.fullmatch(r"[0-9A-F]{16}/[0-9A-F]{16}", sequence):
+    if not SEQUENCE.fullmatch(sequence):
         raise ValueError("invalid activity change sequence")
     activity_id = int(row["id"])
     if operation == "UPSERT":
