@@ -147,6 +147,15 @@
     },
     {
       "customType": "regex",
+      "description": "Track the buf version CI installs; the github-actions manager updates buf-action itself but not its version input.",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": ["uses: bufbuild/buf-action@[^\\n]+\\n\\s+with:\\n\\s+version: (?<currentValue>[0-9.]+)"],
+      "depNameTemplate": "bufbuild/buf",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
       "description": "Track the pinned actionlint binary installed by CI; github-actions does not extract versions from go install commands.",
       "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
       "matchStrings": ["go install github\\.com/rhysd/actionlint/cmd/actionlint@(?<currentValue>v[0-9.]+)"],

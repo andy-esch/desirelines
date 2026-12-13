@@ -83,9 +83,10 @@ jobs:
         run: just verify-schemas
 
       - name: Install buf
-        uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
+        uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1.7.0
         with:
-          github_token: ${{ github.token }}
+          version: 1.76.0
+          setup_only: true
 
       - name: Lint proto files
         run: just proto-lint
@@ -417,15 +418,14 @@ jobs:
       - name: Set up Just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
-      - name: Read the pinned protoc version
-        id: protoc
-        run: echo "version=$(just --evaluate protoc_version)" >> "$GITHUB_OUTPUT"
-
       - name: Install protoc
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: ${{ steps.protoc.outputs.version }}
-          repo-token: ${{ github.token }}
+        run: |
+          version="$(just --evaluate protoc_version)"
+          archive="$RUNNER_TEMP/protoc.zip"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-linux-x86_64.zip"
+          unzip -q "$archive" -d "$RUNNER_TEMP/protoc"
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
 
       - name: Check generated protobuf TypeScript
         run: just proto-check-web
