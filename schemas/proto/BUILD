@@ -31,26 +31,9 @@ protobuf_sources(
     go_mod_address="packages/dispatcher:mod",
 )
 
-# BigQuery activities proto (Python only — used by stravapipe's BQ Storage
-# Write API wrapper). GENERATED FILE — regenerate via `just generate-bq-proto`.
-# See schemas/bigquery/generate_proto.py and the comment header in the
-# generated .proto. CI's `verify-schemas` recipe diffs against the BQ JSON
-# schema to catch drift.
-protobuf_sources(
-    name="bq_activities",
-    sources=["desirelines/bigquery/v1/bq_activities.proto"],
-    python_resolve="stravapipe",
-    # Python is the only consumer, but `export-codegen` runs the Go backend for
-    # every proto regardless. Without an address Pants cannot pick among the
-    # repo's three go_mod targets and the whole goal fails, so name one; the
-    # generated Go is never copied into the tree.
-    go_mod_address="packages/dispatcher:mod",
-)
-
-# BigQuery activity ROW proto (Go only — used by the dispatcher to publish to
-# the CDC topic under use_topic_schema). Same table schema as bq_activities
-# above, but timestamps are RFC 3339 strings rather than micros, and it carries
-# the CDC pseudocolumns. GENERATED FILE — regenerate via `just generate-bq-proto`.
+# BigQuery activity row proto (Go only: the dispatcher publishes it to the CDC
+# topic under use_topic_schema). GENERATED FILE: regenerate via
+# `just generate-bq-proto`. CI's `verify-schemas` recipe catches drift.
 #
 # go_mod_address is required, not optional: the proto declares `option
 # go_package`, and without an address Pants cannot tell which of the repo's

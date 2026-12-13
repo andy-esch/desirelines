@@ -1,11 +1,10 @@
 from collections.abc import Sequence
 import logging
-from typing import Any, TypedDict
+from typing import Any
 
 from google.api_core.exceptions import BadRequest
 from google.cloud.bigquery import (
     ArrayQueryParameter,
-    QueryJob,
     QueryJobConfig,
     ScalarQueryParameter,
 )
@@ -22,24 +21,6 @@ _STREAMING_BUFFER_ERROR_FRAGMENT = "would affect rows in the streaming buffer"
 logger = logging.getLogger(__name__)
 
 
-def _affected_rows(job: QueryJob) -> int:
-    """Rows a finished DML job affected.
-
-    `num_dml_affected_rows` is present-and-None for statements that affect no rows;
-    `or 0` collapses that to 0, as for a job without the attribute.
-    """
-    return getattr(job, "num_dml_affected_rows", 0) or 0
-
-
-class MergeResult(TypedDict):
-    """Result from a BigQuery MERGE operation."""
-
-    rows_affected: int
-    execution_time_ms: int | None
-    job_id: str
-    query_preview: str
-
-
 class BigQueryClientWrapper:
     def __init__(self, *, project_id: str):
         self.project_id = project_id
@@ -48,65 +29,6 @@ class BigQueryClientWrapper:
     def get_dataset(self, dataset_id: str) -> Any:
         """Fetch dataset metadata. Used as a lightweight readiness probe."""
         return self._client.get_dataset(dataset_id)
-
-    def _start_query(
-        self,
-        query: str,
-        query_parameters: Sequence[ScalarQueryParameter | ArrayQueryParameter] | None,
-    ) -> QueryJob:
-        """Start a query job carrying its parameters, or none."""
-        job_config = QueryJobConfig(query_parameters=query_parameters or [])
-        return self._client.query(query, job_config=job_config)
-
-    def execute_merge_query(
-        self,
-        query: str,
-        query_parameters: Sequence[ScalarQueryParameter | ArrayQueryParameter]
-        | None = None,
-    ) -> MergeResult:
-        """Execute MERGE query for upsert operations
-
-        Args:
-            query: SQL query string with optional @param placeholders
-            query_parameters: List of BigQuery query parameters for parameterized queries
-
-        Returns:
-            dict: Job statistics including rows affected, execution time, etc.
-        """
-        job = self._start_query(query, query_parameters)
-
-        try:
-            _ = job.result()  # Wait for completion
-
-            # Calculate execution time in milliseconds
-            execution_time_ms = None
-            if job.ended and job.started:
-                execution_time_ms = int(
-                    (job.ended - job.started).total_seconds() * 1000
-                )
-
-            # Extract statistics
-            stats: MergeResult = {
-                "rows_affected": _affected_rows(job),
-                "execution_time_ms": execution_time_ms,
-                "job_id": str(job.job_id),
-                "query_preview": query[:200],
-            }
-
-            logger.info(
-                "MERGE operation completed successfully",
-                extra={
-                    "operation": "bigquery_merge",
-                    "job_id": stats["job_id"],
-                    "rows_affected": stats["rows_affected"],
-                    "execution_time_ms": stats["execution_time_ms"],
-                },
-            )
-
-        except Exception as e:
-            logger.exception("MERGE operation failed")
-            raise BigQueryError(f"Failed to execute MERGE query: {e!s}") from e
-        return stats
 
     def execute_dml_query(
         self,
@@ -123,11 +45,13 @@ class BigQueryClientWrapper:
         Returns:
             Number of rows affected
         """
-        job = self._start_query(query, query_parameters)
+        job_config = QueryJobConfig(query_parameters=query_parameters or [])
+        job = self._client.query(query, job_config=job_config)
 
         try:
             _ = job.result()
-            rows_affected = _affected_rows(job)
+            # None when the statement affected no rows.
+            rows_affected = job.num_dml_affected_rows or 0
         except Exception as e:
             if isinstance(e, BadRequest) and _STREAMING_BUFFER_ERROR_FRAGMENT in str(e):
                 # Expected condition: rows are still in BigQuery's streaming

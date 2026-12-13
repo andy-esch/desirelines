@@ -1,6 +1,6 @@
 """Configuration for backfill Cloud Run Job.
 
-Loads athlete ID, year range, and database/BQ configuration from
+Loads athlete ID, year range, and database configuration from
 environment variables. Designed for Cloud Run Jobs where config
 is passed via env vars on job execution.
 
@@ -35,7 +35,6 @@ class BackfillConfig(BaseSettings):
 
     Optional env vars:
         BACKFILL_YEARS: Comma-separated years (default: current year)
-        GCP_BIGQUERY_DATASET: If set, also writes to BigQuery
         FIRESTORE_DATABASE: Firestore database ID (default: "(default)")
         BATCH_SIZE: Activities per PostgreSQL batch (default: 100)
     """
@@ -56,9 +55,6 @@ class BackfillConfig(BaseSettings):
         default="(default)",
         description="Firestore database ID",
     )
-
-    # BigQuery (optional — omit to skip BQ writes)
-    gcp_bigquery_dataset: str | None = None
 
     # Backfill parameters
     backfill_years: str | None = Field(

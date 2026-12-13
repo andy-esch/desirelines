@@ -1,44 +1,39 @@
 #!/usr/bin/env python3
-"""Generate a proto2 schema from a BigQuery JSON table schema.
+"""Generate the activity-row proto and live table schema from the BigQuery schema.
 
-Input:  schemas/bigquery/activities_full.json
-Output: schemas/proto/desirelines/bigquery/v1/bq_activities.proto
+Input:   schemas/bigquery/activities_full.json
+Outputs: schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto
+         schemas/bigquery/activities_live.json
+         schemas/bigquery/cdc_field_numbers.json
 
-Pants picks up the generated proto via its ``protobuf_sources`` target
-and codegens ``bq_activities_pb2.py`` for stravapipe to import. The
-just recipe ``proto-gen-backend`` runs this generator before invoking
-Pants. CI's ``verify-schemas`` re-runs the generator and diffs against
-the committed output to catch drift.
+The dispatcher publishes the proto to a schema-bound Pub/Sub topic, and a
+BigQuery subscription writes the rows to ``activities_live``. The just recipe
+``proto-gen-backend`` runs this generator before invoking Pants. CI's
+``verify-schemas`` re-runs it and diffs against the committed output.
 
 Run: ``just generate-bq-proto``
 
-**Why proto2, not proto3.** BigQuery Storage Write API rejects
-descriptors that carry the ``[proto3_optional=true]`` annotation —
-which is what proto3's ``optional`` keyword emits. Per Google's
-[Storage Write API best practices](https://docs.cloud.google.com/bigquery/docs/write-api-best-practices),
-use proto2 syntax with explicit field labels.
+**The generated proto is the live topic schema.** Any change to its text,
+comments included, commits a new Pub/Sub schema revision on deploy. See
+docs/runbooks/activity-row-schema-changes.md.
 
 Type mapping (BQ → proto2):
     INTEGER   → int64
     FLOAT     → double  (BQ FLOAT is 64-bit; proto's `float` is 32-bit)
     STRING    → string
     BOOLEAN   → bool
-    TIMESTAMP → int64   (micros-since-epoch; not the proto well-known
-                         Timestamp message — BQ Storage Write doesn't
-                         accept that)
+    TIMESTAMP → string  (Pub/Sub maps a string to a TIMESTAMP column if it is a
+                         valid BigQuery timestamp, which Strava's RFC 3339 is)
     JSON      → string  (JSON-encoded text)
     RECORD    → nested message (recursive)
 
 Mode mapping (BQ → proto2):
-    REPEATED  any     → ``repeated``
+    REPEATED     any  → ``repeated``
+    primary key       → ``required``
     anything else     → ``optional``
 
 A field with no ``mode`` is treated as NULLABLE, which is what BigQuery
 does with the same input.
-
-Every non-repeated field is labeled ``optional`` regardless of BQ's
-REQUIRED/NULLABLE designation — BQ enforces REQUIRED server-side at
-insert time, and proto2 needs every field to carry an explicit label.
 """
 
 from __future__ import annotations
@@ -51,7 +46,15 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BQ_SCHEMA_PATH = REPO_ROOT / "schemas/bigquery/activities_full.json"
-OUTPUT_PATH = REPO_ROOT / "schemas/proto/desirelines/bigquery/v1/bq_activities.proto"
+OUTPUT_PATH = (
+    REPO_ROOT / "schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto"
+)
+PROTO_PACKAGE = "desirelines.bigquery.cdc.v1"
+MESSAGE_NAME = "ActivityRow"
+# The Pants target sets a matching `go_mod_address`. With one and not the other,
+# Pants cannot tell which go_mod target owns the generated Go and every broad
+# goal fails. See schemas/proto/BUILD.
+GO_PACKAGE = "github.com/andy-esch/desirelines/packages/dispatcher/types/generated"
 
 
 # Intentionally incomplete: only the BQ scalar types that activities_full.json
@@ -63,59 +66,17 @@ _BQ_TO_PROTO_SCALAR: dict[str, str] = {
     "FLOAT": "double",
     "STRING": "string",
     "BOOLEAN": "bool",
+    "TIMESTAMP": "string",
     "JSON": "string",  # JSON-encoded; see module docstring
 }
-# TIMESTAMP is deliberately absent: the two profiles encode it differently, so
-# _emit_field resolves it from the profile before consulting this map.
-
-
-@dataclass(frozen=True)
-class _Profile:
-    """The parts of the emitted proto that differ per consumer.
-
-    Two consumers want the same table shape with different encodings:
-
-    - **storage-write** — the BigQuery Storage Write API, via stravapipe.
-      Requires TIMESTAMP as int64 micros-since-epoch. Python only.
-    - **pubsub-cdc** — the Pub/Sub BigQuery subscription, via the dispatcher.
-      Its proto→BQ mapping accepts a `string` for a TIMESTAMP column provided
-      the value is a valid BigQuery timestamp, which Strava's RFC 3339 already
-      is. That lets the producer pass timestamps through untouched instead of
-      converting every one, so this profile takes `string`. It also carries the
-      two CDC pseudocolumns, and generates Go.
-
-    Both are emitted from the same BQ schema, so the table stays the single
-    source of truth for either path.
-    """
-
-    output_path: Path
-    proto_package: str
-    message_name: str
-    timestamp_type: str
-    timestamp_note: str
-    purpose: str
-    go_package: str | None = None
-    cdc_fields: bool = False
-    # Whether field numbers come from the committed lock rather than position.
-    # Only the encoding that travels as binary needs it.
-    locked_numbers: bool = False
-    # Whether to label the primary key `required`. Only the profile whose schema
-    # is compared against the table needs it; the Storage Write API wants every
-    # field `optional`.
-    required_primary_key: bool = False
-
 
 # The CDC pseudocolumns, shaped like BQ columns so the normal field emitter
 # handles them. They are not columns in activities_full.json — BigQuery
 # consumes them as operation metadata rather than storing them — so they are
 # appended here rather than added to the table schema.
 #
-# Their field numbers are PINNED, unlike every other field, which is numbered by
-# position. On a schema-bound topic the encoding is binary, so the field number
-# is the wire identity: if these were numbered by position they would shift the
-# moment a column is added to the table, and messages already in flight would
-# decode into the wrong fields. Pinning them far above the column range means
-# the table can grow without ever disturbing them.
+# Their field numbers are pinned far above the column range, so the table can
+# grow without ever reaching them.
 _CDC_FIELD_NUMBER = "_proto_field_number"
 _CDC_COLUMNS: list[dict[str, Any]] = [
     {
@@ -134,55 +95,12 @@ _CDC_COLUMNS: list[dict[str, Any]] = [
     },
 ]
 
-STORAGE_WRITE = _Profile(
-    output_path=REPO_ROOT / "schemas/proto/desirelines/bigquery/v1/bq_activities.proto",
-    proto_package="desirelines.bigquery.v1",
-    message_name="Activity",
-    timestamp_type="int64",
-    timestamp_note="micros since epoch",
-    purpose=(
-        "Mirrors the BigQuery `activities` table schema for use with the\n"
-        "// BigQuery Storage Write API."
-    ),
-    # Only Python consumes this proto, but `go_package` is not optional:
-    # `pants export-codegen` runs every enabled backend, and protoc-gen-go
-    # fails outright on a proto that lacks it. The generated Go is never copied
-    # into the source tree — see proto-gen-backend, which copies by filename.
-    go_package="github.com/andy-esch/desirelines/packages/stravapipe/types/generated",
-)
-
-PUBSUB_CDC = _Profile(
-    # Its own directory and proto package, deliberately. Sharing a package with
-    # the Python-only bq_activities proto made Pants' Go backend try to generate
-    # Go for that one too, which fails since it has no `option go_package`.
-    output_path=REPO_ROOT
-    / "schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto",
-    proto_package="desirelines.bigquery.cdc.v1",
-    message_name="ActivityRow",
-    timestamp_type="string",
-    timestamp_note="RFC 3339 string; Pub/Sub maps string to a TIMESTAMP column",
-    purpose=(
-        "Mirrors the BigQuery `activities` table schema for the Pub/Sub\n"
-        "// BigQuery subscription (use_topic_schema), plus the CDC\n"
-        "// pseudocolumns. Timestamps are strings here, not micros: the\n"
-        "// subscription accepts a string for a TIMESTAMP column, so the\n"
-        "// producer forwards Strava's RFC 3339 values unchanged."
-    ),
-    go_package="github.com/andy-esch/desirelines/packages/dispatcher/types/generated",
-    cdc_fields=True,
-    locked_numbers=True,
-    required_primary_key=True,
-)
-
-PROFILES: tuple[_Profile, ...] = (STORAGE_WRITE, PUBSUB_CDC)
-
-# Committed field-number assignments for the pubsub-cdc profile.
+# Committed field-number assignments.
 #
-# That profile is published as binary against a Pub/Sub topic schema, where a
-# field's NUMBER is its wire identity. Numbering by position would make
-# appending a column safe but inserting or reordering one silently destructive:
-# every following field shifts and in-flight messages decode into the wrong
-# fields. Locking the assignments makes position irrelevant — a column can move
+# Rows are published as binary against a Pub/Sub topic schema, where a field's
+# NUMBER is its wire identity. Numbering by position would make appending a column
+# safe but inserting or reordering one silently destructive: every following
+# field shifts and in-flight messages decode into the wrong fields. Locking the assignments makes position irrelevant — a column can move
 # anywhere in the BQ schema and keep its number.
 #
 # Regenerating updates this file: existing paths keep their number, new ones get
@@ -228,8 +146,7 @@ LIVE_SCHEMA_PATH = REPO_ROOT / "schemas/bigquery/activities_live.json"
 # The label states an invariant that already holds rather than adding one.
 _PRIMARY_KEY = "id"
 
-# Guard for the positional numbering in _emit_message: growing the table past
-# these would silently collide with the pins.
+# Numbers _locked_number must never hand to a column.
 _PINNED_FIELD_NUMBERS: frozenset[int] = frozenset(
     col[_CDC_FIELD_NUMBER] for col in _CDC_COLUMNS
 )
@@ -246,12 +163,8 @@ class _Emit:
 
     lines: list[str]
     # Locked `Message.field` → number assignments, mutated as new fields are
-    # allocated. None means number by position (the storage-write profile,
-    # which is matched by name and does not care).
-    numbers: dict[str, int] | None = None
-    # Defaults to the original profile so callers that predate the split — and
-    # the generator's own unit tests — construct an _Emit unchanged.
-    profile: _Profile = STORAGE_WRITE
+    # allocated.
+    numbers: dict[str, int]
     indent: int = 0
     # Message nesting depth; 0 is the row message itself. Distinguishes the
     # top-level primary key from same-named `id` fields on nested records.
@@ -287,22 +200,11 @@ def _emit_message(
             out.write()
 
     # Second pass: emit field declarations.
-    field_number = 1
     for col in schema:
-        pinned = col.get(_CDC_FIELD_NUMBER)
-        if pinned is not None:
-            _emit_field(col, pinned, out)
-            continue
-        if out.numbers is not None:
-            _emit_field(col, _locked_number(out.numbers, name, col["name"]), out)
-            continue
-        if field_number in _PINNED_FIELD_NUMBERS:
-            raise RuntimeError(
-                f"positional numbering reached {field_number}, which is pinned for a "
-                "CDC pseudocolumn; move the pins higher before growing the table"
-            )
-        _emit_field(col, field_number, out)
-        field_number += 1
+        number = col.get(_CDC_FIELD_NUMBER)
+        if number is None:
+            number = _locked_number(out.numbers, name, col["name"])
+        _emit_field(col, number, out)
 
     out.indent -= 1
     out.write("}")
@@ -351,9 +253,6 @@ def _emit_field(col: dict[str, Any], field_number: int, out: _Emit) -> None:
 
     if bq_type == "RECORD":
         type_name = _to_message_name(name)
-    elif bq_type == "TIMESTAMP":
-        # Profile-driven: the two consumers disagree on the encoding.
-        type_name = out.profile.timestamp_type
     else:
         try:
             type_name = _BQ_TO_PROTO_SCALAR[bq_type]
@@ -363,13 +262,12 @@ def _emit_field(col: dict[str, Any], field_number: int, out: _Emit) -> None:
                 "add it to _BQ_TO_PROTO_SCALAR"
             ) from None
 
-    # Proto2: every non-repeated field needs an explicit label. We mark
-    # everything `optional` (even fields BQ declares REQUIRED) per
-    # Google's BQ Storage Write API guidance; BQ enforces REQUIRED at
-    # insert time independently of the proto label.
+    # Proto2: every non-repeated field needs an explicit label. Everything but
+    # the key is `optional`, even fields BQ declares REQUIRED, because a delete
+    # carries only the key.
     if mode == "REPEATED":
         prefix = "repeated "
-    elif out.profile.required_primary_key and out.depth == 0 and name == _PRIMARY_KEY:
+    elif out.depth == 0 and name == _PRIMARY_KEY:
         # Matches the table's REQUIRED key column, which BigQuery will not let
         # us relax. See _PRIMARY_KEY.
         prefix = "required "
@@ -386,7 +284,10 @@ def _emit_field(col: dict[str, Any], field_number: int, out: _Emit) -> None:
     # generator's output byte-identical to buf's canonical form.
     suffix = ""
     if bq_type == "TIMESTAMP":
-        suffix = f" // BQ TIMESTAMP — {out.profile.timestamp_note}"
+        suffix = (
+            " // BQ TIMESTAMP — RFC 3339 string; "
+            "Pub/Sub maps string to a TIMESTAMP column"
+        )
     elif bq_type == "JSON":
         suffix = " // BQ JSON — JSON-encoded string"
 
@@ -451,25 +352,16 @@ def load_field_numbers() -> dict[str, int]:
 
 def generate(
     bq_schema_path: Path = BQ_SCHEMA_PATH,
-    profile: _Profile = STORAGE_WRITE,
     numbers: dict[str, int] | None = None,
 ) -> str:
     """Produce the full `.proto` file content from the BQ JSON schema.
 
-    For the pubsub-cdc profile, ``numbers`` is the field-number lock; it is
-    mutated in place as new fields are allocated so the caller can persist it.
+    ``numbers`` is the field-number lock. It is mutated in place as new fields
+    are allocated so the caller can persist it.
     """
-    schema_doc = json.loads(bq_schema_path.read_text())
-    schema = schema_doc["schema"]
-    if profile.cdc_fields:
-        # Appended, not merged into the table schema: BigQuery consumes these
-        # as operation metadata rather than storing them as columns.
-        schema = schema + _CDC_COLUMNS
-    # Hardcoded: BQ table name is plural ("activities"); proto convention
-    # is singular for row-shaped messages. If we generalize this generator
-    # to other tables, accept the message name as input rather than
-    # depluralize automatically (English plurals are gnarly).
-    message_name = profile.message_name
+    # Appended, not merged into the table schema: BigQuery consumes these as
+    # operation metadata rather than storing them as columns.
+    schema = json.loads(bq_schema_path.read_text())["schema"] + _CDC_COLUMNS
 
     rel_input = bq_schema_path.relative_to(REPO_ROOT).as_posix()
 
@@ -477,7 +369,11 @@ def generate(
         "// Code generated by schemas/bigquery/generate_proto.py. DO NOT EDIT.",
         f"// Source: {rel_input}",
         "//",
-        f"// {profile.purpose}",
+        "// Mirrors the BigQuery `activities` table schema for the Pub/Sub",
+        "// BigQuery subscription (use_topic_schema), plus the CDC",
+        "// pseudocolumns. Timestamps are strings here, not micros: the",
+        "// subscription accepts a string for a TIMESTAMP column, so the",
+        "// producer forwards Strava's RFC 3339 values unchanged.",
         "//",
         "// Field numbering is sequential per-message; consumers match by name,",
         "// not number, so reordering is safe.",
@@ -491,43 +387,24 @@ def generate(
         "",
         'syntax = "proto2";',
         "",
-        f"package {profile.proto_package};",
+        f"package {PROTO_PACKAGE};",
         "",
-        *_go_package_lines(profile),
+        "// Generates Go; the Pants target sets a matching `go_mod_address`.",
+        f'option go_package = "{GO_PACKAGE}";',
         "",
     ]
 
-    if profile.locked_numbers and numbers is None:
+    if numbers is None:
         numbers = load_field_numbers()
-    out = _Emit(lines=header.copy(), profile=profile, numbers=numbers)
-    _emit_message(schema, message_name, out)
+    out = _Emit(lines=header, numbers=numbers)
+    _emit_message(schema, MESSAGE_NAME, out)
 
     # Trailing newline for POSIX hygiene.
     return "\n".join(out.lines) + "\n"
 
 
-def _go_package_lines(profile: _Profile) -> list[str]:
-    """The `option go_package` declaration, or an explanation of its absence.
-
-    `go_package` and the target's `go_mod_address` must be set together. With
-    the option but no address, Pants' Go backend generates Go for the proto and
-    cannot tell which of the repo's several `go_mod` targets owns it — every
-    broad goal then fails with InvalidTargetException. See schemas/proto/BUILD.
-    """
-    if profile.go_package is None:
-        return [
-            "// Deliberately no `option go_package`: this proto is Python-only,",
-            "// and declaring it without a matching `go_mod_address` on the",
-            "// Pants target makes the owning Go module ambiguous.",
-        ]
-    return [
-        "// Generates Go; the Pants target sets a matching `go_mod_address`.",
-        f'option go_package = "{profile.go_package}";',
-    ]
-
-
 def main(argv: list[str] | None = None) -> int:
-    """Regenerate every profile and write. With ``--check``, regenerate
+    """Regenerate every output and write. With ``--check``, regenerate
     in-memory and exit non-zero if any output differs from its committed
     file. ``--check`` is the form `verify-schemas` calls in CI.
     """
@@ -536,29 +413,22 @@ def main(argv: list[str] | None = None) -> int:
 
     failed = False
     numbers = load_field_numbers()
-    for profile in PROFILES:
-        content = generate(
-            profile=profile, numbers=numbers if profile.locked_numbers else None
-        )
-        rel_output = profile.output_path.relative_to(REPO_ROOT).as_posix()
-
-        if check_only:
-            existing = (
-                profile.output_path.read_text() if profile.output_path.exists() else ""
+    content = generate(numbers=numbers)
+    rel_output = OUTPUT_PATH.relative_to(REPO_ROOT).as_posix()
+    if check_only:
+        existing = OUTPUT_PATH.read_text() if OUTPUT_PATH.exists() else ""
+        if existing != content:
+            print(
+                f"FAIL: {rel_output} is out of sync with activities_full.json.\n"
+                "   Run: just generate-bq-proto",
+                file=sys.stderr,
             )
-            if existing != content:
-                print(
-                    f"FAIL: {rel_output} is out of sync with activities_full.json.\n"
-                    "   Run: just generate-bq-proto",
-                    file=sys.stderr,
-                )
-                failed = True
-            else:
-                print(f"OK: {rel_output} is in sync")
-            continue
-
-        profile.output_path.parent.mkdir(parents=True, exist_ok=True)
-        profile.output_path.write_text(content)
+            failed = True
+        else:
+            print(f"OK: {rel_output} is in sync")
+    else:
+        OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        OUTPUT_PATH.write_text(content)
         print(f"OK: generated {rel_output} ({len(content)} bytes)")
 
     live_schema = (

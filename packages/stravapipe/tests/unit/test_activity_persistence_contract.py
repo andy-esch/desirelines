@@ -1,7 +1,7 @@
 """Executable compatibility contract for persisted activity fields.
 
 The manifest records policy; these tests derive inventories from the actual
-Pydantic models, PostgreSQL writer mapping, and generated BigQuery descriptor.
+Pydantic models, PostgreSQL writer mapping, and BigQuery table schema.
 Adding a field to any of those surfaces without recording both live and
 backfill behavior must fail normal CI.
 """
@@ -13,10 +13,6 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
-from stravapipe.adapters.gcp._bigquery_storage import (
-    BigQueryStorageWriter,
-    _populate_message,
-)
 from stravapipe.adapters.postgres._repository import (
     _ACTIVITY_COLUMN_ATTRIBUTES,
     _ACTIVITY_COLUMNS,
@@ -29,7 +25,6 @@ from stravapipe.domain import (
     StandardActivity,
     SummaryStravaActivity,
 )
-from stravapipe.types.generated import bq_activities_pb2
 
 _AVAILABILITY = {"available", "unavailable"}
 _POSTGRES_KINDS = {"column", "derived_column", "route", "not_persisted"}
@@ -114,28 +109,22 @@ def _source_nested_path_ownership() -> tuple[set[str], set[str]]:
     return detailed_paths, summary_paths
 
 
-def _find_proto_field_at_path(descriptor: Any, path: str) -> Any | None:
-    """Walk a dotted path through nested protobuf messages."""
-    parts = path.split(".")
-    current = descriptor
-    for index, part in enumerate(parts):
-        field = current.fields_by_name.get(part)
-        if field is None:
-            return None
-        if index == len(parts) - 1:
-            return field
-        if field.message_type is None:
-            return None
-        current = field.message_type
-    return None
+def _bigquery_paths(
+    columns: list[dict[str, Any]] | None = None, *, prefix: str = ""
+) -> set[str]:
+    """Dotted paths of every column, nested ones included, in the table schema."""
+    if columns is None:
+        columns = _load_json("schemas/bigquery/activities_full.json")["schema"]
+    paths: set[str] = set()
+    for column in columns:
+        path = f"{prefix}{column['name']}"
+        paths.add(path)
+        paths |= _bigquery_paths(column.get("fields", []), prefix=f"{path}.")
+    return paths
 
 
-def _bq_message(
-    activity: DetailedStravaActivity | SummaryStravaActivity,
-) -> bq_activities_pb2.Activity:
-    message = bq_activities_pb2.Activity()
-    _populate_message(message, BigQueryStorageWriter._dump_for_bq(activity))
-    return message
+def _bigquery_columns() -> set[str]:
+    return {path for path in _bigquery_paths() if "." not in path}
 
 
 def test_manifest_shape_and_dispositions_are_valid():
@@ -195,10 +184,7 @@ def test_manifest_covers_every_source_and_destination_field():
     detailed_fields = set(DetailedStravaActivity.model_fields)
     summary_fields = set(SummaryStravaActivity.model_fields)
     postgres_fields = set(StandardActivity.model_fields)
-    bigquery_fields = {
-        field.name for field in bq_activities_pb2.Activity.DESCRIPTOR.fields
-    }
-    expected = detailed_fields | summary_fields | postgres_fields | bigquery_fields
+    expected = detailed_fields | summary_fields | postgres_fields | _bigquery_columns()
 
     assert contract_fields == expected, (
         "Persisted activity contract field inventory drifted.\n"
@@ -295,14 +281,23 @@ def test_postgres_contract_matches_model_and_repository_mapping():
     assert params["source"] == "strava"
 
 
-def test_bigquery_contract_matches_descriptor_and_summary_exclusions():
+def test_backfill_writes_only_fields_postgres_stores():
+    """PostgreSQL is the backfill's only destination."""
+    for name, disposition in _contract()["fields"].items():
+        # The athlete ID is stored with the external-ID mapping instead.
+        if disposition["backfill"] != "write" or name == "athlete":
+            continue
+        kinds = {mapping["kind"] for mapping in disposition["postgres"]}
+        assert kinds != {"not_persisted"}, name
+
+
+def test_bigquery_contract_matches_table_schema_and_summary_exclusions():
     contract = _contract()
     contract_fields = contract["fields"]
-    descriptor_fields = {
-        field.name for field in bq_activities_pb2.Activity.DESCRIPTOR.fields
-    }
+    columns = _bigquery_columns()
+    paths = _bigquery_paths()
 
-    for name in descriptor_fields:
+    for name in columns:
         bigquery = contract_fields[name]["bigquery"]
         assert bigquery == {"kind": "column", "target": name}, name
 
@@ -313,22 +308,16 @@ def test_bigquery_contract_matches_descriptor_and_summary_exclusions():
         bigquery = disposition["bigquery"]
         if bigquery["kind"] != "column":
             continue
-        assert (
-            _find_proto_field_at_path(
-                bq_activities_pb2.Activity.DESCRIPTOR, bigquery["target"]
-            )
-            is not None
-        ), f"{path}: BigQuery target {bigquery['target']!r} is not in the proto"
+        assert bigquery["target"] in paths, (
+            f"{path}: BigQuery target {bigquery['target']!r} is not in the table"
+        )
 
     exclusions = {
         name
         for name, disposition in contract_fields.items()
         if disposition["bigquery"]["kind"] == "excluded"
     }
-    assert exclusions == SummaryStravaActivity._BQ_EXCLUDE_FIELDS
-
-    summary = SummaryStravaActivity.model_validate(_fixture("activity_1.json"))
-    assert set(BigQueryStorageWriter._dump_for_bq(summary)) <= descriptor_fields
+    assert exclusions == set(SummaryStravaActivity.model_fields) - columns
 
 
 def test_detailed_and_summary_projections_land_shared_fields_equivalently():
@@ -348,21 +337,6 @@ def test_detailed_and_summary_projections_land_shared_fields_equivalently():
     assert detailed_params["trainer"] is False
     assert detailed_params["manual"] is False
 
-    detailed_bq = _bq_message(detailed)
-    summary_bq = _bq_message(summary)
-    for field in (
-        "id",
-        "name",
-        "type",
-        "sport_type",
-        "distance",
-        "moving_time",
-        "elapsed_time",
-        "trainer",
-        "manual",
-    ):
-        assert getattr(detailed_bq, field) == getattr(summary_bq, field), field
-
 
 def test_detail_only_field_is_explicitly_unavailable_to_summary_backfill():
     disposition = _contract()["fields"]["hide_from_home"]
@@ -370,15 +344,6 @@ def test_detail_only_field_is_explicitly_unavailable_to_summary_backfill():
     assert disposition["summary"] == "unavailable"
     assert disposition["live"] == "create_write"
     assert disposition["backfill"] == "leave_unavailable"
-
-    raw_activity = _fixture("activity_1.json")
-    detailed = DetailedStravaActivity.model_validate(raw_activity)
-    summary = SummaryStravaActivity.model_validate(raw_activity)
-    detailed_bq = _bq_message(detailed)
-    summary_bq = _bq_message(summary)
-
-    assert detailed_bq.HasField("hide_from_home")
-    assert not summary_bq.HasField("hide_from_home")
 
 
 def test_full_polyline_is_detailed_only_while_summary_polyline_is_shared():
@@ -397,11 +362,7 @@ def test_full_polyline_is_detailed_only_while_summary_polyline_is_shared():
     raw_activity = _fixture("activity_1.json")
     detailed = DetailedStravaActivity.model_validate(raw_activity)
     summary = SummaryStravaActivity.model_validate(raw_activity)
-    detailed_bq = _bq_message(detailed)
-    summary_bq = _bq_message(summary)
 
     assert detailed.map.polyline
-    assert detailed_bq.map.polyline == detailed.map.polyline
-    assert detailed_bq.map.HasField("polyline")
-    assert not summary_bq.map.HasField("polyline")
-    assert detailed_bq.map.summary_polyline == summary_bq.map.summary_polyline
+    assert "polyline" not in type(summary.map).model_fields
+    assert detailed.map.summary_polyline == summary.map.summary_polyline

@@ -25,7 +25,6 @@ def backfill_main_mocks():
         "create_session_factory",
         "instrument_sqlalchemy_engine",
         "SqlAlchemyUnitOfWork",
-        "make_write_activities",
         "BackfillService",
         "shutdown_tracing",
     )
@@ -42,7 +41,6 @@ def backfill_main_mocks():
         config.athlete_id = "15339103"
         config.years = [2024]
         config.gcp_project_id = "desirelines-dev"
-        config.gcp_bigquery_dataset = "desirelines"
         config.firestore_database = "desirelines"
         config.strava_client_id = "123"
         config.strava_client_secret = "client-secret"
@@ -103,7 +101,6 @@ def test_log_result_uses_consistent_terminal_metrics(
         total_activities=7,
         total_pg_inserted=3,
         total_pg_updated=4,
-        total_bq_merged=7,
         total_source_errors=total_source_errors,
         total_errors=total_errors,
         duration_seconds=12.5,
@@ -117,14 +114,13 @@ def test_log_result_uses_consistent_terminal_metrics(
     log.assert_called_once_with(
         "Backfill %s: %d activities "
         "(source errors: %d; processing errors: %d; "
-        "PG: %d inserted, %d updated; BQ: %d merged; errors: %d) in %.1fs",
+        "PG: %d inserted, %d updated; errors: %d) in %.1fs",
         status,
         7,
         total_source_errors,
         0,
         3,
         4,
-        7,
         total_errors,
         12.5,
     )
@@ -150,40 +146,33 @@ def test_log_result_preserves_exit_code_when_logging_fails(
     assert exit_code == expected_exit_code
 
 
-def test_cleanup_resources_disposes_postgres_after_bigquery_close_failure():
-    bq_writer = MagicMock()
+def test_cleanup_resources_flushes_tracing_after_postgres_dispose_failure():
     db_engine = MagicMock()
     cleanup_order: list[str] = []
 
-    def close_bigquery() -> None:
-        cleanup_order.append("bigquery")
-        raise RuntimeError("close failed")
+    def dispose() -> None:
+        cleanup_order.append("postgres")
+        raise RuntimeError("dispose failed")
 
-    bq_writer.close.side_effect = close_bigquery
-    db_engine.dispose.side_effect = lambda: cleanup_order.append("postgres")
+    db_engine.dispose.side_effect = dispose
 
     with patch(
         "stravapipe.cloudrun.backfill_job.shutdown_tracing",
         side_effect=lambda: cleanup_order.append("tracing"),
     ):
-        _cleanup_resources(bq_writer=bq_writer, db_engine=db_engine)
+        _cleanup_resources(db_engine)
 
-    bq_writer.close.assert_called_once_with()
-    db_engine.dispose.assert_called_once_with()
-    assert cleanup_order == ["bigquery", "postgres", "tracing"]
+    assert cleanup_order == ["postgres", "tracing"]
 
 
-def test_cleanup_resources_never_masks_outcome_when_all_cleanup_logging_fails():
-    bq_writer = MagicMock()
+def test_cleanup_resources_never_masks_outcome_when_cleanup_logging_fails():
     db_engine = MagicMock()
-    bq_writer.close.side_effect = RuntimeError("BQ close failed")
     db_engine.dispose.side_effect = RuntimeError("PG dispose failed")
 
     with patch("stravapipe.cloudrun.backfill_job.logger") as mock_logger:
         mock_logger.error.side_effect = RuntimeError("logging failed")
-        _cleanup_resources(bq_writer=bq_writer, db_engine=db_engine)
+        _cleanup_resources(db_engine)
 
-    bq_writer.close.assert_called_once_with()
     db_engine.dispose.assert_called_once_with()
 
 
@@ -191,16 +180,13 @@ def test_cleanup_resources_never_masks_outcome_when_all_cleanup_logging_fails():
     ("total_errors", "expected_exit_code"),
     [(0, 0), (1, 1)],
 )
-@pytest.mark.parametrize("bq_dataset", ["desirelines", ""])
 def test_main_threads_tracer_and_preserves_exit_during_flush_failure(
     backfill_main_mocks,
     total_errors: int,
     expected_exit_code: int,
-    bq_dataset: str,
 ):
-    """Both sink modes share one tracer and flush without changing exit status."""
+    """The job shares one tracer and flushes without changing exit status."""
     mocks = backfill_main_mocks
-    mocks["config"].gcp_bigquery_dataset = bq_dataset
     result = BackfillResult(athlete_id="15339103", total_errors=total_errors)
     mocks["BackfillService"].return_value.backfill_user.return_value = result
     mocks["shutdown_tracing"].side_effect = RuntimeError("span flush failed")
@@ -220,20 +206,6 @@ def test_main_threads_tracer_and_preserves_exit_during_flush_failure(
     )
     assert uow is mocks["SqlAlchemyUnitOfWork"].return_value
 
-    if bq_dataset:
-        mocks["make_write_activities"].assert_called_once_with(
-            project_id="desirelines-dev",
-            bq_dataset=bq_dataset,
-            tracer=mocks["tracer"],
-        )
-        assert (
-            service_kwargs["bq_writer"] is mocks["make_write_activities"].return_value
-        )
-        mocks["make_write_activities"].return_value.close.assert_called_once_with()
-    else:
-        mocks["make_write_activities"].assert_not_called()
-        assert service_kwargs["bq_writer"] is None
-
     mocks["engine"].dispose.assert_called_once_with()
     mocks["shutdown_tracing"].assert_called_once_with()
     mocks["sys_exit"].assert_called_once_with(expected_exit_code)
@@ -249,7 +221,6 @@ def test_main_flushes_tracing_when_backfill_raises(backfill_main_mocks):
         main()
 
     assert caught.value is backfill_error
-    mocks["make_write_activities"].return_value.close.assert_called_once_with()
     mocks["engine"].dispose.assert_called_once_with()
     mocks["shutdown_tracing"].assert_called_once_with()
     mocks["sys_exit"].assert_not_called()

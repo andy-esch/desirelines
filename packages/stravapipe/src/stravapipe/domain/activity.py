@@ -9,7 +9,7 @@ Note on type: ignore[prop-decorator]:
 
 from datetime import datetime
 import json
-from typing import Any, ClassVar
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
@@ -124,8 +124,7 @@ class SummaryGear(BaseModel):
 class PhotosSummaryPrimary(BaseModel):
     """Photo summary from Strava API.
 
-    Note: The `urls` field comes from Strava as a dict but is stored as a JSON string
-    for simpler BigQuery storage. The validator handles this transformation.
+    Note: Strava sends `urls` as a dict. The validator converts it to a JSON string.
     """
 
     id: str | None = None
@@ -169,20 +168,8 @@ class SummaryStravaActivity(BaseModel):
 
     Suitable for:
     - Bulk backfilling (1 API call per 100 activities vs 1 per activity)
-    - BigQuery insertion (missing fields will be NULL)
     - Aggregation calculations (has distance, date, type, etc.)
     """
-
-    # Fields present in SummaryActivity but not in the BigQuery schema.
-    # Used by to_bq_dict() to exclude them during serialization.
-    _BQ_EXCLUDE_FIELDS: ClassVar[set[str]] = {
-        "resource_state",  # Conflicts with athlete.resource_state
-        "location_city",
-        "location_state",
-        "location_country",
-        "from_accepted_tag",
-        "utc_offset",
-    }
 
     # Core identification
     id: int
@@ -281,10 +268,6 @@ class SummaryStravaActivity(BaseModel):
     # - stats_visibility: list[StatsVisibility]
     # - display_hide_heartrate_option: bool
     # - available_zones: list[str]
-
-    def to_bq_dict(self) -> dict[str, Any]:
-        """Serialize to dict for BigQuery insertion, excluding fields not in the BQ schema."""
-        return self.model_dump(mode="json", exclude=self._BQ_EXCLUDE_FIELDS)
 
 
 class StandardActivity(BaseModel):
@@ -389,7 +372,6 @@ class DetailedStravaActivity(BaseModel):
     """Detailed Strava activity model with full Strava API fields.
 
     Represents a complete activity from Strava's API with all available fields (~60 fields).
-    Used by BQ inserter for full storage in BigQuery.
     """
 
     id: int

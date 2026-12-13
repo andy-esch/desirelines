@@ -88,12 +88,6 @@ variable "enable_activity_row_publish_alert" {
   default     = false
 }
 
-variable "enable_backfill_bigquery_writes" {
-  description = "Whether the Cloud Run backfill job writes summary activities to BigQuery in addition to PostgreSQL. Disabled by default while the BigQuery backfill contract is redesigned holistically; PostgreSQL remains the product source of truth."
-  type        = bool
-  default     = false
-}
-
 # Deployment version tracking for code provenance and observability
 variable "deployment_version" {
   description = "Desired application version for observability and tag-based Cloud Run image fallback. Hosted releases use a full git commit SHA; image_digests select the deployed bytes. This value alone does not verify image provenance."

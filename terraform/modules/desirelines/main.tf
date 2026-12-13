@@ -732,22 +732,6 @@ resource "google_secret_manager_secret_iam_member" "backfill_strava_api_secrets"
   member    = "serviceAccount:${google_service_account.backfill.email}"
 }
 
-# Backfill needs BigQuery dataEditor only when the optional sink is enabled.
-resource "google_bigquery_dataset_iam_member" "backfill_data_editor" {
-  count      = var.enable_backfill_bigquery_writes ? 1 : 0
-  dataset_id = google_bigquery_dataset.activities_dataset.dataset_id
-  role       = "roles/bigquery.dataEditor"
-  member     = "serviceAccount:${google_service_account.backfill.email}"
-}
-
-# Backfill needs BigQuery jobUser only when the optional sink is enabled.
-resource "google_project_iam_member" "backfill_bigquery_job_user" {
-  count   = var.enable_backfill_bigquery_writes ? 1 : 0
-  project = var.gcp_project_id
-  role    = "roles/bigquery.jobUser"
-  member  = "serviceAccount:${google_service_account.backfill.email}"
-}
-
 # Grant developer access to admin PostgreSQL secret for local development
 resource "google_secret_manager_secret_iam_member" "postgres_developer_access" {
   count     = var.developer_email != null ? 1 : 0

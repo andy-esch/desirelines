@@ -34,7 +34,6 @@ from stravapipe.adapters.firestore import FirestoreTokenStore
 from stravapipe.adapters.firestore.activity_connection import (
     ConnectionResolver,
 )
-from stravapipe.adapters.gcp import ActivitiesWriter, make_write_activities
 from stravapipe.adapters.postgres import SqlAlchemyUnitOfWork, create_session_factory
 from stravapipe.adapters.strava import create_strava_activities_repo
 from stravapipe.application.backfill import BackfillResult, BackfillService
@@ -62,14 +61,13 @@ def _log_result(result: BackfillResult) -> int:
             log,
             "Backfill %s: %d activities "
             "(source errors: %d; processing errors: %d; "
-            "PG: %d inserted, %d updated; BQ: %d merged; errors: %d) in %.1fs",
+            "PG: %d inserted, %d updated; errors: %d) in %.1fs",
             status,
             result.total_activities,
             result.total_source_errors,
             result.total_processing_errors,
             result.total_pg_inserted,
             result.total_pg_updated,
-            result.total_bq_merged,
             result.total_errors,
             result.duration_seconds,
         )
@@ -93,14 +91,8 @@ def _cleanup_resource(name: str, callback: Callable[[], None]) -> None:
         )
 
 
-def _cleanup_resources(
-    *,
-    bq_writer: ActivitiesWriter | None,
-    db_engine: Engine | None,
-) -> None:
+def _cleanup_resources(db_engine: Engine | None) -> None:
     """Release resources and flush spans without masking the job outcome."""
-    if bq_writer is not None:
-        _cleanup_resource("BigQuery writer", bq_writer.close)
     if db_engine is not None:
         _cleanup_resource("PostgreSQL engine", db_engine.dispose)
     # Keep tracing last so cleanup work can still emit spans. The shared
@@ -116,7 +108,6 @@ def main() -> None:
     # FastAPI services.
     new_correlation_id()
     tracer = setup_tracing("desirelines-backfill")
-    bq_writer: ActivitiesWriter | None = None
     db_engine: Engine | None = None
 
     try:
@@ -131,7 +122,6 @@ def main() -> None:
                     "athlete_id": config.athlete_id,
                     "years": list(config.years),
                     "gcp_project_id": config.gcp_project_id,
-                    "bq_dataset": config.gcp_bigquery_dataset,
                 },
             )
         )
@@ -189,22 +179,6 @@ def main() -> None:
                 owner=owner,
             )
 
-        # BigQuery (optional)
-        if config.gcp_bigquery_dataset:
-            bq_writer = make_write_activities(
-                project_id=config.gcp_project_id,
-                bq_dataset=config.gcp_bigquery_dataset,
-                tracer=tracer,
-            )
-        else:
-            log_best_effort(
-                partial(
-                    logger.info,
-                    "BigQuery backfill writes disabled; "
-                    "PostgreSQL is the only configured sink",
-                )
-            )
-
         # --- Run backfill ---
 
         service = BackfillService(
@@ -212,7 +186,6 @@ def main() -> None:
             uow_factory=create_uow,
             owner=owner,
             validate_owner=validate_owner,
-            bq_writer=bq_writer,
             batch_size=config.batch_size,
             tracer=tracer,
         )
@@ -222,7 +195,7 @@ def main() -> None:
             years=config.years,
         )
     finally:
-        _cleanup_resources(bq_writer=bq_writer, db_engine=db_engine)
+        _cleanup_resources(db_engine)
 
     # --- Exit ---
 

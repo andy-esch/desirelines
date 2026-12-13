@@ -7,7 +7,7 @@ Data schemas and contracts for the desirelines monorepo.
 | Directory | Purpose | Used By |
 |-----------|---------|---------|
 | [`activities/`](activities/) | Persisted-field compatibility contract | `stravapipe`, schema contributors |
-| [`bigquery/`](bigquery/) | BigQuery table schemas | CDC topic schema, backfill writer (stravapipe) |
+| [`bigquery/`](bigquery/) | BigQuery table schemas | CDC topic schema |
 | [`database/`](database/) | PostgreSQL migrations (Flyway) | `postgres-writer` (stravapipe), `api-gateway` |
 | [`proto/`](proto/) | Protocol Buffer contracts | `api-gateway`, `dispatcher`, `stravapipe`, `web` |
 | [`sports/`](sports/) | Sport type configuration | `api-gateway`, `web` frontend |
@@ -28,7 +28,7 @@ Data schemas and contracts for the desirelines monorepo.
   - `activities.proto` - Activity read API responses (`api-gateway` → `web`)
   - `user_config.proto` - User settings stored in Firestore (`api-gateway` ↔ `web`)
   - `webhook.proto` - Strava webhook events (`dispatcher` → `stravapipe`)
-  - generated `bq_activities.proto` - BigQuery Storage Write row descriptor
+  - generated `bq_activity_rows.proto` - activity row published to BigQuery (`dispatcher` → Pub/Sub)
 
   See [`proto/README.md`](proto/README.md) for code generation commands.
 

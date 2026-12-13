@@ -7,7 +7,7 @@ BigQuery. It is a test-time policy manifest: production services do not load it.
 The executable checks live in
 `packages/stravapipe/tests/unit/test_activity_persistence_contract.py`. They
 derive inventories from the Pydantic models, PostgreSQL write mapping, and
-generated BigQuery descriptor. A field added to any of those surfaces fails CI
+BigQuery table schema. A field added to any of those surfaces fails CI
 until this manifest records its disposition.
 
 ## Contract Boundaries
@@ -23,7 +23,7 @@ No one schema owns the activity across every stage:
 | `StandardActivity` | PostgreSQL application projection |
 | Flyway migrations | PostgreSQL schema |
 | `activities_full.json` | BigQuery table schema |
-| Generated `bq_activities.proto` | BigQuery Storage Write row descriptor |
+| Generated `bq_activity_rows.proto` | Activity row published to the BigQuery CDC topic |
 | `activities.proto` | Apigateway/frontend read DTOs |
 
 The generated protobuf descriptors are strong destination and transport
@@ -36,11 +36,12 @@ Each top-level source or destination field has:
 - `detailed` and `summary`: whether that Strava response shape supplies it.
 - `postgres`: a direct column, derived column, route/geography outcome, or
   intentional non-persistence.
-- `bigquery`: a descriptor column, intentional summary exclusion, or
+- `bigquery`: a table column, intentional summary exclusion, or
   intentional non-persistence.
 - `live`: which webhook path can write it.
 - `backfill`: whether summary/list backfill writes, derives, preserves, leaves
-  unavailable, or obtains it from another source.
+  unavailable, or obtains it from another source. Backfill writes only
+  PostgreSQL, so fields stored only in BigQuery are `not_applicable`.
 - `reason`: required for every unavailable, excluded, derived, or otherwise
   asymmetric outcome.
 
@@ -72,11 +73,6 @@ Representative mappings:
   summary endpoint cannot supply it, so backfill records
   `leave_unavailable`.
 
-`leave_unavailable` describes source capability; it does not promise that a
-BigQuery MERGE preserves a previously populated value. BigQuery backfill
-reenablement and cross-source MERGE preservation require their own
-write-ordering policy and behavior tests.
-
 ## Persisted-Field Change Checklist
 
 For every persisted activity-field change:
@@ -92,8 +88,9 @@ For every persisted activity-field change:
 5. For PostgreSQL, update the Flyway migration and the ordered
    `_ACTIVITY_COLUMN_ATTRIBUTES` mapping, or record a route/geography or
    non-persistence outcome.
-6. For BigQuery, update `activities_full.json`, regenerate the Storage Write
-   proto, verify serialization and MERGE coverage, or record an exclusion.
+6. For BigQuery, update `activities_full.json` and follow the
+   [activity-row schema runbook](../../docs/runbooks/activity-row-schema-changes.md),
+   or record an exclusion.
 7. Update the canonical raw activity fixture when the field needs a regression
    value. Validate that one fixture through both source models when the field
    is shared rather than copying shared values into a second JSON document.

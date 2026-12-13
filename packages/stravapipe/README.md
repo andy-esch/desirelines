@@ -10,7 +10,7 @@ This package provides two Cloud Run services and one Cloud Run job:
 |---------|------|-------------|---------|
 | `postgres-writer` | Service | Syncs activities to PostgreSQL | Pub/Sub push (`activity_events`) |
 | `deletion-service` | Service | Deletes all user data on Strava deauthorization | Pub/Sub push (`deauth_events`) |
-| `backfill` | Job | Backfills historical activities to PG + BQ | Manual (`gcloud run jobs execute`) |
+| `backfill` | Job | Backfills historical activities to PG | Manual (`gcloud run jobs execute`) |
 
 See the [deauthorization handoff](../../docs/guides/deauthorization-cleanup.md)
 for ownership validation, cleanup and rollback.
@@ -76,10 +76,7 @@ docker compose logs -f postgres-writer
 ### Running the backfill job
 
 The backfill job fetches historical Strava activities and writes them to
-PostgreSQL. BigQuery backfill writes are disabled by default in Terraform while
-that path is being redesigned; set `GCP_BIGQUERY_DATASET` explicitly to opt in.
-The local Docker Compose profile may still configure BigQuery for targeted
-development.
+PostgreSQL.
 
 ```bash
 # Cloud Run (production)

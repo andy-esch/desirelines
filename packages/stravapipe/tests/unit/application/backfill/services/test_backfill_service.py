@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 import json
 from unittest.mock import MagicMock, call, create_autospec, patch
 
-from google.api_core import exceptions as gapi_exceptions
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
@@ -21,7 +20,6 @@ import pytest
 from sqlalchemy import exc as sa_exc
 from sqlalchemy.orm import Session
 
-from stravapipe.adapters.gcp import ActivitiesWriter
 from stravapipe.adapters.postgres import SqlAlchemyUnitOfWork
 from stravapipe.application.backfill.service import (
     BackfillResult,
@@ -172,19 +170,6 @@ def mock_uow_factory(mock_uow):
 
 
 @pytest.fixture
-def mock_bq_writer():
-    """Mock BigQuery writer."""
-    writer = create_autospec(ActivitiesWriter, instance=True)
-    writer.write_activities_batch.return_value = {
-        "rows_affected": 0,
-        "execution_time_ms": 100,
-        "job_id": "test",
-        "query_preview": "",
-    }
-    return writer
-
-
-@pytest.fixture
 def mock_progress():
     """Mock progress reporter."""
     return create_autospec(ProgressReporter, instance=True)
@@ -192,26 +177,12 @@ def mock_progress():
 
 @pytest.fixture
 def service(mock_strava_reader, mock_uow_factory) -> BackfillService:
-    """Configured service with mock dependencies (no BQ writer)."""
+    """Configured service with mock dependencies."""
     return BackfillService(
         owner=ActivityOwner("app-test", "999"),
         validate_owner=MagicMock(),
         strava_reader=mock_strava_reader,
         uow_factory=mock_uow_factory,
-    )
-
-
-@pytest.fixture
-def service_with_bq(
-    mock_strava_reader, mock_uow_factory, mock_bq_writer
-) -> BackfillService:
-    """Configured service with BQ writer."""
-    return BackfillService(
-        owner=ActivityOwner("app-test", "999"),
-        validate_owner=MagicMock(),
-        strava_reader=mock_strava_reader,
-        uow_factory=mock_uow_factory,
-        bq_writer=mock_bq_writer,
     )
 
 
@@ -369,12 +340,12 @@ class TestBackfillTracing:
             span.attributes["desirelines.athlete_id"] == "999" for span in year_spans
         )
 
-    def test_year_trace_parents_postgres_and_bigquery_adapter_spans(
+    def test_year_trace_parents_postgres_adapter_spans(
         self,
         mock_strava_reader,
         mock_activity_repo,
     ):
-        """Real shared adapters inherit the active bounded year trace."""
+        """The real PostgreSQL adapter inherits the active bounded year trace."""
         tracer, exporter = self._tracer()
         source_trace_ids: list[int] = []
 
@@ -389,26 +360,11 @@ class TestBackfillTracing:
         def create_uow() -> SqlAlchemyUnitOfWork:
             return SqlAlchemyUnitOfWork(lambda: session, tracer=tracer)
 
-        bq_client = MagicMock()
-        bq_client.project_id = "desirelines-dev"
-        bq_client.execute_merge_query.return_value = {
-            "rows_affected": 1,
-            "execution_time_ms": 1,
-            "job_id": "job-1",
-            "query_preview": "MERGE",
-        }
-        bq_writer = ActivitiesWriter(
-            bq_client,
-            MagicMock(),
-            dataset_name="desirelines",
-            tracer=tracer,
-        )
         service = BackfillService(
             owner=ActivityOwner("app-test", "999"),
             validate_owner=MagicMock(),
             strava_reader=mock_strava_reader,
             uow_factory=create_uow,
-            bq_writer=bq_writer,
             tracer=tracer,
         )
 
@@ -423,9 +379,6 @@ class TestBackfillTracing:
         expected_children = {
             "postgres.session.acquire",
             "postgres.commit",
-            "bigquery.write_batch_to_staging",
-            "bigquery.merge_batch_from_staging",
-            "bigquery.cleanup_staging",
         }
         assert expected_children <= spans_by_name.keys()
 
@@ -1179,184 +1132,6 @@ class TestPostgresGeographyReconciliation:
 
 
 # =============================================================================
-# Tests: BigQuery Insertion
-# =============================================================================
-
-
-class TestBigQueryInsertion:
-    """Tests for BigQuery batch insertion logic."""
-
-    def test_skips_bq_when_no_writer(
-        self,
-        service: BackfillService,
-        mock_strava_reader,
-        mock_activity_repo,
-    ):
-        """No BQ writes when bq_writer is None."""
-        activities = make_activities(3, year=2024)
-        mock_strava_reader.read_activities_by_year.return_value = activities
-
-        result = service.backfill_user("999", years=[2024])
-
-        assert result.total_bq_merged == 0
-
-    def test_writes_to_bq_when_configured(
-        self,
-        service_with_bq: BackfillService,
-        mock_strava_reader,
-        mock_activity_repo,
-        mock_bq_writer,
-    ):
-        """BQ writes happen when writer is configured."""
-        activities = make_activities(3, year=2024)
-        mock_strava_reader.read_activities_by_year.return_value = activities
-        mock_bq_writer.write_activities_batch.return_value = {
-            "rows_affected": 3,
-            "execution_time_ms": 100,
-            "job_id": "test",
-            "query_preview": "",
-        }
-
-        result = service_with_bq.backfill_user("999", years=[2024])
-
-        mock_bq_writer.write_activities_batch.assert_called_once()
-        assert result.total_bq_merged == 3
-
-    def test_bq_error_tracked(
-        self,
-        service_with_bq: BackfillService,
-        mock_strava_reader,
-        mock_activity_repo,
-        mock_bq_writer,
-    ):
-        """BQ errors are tracked without stopping PG writes."""
-        activities = make_activities(3, year=2024)
-        mock_strava_reader.read_activities_by_year.return_value = activities
-        mock_bq_writer.write_activities_batch.side_effect = RuntimeError("BQ error")
-
-        result = service_with_bq.backfill_user("999", years=[2024])
-
-        # PG should still succeed
-        assert result.total_pg_inserted == 3
-        # BQ should report errors
-        assert result.year_stats[0].bq_errors == 3
-        assert result.success is False
-
-
-# =============================================================================
-# Tests: BigQuery Transient-Error Retry
-# =============================================================================
-
-
-class TestBigQueryRetry:
-    """Tests for the in-batch retry around `write_activities_batch`.
-
-    `time.sleep` is patched in every test so the exponential backoff
-    doesn't slow the suite — the call list is asserted to verify the
-    intended backoff schedule.
-    """
-
-    @pytest.mark.parametrize(
-        "exc",
-        [
-            gapi_exceptions.ServiceUnavailable("503"),
-            gapi_exceptions.DeadlineExceeded("504"),
-            gapi_exceptions.RetryError("retry-error", cause=RuntimeError()),
-            TimeoutError("local-timeout"),
-        ],
-        ids=["ServiceUnavailable", "DeadlineExceeded", "RetryError", "TimeoutError"],
-    )
-    def test_transient_then_success_no_error(
-        self,
-        service_with_bq: BackfillService,
-        mock_strava_reader,
-        mock_activity_repo,
-        mock_bq_writer,
-        caplog,
-        exc: BaseException,
-    ):
-        """Each retryable exception class: 2 failures then success → no error."""
-        activities = make_activities(3, year=2024)
-        mock_strava_reader.read_activities_by_year.return_value = activities
-        mock_bq_writer.write_activities_batch.side_effect = [
-            exc,
-            exc,
-            {
-                "rows_affected": 3,
-                "execution_time_ms": 100,
-                "job_id": "test",
-                "query_preview": "",
-            },
-        ]
-
-        with (
-            patch("stravapipe.application.backfill.service.time.sleep") as mock_sleep,
-            caplog.at_level(
-                "WARNING", logger="stravapipe.application.backfill.service"
-            ),
-        ):
-            result = service_with_bq.backfill_user("999", years=[2024])
-
-        assert mock_bq_writer.write_activities_batch.call_count == 3
-        assert mock_sleep.call_args_list == [call(1), call(2)]
-        assert result.year_stats[0].bq_merged == 3
-        assert result.year_stats[0].bq_errors == 0
-        assert result.success is True
-
-        retry_warnings = [
-            r for r in caplog.records if "transient failure" in r.getMessage()
-        ]
-        assert len(retry_warnings) == 2
-
-    def test_exhausts_retries_counts_batch_errored_once(
-        self,
-        service_with_bq: BackfillService,
-        mock_strava_reader,
-        mock_activity_repo,
-        mock_bq_writer,
-    ):
-        """Three transient failures: batch errored once; no 4th attempt."""
-        activities = make_activities(3, year=2024)
-        mock_strava_reader.read_activities_by_year.return_value = activities
-        mock_bq_writer.write_activities_batch.side_effect = (
-            gapi_exceptions.ServiceUnavailable("503")
-        )
-
-        with patch("stravapipe.application.backfill.service.time.sleep"):
-            result = service_with_bq.backfill_user("999", years=[2024])
-
-        # Exactly 3 attempts — no 4th try after the cap.
-        assert mock_bq_writer.write_activities_batch.call_count == 3
-        # PG still succeeds; BQ counts the batch (3 activities) as errored once.
-        assert result.total_pg_inserted == 3
-        assert result.year_stats[0].bq_errors == 3
-        assert result.success is False
-
-    def test_non_retryable_surfaces_immediately(
-        self,
-        service_with_bq: BackfillService,
-        mock_strava_reader,
-        mock_activity_repo,
-        mock_bq_writer,
-    ):
-        """InvalidArgument (schema drift) is not retried — fail once."""
-        activities = make_activities(3, year=2024)
-        mock_strava_reader.read_activities_by_year.return_value = activities
-        mock_bq_writer.write_activities_batch.side_effect = (
-            gapi_exceptions.InvalidArgument("schema mismatch")
-        )
-
-        with patch("stravapipe.application.backfill.service.time.sleep") as mock_sleep:
-            result = service_with_bq.backfill_user("999", years=[2024])
-
-        # Exactly one attempt — InvalidArgument bypasses the retry loop.
-        assert mock_bq_writer.write_activities_batch.call_count == 1
-        mock_sleep.assert_not_called()
-        assert result.year_stats[0].bq_errors == 3
-        assert result.success is False
-
-
-# =============================================================================
 # Tests: Metric Logging
 # =============================================================================
 
@@ -1411,8 +1186,7 @@ class TestMetricLogging:
             for record in caplog.records
             if record.getMessage().startswith("Year 2024 complete")
         ] == [
-            "Year 2024 complete in 2.0s: "
-            "PG(2 inserted, 1 updated, 0 skipped, 0 errors), BQ(0 merged, 0 errors)"
+            "Year 2024 complete in 2.0s: PG(2 inserted, 1 updated, 0 skipped, 0 errors)"
         ]
 
     @pytest.mark.parametrize(
@@ -1437,7 +1211,6 @@ class TestMetricLogging:
             pg_inserted=2,
             pg_updated=1,
             pg_errors=pg_errors,
-            bq_merged=4,
         )
 
         with (
@@ -1460,14 +1233,14 @@ class TestMetricLogging:
                 "Backfill completed for athlete 999: 4 activities across 1 year "
                 "(source errors: 0; processing errors: 0; "
                 "PG: 2 inserted, 1 updated, 0 skipped; "
-                "BQ: 4 merged; errors: 0) in 5.0s"
+                "errors: 0) in 5.0s"
             ]
         else:
             assert terminal == [
                 "Backfill completed with errors for athlete 999: 4 activities "
                 "across 1 year (source errors: 0; processing errors: 0; "
                 "PG: 2 inserted, 1 updated, 0 skipped; "
-                "BQ: 4 merged; errors: 1) in 5.0s"
+                "errors: 1) in 5.0s"
             ]
 
 
@@ -1959,7 +1732,7 @@ class TestErrorResilience:
         assert result.total_source_errors == 1
         assert result.total_errors == 1
 
-    def test_aggregates_source_processing_and_sink_errors_without_overlap(
+    def test_aggregates_source_processing_and_postgres_errors_without_overlap(
         self,
         service: BackfillService,
     ):
@@ -1968,7 +1741,7 @@ class TestErrorResilience:
             YearStats(year=2021, source_errors=1),
             YearStats(year=2022, processing_errors=1),
             YearStats(year=2023, activities_found=2, pg_errors=2),
-            YearStats(year=2024, activities_found=3, pg_inserted=3, bq_errors=3),
+            YearStats(year=2024, activities_found=3, pg_inserted=3),
         ]
 
         with patch.object(service, "_backfill_year", side_effect=year_stats):
@@ -1980,7 +1753,7 @@ class TestErrorResilience:
         assert result.total_source_errors == 1
         assert result.total_processing_errors == 1
         assert result.total_pg_inserted == 3
-        assert result.total_errors == 7
+        assert result.total_errors == 4
         assert all(
             stats.pg_inserted + stats.pg_updated + stats.pg_errors
             == stats.activities_found
@@ -2007,8 +1780,8 @@ class TestBackfillResult:
         assert result.success is False
 
 
-def test_credential_failure_aborts_before_later_years_or_sink_writes(
-    mock_strava_reader, mock_uow_factory, mock_bq_writer
+def test_credential_failure_aborts_before_later_years_or_writes(
+    mock_strava_reader, mock_uow_factory
 ):
     from stravapipe.exceptions import CredentialStateError
 
@@ -2019,7 +1792,6 @@ def test_credential_failure_aborts_before_later_years_or_sink_writes(
         validate_owner=MagicMock(),
         strava_reader=mock_strava_reader,
         uow_factory=mock_uow_factory,
-        bq_writer=mock_bq_writer,
     )
 
     with pytest.raises(CredentialStateError) as caught:
@@ -2028,7 +1800,6 @@ def test_credential_failure_aborts_before_later_years_or_sink_writes(
     assert caught.value is failure
     mock_strava_reader.read_activities_by_year.assert_called_once_with(2024)
     mock_uow_factory.assert_not_called()
-    mock_bq_writer.write_activities_batch.assert_not_called()
 
 
 def test_credential_failure_preserves_committed_earlier_year(
@@ -2058,43 +1829,40 @@ def test_credential_failure_preserves_committed_earlier_year(
     mock_activity_repo.upsert_backfill.assert_called_once()
 
 
-@pytest.mark.parametrize("phase", ["postgres", "bigquery"])
-def test_changed_registry_aborts_all_later_sink_work(
-    service_with_bq, mock_strava_reader, mock_uow, mock_bq_writer, phase
+def test_changed_registry_aborts_before_commit_and_later_years(
+    service, mock_strava_reader, mock_uow
 ):
     from stravapipe.exceptions import CredentialStateError
 
     mock_strava_reader.read_activities_by_year.return_value = make_activities(1)
-    failure = CredentialStateError("connection changed")
-    service_with_bq._validate_owner = MagicMock(
-        side_effect=failure if phase == "postgres" else [None, failure]
+    service._validate_owner = MagicMock(
+        side_effect=CredentialStateError("connection changed")
     )
     with pytest.raises(CredentialStateError, match="connection changed"):
-        service_with_bq.backfill_user("999", [2024, 2025])
-    assert mock_uow.commit.call_count == (1 if phase == "bigquery" else 0)
-    mock_bq_writer.write_activities_batch.assert_not_called()
+        service.backfill_user("999", [2024, 2025])
+    mock_uow.commit.assert_not_called()
     mock_strava_reader.read_activities_by_year.assert_called_once_with(2024)
 
 
-def test_mapping_conflict_aborts_backfill_before_bigquery(
-    service_with_bq, mock_strava_reader, mock_activity_repo, mock_bq_writer
+def test_mapping_conflict_aborts_backfill(
+    service, mock_strava_reader, mock_uow, mock_activity_repo
 ):
     mock_strava_reader.read_activities_by_year.return_value = make_activities(1)
     mock_activity_repo.get_existing_ids.side_effect = ActivityOwnershipError(
         "different owner"
     )
     with pytest.raises(ActivityOwnershipError):
-        service_with_bq.backfill_user("999", [2024, 2025])
-    mock_bq_writer.write_activities_batch.assert_not_called()
+        service.backfill_user("999", [2024, 2025])
+    mock_uow.commit.assert_not_called()
+    mock_strava_reader.read_activities_by_year.assert_called_once_with(2024)
 
 
 def test_raw_backfill_subject_mismatch_prevents_all_writes(
-    service_with_bq, mock_strava_reader, mock_uow_factory, mock_bq_writer
+    service, mock_strava_reader, mock_uow_factory
 ):
     activity = make_activities(1)[0]
     activity.athlete.id = 222
     mock_strava_reader.read_activities_by_year.return_value = [activity]
     with pytest.raises(ActivityOwnershipError):
-        service_with_bq.backfill_user("999", [2024])
+        service.backfill_user("999", [2024])
     mock_uow_factory.assert_not_called()
-    mock_bq_writer.write_activities_batch.assert_not_called()
