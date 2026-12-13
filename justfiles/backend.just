@@ -282,16 +282,16 @@ go-format +args='':
         done
     fi
 
-# Generate the BQ activities .proto file from the BigQuery JSON schema.
+# Generate the activity-row .proto and live table schema from the BigQuery JSON schema.
 # Source of truth: schemas/bigquery/activities_full.json
-# Output: schemas/proto/desirelines/bigquery/v1/bq_activities.proto
+# Output: schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto
 # Pants picks up the generated .proto via its protobuf_sources target.
 #
 # Uses plain `python3` (not `uv run`) because the generator is stdlib-only
 # and this recipe is invoked from CI's lightweight validation job, which
 # doesn't install uv. Any Python 3.11+ on PATH works.
 generate-bq-proto:
-    @echo "🔨 Generating BQ activities .proto from JSON schema..."
+    @echo "🔨 Generating BigQuery activity-row .proto from JSON schema..."
     @python3 schemas/bigquery/generate_proto.py
 
 # Generate Python/Go protos via Pants and sync to source tree
@@ -301,11 +301,10 @@ proto-gen-backend: generate-bq-proto
     @rm -rf dist/codegen
     pants export-codegen schemas/proto::
     @echo "📋 Syncing generated code to source tree..."
-    # Python: Copy sports_metrics, webhook, and BQ activities protos to stravapipe
+    # Python: Copy sports_metrics and webhook protos to stravapipe
     @mkdir -p packages/stravapipe/src/stravapipe/types/generated
     @find dist/codegen/schemas/proto -name "sports_metrics_pb2.py*" -exec cp {} packages/stravapipe/src/stravapipe/types/generated/ \;
     @find dist/codegen/schemas/proto -name "webhook_pb2.py*" -exec cp {} packages/stravapipe/src/stravapipe/types/generated/ \;
-    @find dist/codegen/schemas/proto -name "bq_activities_pb2.py*" -exec cp {} packages/stravapipe/src/stravapipe/types/generated/ \;
     @touch packages/stravapipe/src/stravapipe/types/generated/__init__.py
     # Go: Copy .pb.go files to apigateway and dispatcher
     @mkdir -p packages/apigateway/types/generated packages/apigateway/types/generated/activitiesv1 packages/dispatcher/types/generated
@@ -343,18 +342,6 @@ proto-check-backend: proto-gen-backend
 # Regenerate protos and sync JSON configs
 sync-schemas: proto-gen-backend sync-sport-config
     @echo "✅ All schemas synced"
-
-# Validate the backfill writer's proto schema against a real BQ table.
-# Catches descriptor-shape issues (proto3_optional, unresolved nested
-# type names, name/type drift) that the BQ Storage Write API only
-# surfaces server-side after a deploy. Requires ADC.
-#
-# Usage:
-#   just bq-validate-schema                 # validates against desirelines-dev
-#   just bq-validate-schema desirelines-prod
-bq-validate-schema project='desirelines-dev':
-    @cd packages/stravapipe && uv run python -m stravapipe.tools.validate_bq_storage_schema \
-        --project {{project}}
 
 # Rehearse the guarded analytics writer in disposable dev resources.
 bq-shadow-rehearse: (_bq-rehearse 'scratch')
@@ -424,7 +411,7 @@ proto-fmt:
 # Verify protobuf files are buf-formatted, without mutating the working tree.
 # Exits non-zero with the diff printed if any file needs reformatting.
 #
-# This also guards a subtler trap: bq_activities.proto is GENERATED
+# This also guards a subtler trap: bq_activity_rows.proto is GENERATED
 # (schemas/bigquery/generate_proto.py) but still lives under schemas/proto, so
 # `buf format` rewrites it too. If the generator's output ever drifts from buf's
 # canonical form, `just format` silently dirties the file and the next
@@ -436,7 +423,7 @@ proto-fmt-check:
     echo "🎨 Checking proto formatting with buf..."
     if ! buf format -d --exit-code schemas/proto; then
         echo "❌ Protos not formatted. Run 'just proto-fmt' and commit."
-        echo "   If the diff is in a GENERATED proto (e.g. bq_activities.proto),"
+        echo "   If the diff is in a GENERATED proto (e.g. bq_activity_rows.proto),"
         echo "   fix the generator's output instead — see generate_proto.py."
         exit 1
     fi

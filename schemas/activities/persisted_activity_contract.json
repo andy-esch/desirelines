@@ -7,7 +7,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "achievement_count"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "athlete": {
@@ -25,7 +25,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "athlete_count"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "available_zones": {
@@ -34,7 +34,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "available_zones"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return this detailed analytics field."
     },
     "average_cadence": {
@@ -43,7 +43,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "average_cadence"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "average_heartrate": {
@@ -80,7 +80,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "average_watts"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "best_efforts": {
@@ -89,7 +89,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "best_efforts"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed best-effort records."
     },
     "calories": {
@@ -98,7 +98,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "calories"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "comment_count": {
@@ -107,7 +107,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "comment_count"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "commute": {
@@ -116,7 +116,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "commute"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "description": {
@@ -125,7 +125,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "description"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "device_name": {
@@ -134,7 +134,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "device_name"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "device_watts": {
@@ -143,7 +143,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "device_watts"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "display_hide_heartrate_option": {
@@ -155,7 +155,7 @@
         "target": "display_hide_heartrate_option"
       },
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return this detailed visibility field."
     },
     "distance": {
@@ -192,7 +192,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "elev_high"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "elev_low": {
@@ -201,7 +201,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "elev_low"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "embed_token": {
@@ -210,7 +210,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "embed_token"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return the detailed embed token."
     },
     "end_latlng": {
@@ -219,7 +219,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "end_latlng"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Raw endpoint coordinates are retained in BigQuery; PostgreSQL stores decoded route geometry instead."
     },
     "external_id": {
@@ -228,7 +228,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "external_id"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "flagged": {
@@ -237,7 +237,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "flagged"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "from_accepted_tag": {
@@ -255,7 +255,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "gear"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only record outside the PostgreSQL application projection."
     },
     "gear_id": {
@@ -264,7 +264,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "gear_id"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "has_heartrate": {
@@ -273,7 +273,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "has_heartrate"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "PostgreSQL persists the actual heart-rate values rather than this availability flag."
     },
     "has_kudoed": {
@@ -282,7 +282,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "has_kudoed"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "heartrate_opt_out": {
@@ -291,7 +291,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "heartrate_opt_out"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "hide_from_home": {
@@ -300,7 +300,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "hide_from_home"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return this detailed visibility field."
     },
     "id": {
@@ -324,7 +324,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "kilojoules"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "kudos_count": {
@@ -333,7 +333,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "kudos_count"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "laps": {
@@ -342,7 +342,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "laps"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed lap records."
     },
     "location_city": {
@@ -435,7 +435,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "max_watts"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "moving_time": {
@@ -473,7 +473,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "photo_count"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "photos": {
@@ -482,7 +482,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "photos"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed photo metadata."
     },
     "pr_count": {
@@ -491,7 +491,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "pr_count"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "private": {
@@ -500,7 +500,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "private"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Current PostgreSQL projection does not persist visibility; bare private UPDATEs are intentionally no-ops there."
     },
     "resource_state": {
@@ -518,7 +518,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "segment_efforts"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed segment efforts."
     },
     "splits_metric": {
@@ -527,7 +527,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "splits_metric"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed metric splits."
     },
     "splits_standard": {
@@ -536,7 +536,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "splits_standard"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed standard splits."
     },
     "sport_type": {
@@ -560,7 +560,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "start_date"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "PostgreSQL uses start_date_local; the UTC timestamp remains in BigQuery."
     },
     "start_date_local": {
@@ -589,7 +589,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "start_latlng"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Raw endpoint coordinates are retained in BigQuery; PostgreSQL stores decoded route geometry instead."
     },
     "stats_visibility": {
@@ -598,7 +598,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "stats_visibility"},
       "live": "create_write",
-      "backfill": "leave_unavailable",
+      "backfill": "not_applicable",
       "reason": "The Strava list endpoint does not return detailed stats-visibility records."
     },
     "suffer_score": {
@@ -607,7 +607,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "suffer_score"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "timezone": {
@@ -616,7 +616,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "timezone"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "PostgreSQL stores the local timestamp; the source timezone remains in BigQuery."
     },
     "total_elevation_gain": {
@@ -639,7 +639,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "total_photo_count"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "trainer": {
@@ -677,7 +677,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "upload_id"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "upload_id_str": {
@@ -686,7 +686,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "upload_id_str"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "utc_offset": {
@@ -704,7 +704,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "visibility"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "weighted_average_watts": {
@@ -713,7 +713,7 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "weighted_average_watts"},
       "live": "create_write",
-      "backfill": "write",
+      "backfill": "not_applicable",
       "reason": "Analytics-only field outside the PostgreSQL application projection."
     },
     "workout_type": {
@@ -722,8 +722,8 @@
       "postgres": [{"kind": "not_persisted"}],
       "bigquery": {"kind": "column", "target": "workout_type"},
       "live": "create_write",
-      "backfill": "write",
-      "reason": "Analytics-only field outside the PostgreSQL application projection; the BQ writer performs the required integer-to-string coercion."
+      "backfill": "not_applicable",
+      "reason": "Analytics-only field outside the PostgreSQL application projection; the dispatcher converts it to a string for BigQuery."
     }
   },
   "nested_differences": {
@@ -737,7 +737,7 @@
       "bigquery": {"kind": "column", "target": "map.polyline"},
       "live": "create_write_and_enriched_pg_reconcile_existing_route",
       "backfill": "leave_unavailable",
-      "reason": "Detailed CREATE stores the full polyline. Summary backfill can derive PostgreSQL route geometry from map.summary_polyline but cannot populate the BigQuery full-polyline field."
+      "reason": "Detailed CREATE stores the full polyline. The list endpoint omits it, so backfill derives PostgreSQL route geometry from map.summary_polyline."
     }
   },
   "system_columns": {

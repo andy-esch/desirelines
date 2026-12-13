@@ -20,7 +20,7 @@ class ReadStravaToken(ABC):
 
 
 class ReadDetailedActivities(ABC):
-    """Read detailed Strava activities (for BQ inserter)"""
+    """Read Strava activities"""
 
     @abstractmethod
     def read_activity_by_id(self, activity_id: int) -> DetailedStravaActivity:

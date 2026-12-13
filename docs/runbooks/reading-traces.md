@@ -127,8 +127,6 @@ Look for the **widest single span** in the timeline view. The pattern is usually
 
 | Wide span | Likely cause | Where to dig |
 |---|---|---|
-| `bigquery.merge_from_staging` (>1s) | MERGE SQL job throttled or large staging table | Check `bigquery.cleanup_staging` previous-run history; if cleanup has been deferred, staging is bloated |
-| `bigquery.cleanup_staging` errored | Streaming buffer DELETE refused (expected) | Look at log line `Staging cleanup deferred`; not a bug, will retry |
 | `strava.fetch_activity` (>500ms) | Strava API latency or token refresh | Check for child `strava.refresh_token` span — if present, this is a one-time hit |
 | `postgres.polyline.decode` (>200ms) | Long route activity | Expected for ultras; not actionable unless persistent |
 | `postgres.session.acquire` (>200ms) | Pool contention or Neon cold compute | If consistent, check Neon compute hours / pool config |
@@ -160,7 +158,7 @@ See [observability.md → Logs ↔ Trace correlation](../architecture/observabil
 
 ### "Same span name appears twice in one trace"
 
-Root spans are **service-prefixed** (`postgres_writer.webhook.process`) so that parallel subscribers on the same Pub/Sub event don't collide visually. If you see an un-prefixed `webhook.process` span, you're looking at an old trace from before that change shipped — confirm the deploy version against `provider.go` history. Older traces may also show a second `bq_inserter.webhook.process` branch, from before the BigQuery write moved onto the CDC subscription.
+Root spans are **service-prefixed** (`postgres_writer.webhook.process`) so that parallel subscribers on the same Pub/Sub event don't collide visually. If you see an un-prefixed `webhook.process` span, you're looking at an old trace from before that change shipped — confirm the deploy version against `provider.go` history.
 
 ## Pulling a trace by scenario
 

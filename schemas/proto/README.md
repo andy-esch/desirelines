@@ -15,8 +15,8 @@ schemas/proto/
     │   └── v1/
     │       └── activities.proto           # Activity read API contracts
     ├── bigquery/
-    │   └── v1/
-    │       └── bq_activities.proto        # Generated Storage Write descriptor
+    │   └── cdc/v1/
+    │       └── bq_activity_rows.proto     # Generated BigQuery CDC row
     ├── config/
     │   └── v1/
     │       └── user_config.proto         # User settings (Firestore)
@@ -33,7 +33,7 @@ schemas/proto/
 | File | Package | Consumers | Status |
 |------|---------|-----------|--------|
 | `desirelines/activities/v1/activities.proto` | `desirelines.activities.v1` | apigateway (Go), web (TS) | Active read contract |
-| `desirelines/bigquery/v1/bq_activities.proto` | `desirelines.bigquery.v1` | stravapipe (Python) | Generated from BigQuery JSON |
+| `desirelines/bigquery/cdc/v1/bq_activity_rows.proto` | `desirelines.bigquery.cdc.v1` | dispatcher (Go) | Generated from BigQuery JSON |
 | `desirelines/sports/v1/sports_metrics.proto` | `desirelines.sports.v1` | apigateway (Go), web (TS), stravapipe (Python) | Active |
 | `desirelines/config/v1/user_config.proto` | `desirelines.config.v1` | apigateway (Go), web (TS) | Active |
 | `desirelines/webhook/v1/webhook.proto` | `desirelines.webhook.v1` | dispatcher (Go), stravapipe (Python) | Active |
@@ -47,9 +47,9 @@ The activity-related protobufs do not form one universal storage model:
   types.
 - `activities.proto` owns apigateway/frontend read DTOs. Its renamed and
   derived response fields are not ingestion or database columns.
-- `bq_activities.proto` is generated from
-  `schemas/bigquery/activities_full.json` and owns the BigQuery Storage Write
-  row descriptor only.
+- `bq_activity_rows.proto` is generated from
+  `schemas/bigquery/activities_full.json` and owns the row published to the
+  BigQuery CDC topic only.
 
 The field-by-field relationship among those contracts, the Pydantic source
 models, PostgreSQL, and backfill is recorded in the
@@ -117,7 +117,7 @@ just proto-fmt    # Format proto files
 just proto-lint   # Lint proto files
 ```
 
-Do not edit `bq_activities.proto` directly. Regenerate and verify it through
+Do not edit `bq_activity_rows.proto` directly. Regenerate and verify it through
 the BigQuery schema recipes documented in
 [`schemas/bigquery/README.md`](../bigquery/README.md).
 

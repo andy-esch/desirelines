@@ -4,12 +4,11 @@
 # table's column structure. Consumed by:
 #   - generated activities_live.json, consumed by
 #     terraform/modules/desirelines/bigquery_subscription.tf
-#   - schemas/bigquery/generate_proto.py (BQ → proto codegen)
-#   - tests in packages/stravapipe/tests/unit/adapters/gcp that
-#     verify schema parity / round-trip serialization
+#   - schemas/bigquery/generate_proto.py
+#   - packages/stravapipe/tests/unit/test_activity_persistence_contract.py
 #
 # `generate_proto.py` is the converter that produces
-# schemas/proto/desirelines/bigquery/v1/bq_activities.proto. Run via
+# schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto. Run via
 # `just generate-bq-proto`. Verified in CI by `just verify-schemas`,
 # which calls `generate_proto.py --check`.
 

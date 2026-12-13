@@ -703,7 +703,7 @@ resource "google_service_account_iam_member" "deletion_service_impersonation" {
 # Backfill Job IAM
 # ==============================================================================
 # Backfill needs Firestore for ownership lookups and OAuth token rotation,
-# plus PG writer and Strava API secrets. BigQuery access is opt-in.
+# plus PG writer and Strava API secrets.
 
 # Backfill reads credentials and conditionally persists refreshed tokens.
 resource "google_project_iam_member" "backfill_firestore" {
@@ -730,22 +730,6 @@ resource "google_secret_manager_secret_iam_member" "backfill_strava_api_secrets"
   secret_id = each.value
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.backfill.email}"
-}
-
-# Backfill needs BigQuery dataEditor only when the optional sink is enabled.
-resource "google_bigquery_dataset_iam_member" "backfill_data_editor" {
-  count      = var.enable_backfill_bigquery_writes ? 1 : 0
-  dataset_id = google_bigquery_dataset.activities_dataset.dataset_id
-  role       = "roles/bigquery.dataEditor"
-  member     = "serviceAccount:${google_service_account.backfill.email}"
-}
-
-# Backfill needs BigQuery jobUser only when the optional sink is enabled.
-resource "google_project_iam_member" "backfill_bigquery_job_user" {
-  count   = var.enable_backfill_bigquery_writes ? 1 : 0
-  project = var.gcp_project_id
-  role    = "roles/bigquery.jobUser"
-  member  = "serviceAccount:${google_service_account.backfill.email}"
 }
 
 # Grant developer access to admin PostgreSQL secret for local development

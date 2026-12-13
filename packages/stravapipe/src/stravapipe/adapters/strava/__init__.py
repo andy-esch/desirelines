@@ -7,7 +7,7 @@ Provides a layered architecture for Strava API access:
     StravaApiClient      - HTTP calls, 401 retry, error translation
     StravaActivitiesRepo - Domain model conversion
 
-Use the factory functions (make_read_*) to create properly wired instances.
+Use create_strava_activities_repo to create a fully wired repository.
 """
 
 from stravapipe.adapters.strava._repositories import (
@@ -17,33 +17,11 @@ from stravapipe.adapters.strava._repositories import (
     StravaTokenRepo,
     create_strava_activities_repo,
 )
-from stravapipe.config.common import StravaApiConfig
-from stravapipe.domain import StravaTokenSet
-
-
-def make_read_strava_token(tokens: StravaTokenSet) -> StravaTokenRepo:
-    """Create a Strava token repository with the given tokens."""
-    return StravaTokenRepo(tokens=tokens, api_config=StravaApiConfig())
-
-
-def make_read_detailed_activities(
-    tokens: StravaTokenSet,
-) -> StravaActivitiesRepo:
-    """Create a Strava activities repository (for BQ inserter).
-
-    Returns StravaActivitiesRepo which implements ReadDetailedActivities.
-    Use read_activity_by_id() for detailed activities.
-    """
-    return create_strava_activities_repo(tokens=tokens, api_config=StravaApiConfig())
-
 
 __all__ = [
     "StravaActivitiesRepo",
     "StravaApiClient",
-    "StravaApiConfig",
     "StravaTokenManager",
     "StravaTokenRepo",
     "create_strava_activities_repo",
-    "make_read_detailed_activities",
-    "make_read_strava_token",
 ]

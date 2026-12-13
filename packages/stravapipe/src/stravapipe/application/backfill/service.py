@@ -1,8 +1,8 @@
-"""Backfill service for bulk-syncing Strava activities to PostgreSQL and BigQuery.
+"""Backfill service for bulk-syncing Strava activities to PostgreSQL.
 
 This service coordinates fetching historical activities from the Strava API
-and writing them to both PostgreSQL and BigQuery. It is designed to run as a
-Cloud Run Job (not a long-lived server) triggered per-user after OAuth.
+and writing them to PostgreSQL. It is designed to run as a Cloud Run Job (not a
+long-lived server) triggered per-user after OAuth.
 
 Unlike the webhook-driven write path (which handles single activities inline
 from the dispatcher's enriched events), BackfillService operates in bulk —
@@ -17,12 +17,10 @@ import logging
 import time
 from typing import Protocol
 
-from google.api_core import exceptions as gapi_exceptions
 from opentelemetry.context import Context
 from opentelemetry.trace import Tracer
 from sqlalchemy import exc as sa_exc
 
-from stravapipe.adapters.gcp import ActivitiesWriter, MergeResult
 from stravapipe.domain import (
     DetailedStravaActivity,
     StandardActivity,
@@ -41,18 +39,17 @@ from stravapipe.shared.tracing import record_span
 logger = logging.getLogger(__name__)
 
 # Everything after the "<outcome> for athlete %s: " lead-in is identical between
-# the success and failure summary logs, as is the 12-value argument list. Only
+# the success and failure summary logs, as is the 11-value argument list. Only
 # the log level and that lead-in differ, so the tail lives here and the two call
 # sites supply the prefix.
 _BACKFILL_SUMMARY_TAIL = (
     "%d activities across %d %s "
     "(source errors: %d; processing errors: %d; "
     "PG: %d inserted, %d updated, %d skipped; "
-    "BQ: %d merged; errors: %d) in %.1fs"
+    "errors: %d) in %.1fs"
 )
 
 BATCH_SIZE = 100
-BQ_MAX_BATCH_SIZE = 10_000
 
 
 def _iter_batches[T](
@@ -60,9 +57,7 @@ def _iter_batches[T](
 ) -> Iterator[tuple[int, int, Sequence[T]]]:
     """Yield ``(batch_num, total_batches, batch)`` over ``seq`` in ``size`` chunks.
 
-    Owns the ceil-div + ``enumerate(range(...))`` arithmetic shared by the
-    PostgreSQL and BigQuery insert loops so the chunk-boundary logic has one
-    home to test. ``batch_num`` is 1-based.
+    ``batch_num`` is 1-based.
     """
     total = (len(seq) + size - 1) // size
     for batch_num, i in enumerate(range(0, len(seq), size), start=1):
@@ -108,29 +103,10 @@ def _reconcile_activity_geography(
     repository.tag_activity_regions(activity.id)
 
 
-# Bounded in-batch retry around the BQ Storage Write API. Cloud Run Jobs
-# have no Pub/Sub redelivery to absorb transients — a single 503 in a
-# 1000-activity backfill would mark the chunk as failed and force a full
-# job re-run (re-fetching every Strava activity and re-spending rate-limit
-# quota). Webhook-path semantics are unchanged: this lives in the
-# application layer, not in `BigQueryStorageWriter._send_serialized`.
-#
-# Non-retryable exceptions (InvalidArgument, PermissionDenied, NotFound,
-# etc.) propagate immediately to the outer try/except in
-# `_insert_to_bigquery` so the batch is logged + counted exactly once.
-_BQ_RETRY_ATTEMPTS = 3
-_BQ_RETRYABLE_EXCEPTIONS: tuple[type[BaseException], ...] = (
-    gapi_exceptions.RetryError,
-    gapi_exceptions.ServiceUnavailable,
-    gapi_exceptions.DeadlineExceeded,
-    TimeoutError,
-)
-
-# PostgreSQL retries are deliberately narrower than the BigQuery policy:
-# retry the entire transaction with a fresh Unit of Work only when a transient
-# failure happens before commit is invoked. A commit exception is ambiguous
-# (the server may have accepted it), and a post-commit cleanup failure must not
-# replay or reclassify durable writes.
+# PostgreSQL retries are deliberately narrow: retry the entire transaction with
+# a fresh Unit of Work only when a transient failure happens before commit is
+# invoked. A commit exception is ambiguous (the server may have accepted it), and
+# a post-commit cleanup failure must not replay or reclassify durable writes.
 _PG_RETRY_ATTEMPTS = 3
 _PG_RETRYABLE_EXCEPTIONS: tuple[type[BaseException], ...] = (
     sa_exc.OperationalError,
@@ -157,9 +133,9 @@ class YearStats:
     """Statistics for a single year's backfill.
 
     ``source_errors`` and ``processing_errors`` count failed year attempts.
-    PostgreSQL and BigQuery error fields count affected activity rows, so the
-    PostgreSQL inserted + updated + errors partition applies only to
-    ``activities_found`` after a successful source read.
+    ``pg_errors`` counts affected activity rows, so the PostgreSQL inserted +
+    updated + errors partition applies only to ``activities_found`` after a
+    successful source read.
     """
 
     year: int
@@ -170,8 +146,6 @@ class YearStats:
     pg_updated: int = 0
     pg_skipped: int = 0
     pg_errors: int = 0
-    bq_merged: int = 0
-    bq_errors: int = 0
     duration_seconds: float = 0.0
 
 
@@ -284,7 +258,7 @@ class BackfillResult:
     """Aggregate result of a full backfill operation.
 
     ``total_errors`` is the terminal process-status total across failed source
-    reads, unexpected year processing failures, and sink row errors. The
+    reads, unexpected year processing failures, and PostgreSQL row errors. The
     explicit source/processing totals preserve their distinct operator meaning.
     """
 
@@ -297,7 +271,6 @@ class BackfillResult:
     total_pg_inserted: int = 0
     total_pg_updated: int = 0
     total_pg_skipped: int = 0
-    total_bq_merged: int = 0
     total_errors: int = 0
     duration_seconds: float = 0.0
 
@@ -343,20 +316,18 @@ class BackfillService:
     """Service for backfilling historical Strava activities.
 
     Fetches activities from Strava API by year and writes them to
-    PostgreSQL and BigQuery in batches.
+    PostgreSQL in batches.
 
     Uses dependency injection for all external dependencies:
     - strava_reader: Fetches activities from Strava API (paginated by year)
     - uow_factory: Creates Unit of Work instances for PostgreSQL transactions
-    - bq_writer: Writes activity batches to BigQuery (optional)
     - progress_reporter: Reports progress to external system (optional)
-    - tracer: Parents each year's Strava and sink work under a bounded root span
+    - tracer: Parents each year's Strava and PostgreSQL work under a bounded root span
 
     Usage:
         service = BackfillService(
             strava_reader=strava_repo,
             uow_factory=lambda: SqlAlchemyUnitOfWork(session_factory),
-            bq_writer=activities_writer,
         )
         result = service.backfill_user("12345", years=[2023, 2024, 2025])
     """
@@ -367,7 +338,6 @@ class BackfillService:
         uow_factory: Callable[[], AbstractUnitOfWork],
         owner: ActivityOwner,
         validate_owner: Callable[[], None],
-        bq_writer: ActivitiesWriter | None = None,
         progress_reporter: ProgressReporter | None = None,
         batch_size: int = BATCH_SIZE,
         tracer: Tracer | None = None,
@@ -379,7 +349,6 @@ class BackfillService:
         self._validate_owner = validate_owner
         self._strava_reader = strava_reader
         self._uow_factory = uow_factory
-        self._bq_writer = bq_writer
         self._progress = progress_reporter or NoOpProgressReporter()
         self._batch_size = batch_size
         self._tracer = tracer
@@ -388,7 +357,7 @@ class BackfillService:
         """Backfill all specified years for a user.
 
         Each year starts an independent root trace by supplying an empty OTel
-        context explicitly. Strava work and PostgreSQL/BigQuery child spans
+        context explicitly. Strava work and PostgreSQL child spans
         inherit that active year span, while trace size remains bounded and an
         ambient request or webhook trace can never become the backfill parent.
 
@@ -463,12 +432,10 @@ class BackfillService:
             result.total_pg_inserted += year_stats.pg_inserted
             result.total_pg_updated += year_stats.pg_updated
             result.total_pg_skipped += year_stats.pg_skipped
-            result.total_bq_merged += year_stats.bq_merged
             result.total_errors += (
                 year_stats.source_errors
                 + year_stats.processing_errors
                 + year_stats.pg_errors
-                + year_stats.bq_errors
             )
 
             self._report_progress(
@@ -497,7 +464,6 @@ class BackfillService:
             result.total_pg_inserted,
             result.total_pg_updated,
             result.total_pg_skipped,
-            result.total_bq_merged,
             result.total_errors,
             result.duration_seconds,
         )
@@ -566,7 +532,6 @@ class BackfillService:
 
         1. Fetch activities from Strava API
         2. Insert to PostgreSQL in batches (fenced on the run-start ``watermark``)
-        3. Insert to BigQuery in batches (if writer configured)
         """
         start_time = time.monotonic()
 
@@ -616,28 +581,19 @@ class BackfillService:
         stats.pg_skipped = pg_stats.skipped
         stats.pg_errors = pg_stats.errors
 
-        # Insert to BigQuery (optional)
-        if self._bq_writer is not None:
-            bq_merged, bq_errors = self._insert_to_bigquery(activities)
-            stats.bq_merged = bq_merged
-            stats.bq_errors = bq_errors
-
         stats.duration_seconds = time.monotonic() - start_time
 
         log_best_effort(
             partial(
                 logger.info,
                 "Year %d complete in %.1fs: "
-                "PG(%d inserted, %d updated, %d skipped, %d errors), "
-                "BQ(%d merged, %d errors)",
+                "PG(%d inserted, %d updated, %d skipped, %d errors)",
                 year,
                 stats.duration_seconds,
                 stats.pg_inserted,
                 stats.pg_updated,
                 stats.pg_skipped,
                 stats.pg_errors,
-                stats.bq_merged,
-                stats.bq_errors,
             )
         )
 
@@ -793,84 +749,4 @@ class BackfillService:
 
         # Unreachable: the loop returns on success or re-raises on the final
         # attempt. Present to satisfy type-checker exhaustiveness.
-        raise RuntimeError("unreachable")
-
-    def _insert_to_bigquery(
-        self,
-        activities: Sequence[DetailedStravaActivity | SummaryStravaActivity],
-    ) -> tuple[int, int]:
-        """MERGE activities into BigQuery in batches.
-
-        Returns:
-            Tuple of (merged_count, error_count). ``merged_count`` sums the
-            MERGE's ``rows_affected``, which counts rows it inserted and rows it
-            updated alike, so it is not an insert count.
-        """
-        assert self._bq_writer is not None  # noqa: S101 -- type-narrowing; sole caller guards `if self._bq_writer is not None`
-
-        merged_count = 0
-        error_count = 0
-
-        for batch_num, total_batches, batch_seq in _iter_batches(
-            activities, BQ_MAX_BATCH_SIZE
-        ):
-            batch = list(batch_seq)
-
-            try:
-                result = self._write_batch_with_retry(
-                    batch, batch_num=batch_num, total_batches=total_batches
-                )
-                rows_affected = result["rows_affected"]
-                merged_count += rows_affected
-
-                logger.info(
-                    "BQ batch %d/%d: %d rows affected",
-                    batch_num,
-                    total_batches,
-                    rows_affected,
-                )
-            except (CredentialStateError, ActivityOwnershipError):
-                raise
-            except Exception:
-                error_count += len(batch)
-                logger.exception("BQ batch %d/%d failed", batch_num, total_batches)
-
-        return merged_count, error_count
-
-    def _write_batch_with_retry(
-        self,
-        batch: list[DetailedStravaActivity | SummaryStravaActivity],
-        *,
-        batch_num: int,
-        total_batches: int,
-    ) -> MergeResult:
-        """Call the BQ writer with bounded exponential-backoff retry.
-
-        Retries only the transient classes in ``_BQ_RETRYABLE_EXCEPTIONS``;
-        everything else (schema drift, IAM, missing table, …) is
-        re-raised on the first attempt so the caller logs + counts the
-        batch as errored exactly once.
-        """
-        assert self._bq_writer is not None  # noqa: S101 -- type-narrowing; reached only via _insert_to_bigquery under the same guard
-        for attempt in range(1, _BQ_RETRY_ATTEMPTS + 1):
-            try:
-                self._validate_owner()
-                return self._bq_writer.write_activities_batch(batch)
-            except _BQ_RETRYABLE_EXCEPTIONS as exc:
-                if attempt == _BQ_RETRY_ATTEMPTS:
-                    raise
-                backoff = 2 ** (attempt - 1)
-                logger.warning(
-                    "BQ batch %d/%d transient failure "
-                    "(attempt %d/%d: %s) — retrying in %ds",
-                    batch_num,
-                    total_batches,
-                    attempt,
-                    _BQ_RETRY_ATTEMPTS,
-                    type(exc).__name__,
-                    backoff,
-                )
-                time.sleep(backoff)
-        # Unreachable: the loop returns on success or re-raises on the
-        # final attempt. Present to satisfy mypy's exhaustiveness check.
         raise RuntimeError("unreachable")

@@ -7,7 +7,7 @@
 # - PubSub message flow and backlogs
 # - Cloud Run resource utilization
 # - PubSub push-delivery performance
-# - Application metrics (OTel) — Strava/Postgres/BigQuery latency, webhook
+# - Application metrics (OTel) — Strava/Postgres latency, webhook
 #   counters, event-age distribution, owner-check outcomes, and
 #   postgres-writer operation latency.
 #
@@ -184,10 +184,10 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
           }
         },
 
-        # Postgres Writer DLQ - Row 8, Left
+        # Postgres Writer DLQ - Row 8
         {
           yPos   = 8
-          width  = 6
+          width  = 12
           height = 4
           widget = {
             title = "PostgreSQL Writer DLQ Messages"
@@ -827,44 +827,10 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
           }
         },
 
-        # BigQuery Operation Latency - Row 62, Left
+        # Webhook Events Counter - Row 62
         {
           yPos   = 62
-          width  = 6
-          height = 4
-          widget = {
-            title = "BigQuery Operation Latency (ms)"
-            xyChart = {
-              dataSets = [{
-                timeSeriesQuery = {
-                  timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/bigquery/operation.duration\" AND resource.type=\"generic_task\""
-                    aggregation = {
-                      alignmentPeriod    = "60s"
-                      perSeriesAligner   = "ALIGN_DELTA"
-                      crossSeriesReducer = "REDUCE_PERCENTILE_95"
-                      groupByFields      = ["metric.labels.operation"]
-                    }
-                  }
-                }
-                plotType       = "LINE"
-                targetAxis     = "Y1"
-                legendTemplate = "$${metric.labels.operation}"
-              }]
-              timeshiftDuration = "0s"
-              yAxis = {
-                label = "Milliseconds"
-                scale = "LINEAR"
-              }
-            }
-          }
-        },
-
-        # Webhook Events Counter - Row 62, Right
-        {
-          xPos   = 6
-          yPos   = 62
-          width  = 6
+          width  = 12
           height = 4
           widget = {
             title = "Webhook Events (per minute)"

@@ -4,22 +4,9 @@ python_requirements(
     source="pyproject.toml",
     resolve="stravapipe",
     overrides={
-        # Pants's default module inference maps `google.cloud.X` → `google-cloud-X`
-        # by name, which gets confused when two packages share the namespace
-        # (`google-cloud-bigquery` and `google-cloud-bigquery-storage`). Without
-        # this override, imports of `google.cloud.bigquery_storage_v1` are
-        # incorrectly attributed to `google-cloud-bigquery` and the right
-        # package never makes it into the requirements PEX.
-        "google-cloud-bigquery-storage": {
-            "modules": [
-                "google.cloud.bigquery_storage",
-                "google.cloud.bigquery_storage_v1",
-            ],
-        },
-        # Same shape of problem on the OTel side: GCP / OTLP exporter
-        # packages have PyPI names that don't match their importable
-        # module paths (e.g. `opentelemetry-exporter-gcp-trace` provides
-        # `opentelemetry.exporter.cloud_trace`). Without these overrides
+        # The GCP / OTLP exporter packages have PyPI names that don't match
+        # their importable module paths (e.g. `opentelemetry-exporter-gcp-trace`
+        # provides `opentelemetry.exporter.cloud_trace`). Without these overrides
         # Pants's default heuristic can't link imports of those module
         # paths to the right PyPI package, so anything that imports them
         # at top level (e.g. the tracing tests' mock setup) fails with

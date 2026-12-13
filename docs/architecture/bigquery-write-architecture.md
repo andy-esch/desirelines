@@ -10,8 +10,8 @@ archival mirror) see
 which live activity rows reach BigQuery in dev and prod; the `bq-inserter`
 service, its subscription, service account and DLQ wiring are deleted. The
 legacy `activities` and `activities_staging` tables still exist, holding their
-history, but are no longer written by the live path and are no longer managed by
-Terraform — see "What actually shipped" below.
+history, but nothing writes them and Terraform no longer manages them. See "What
+actually shipped" below.
 
 ## Context — the write path this replaced
 
@@ -38,9 +38,7 @@ That worked but carried avoidable cost and risk:
 
 Write activities to BigQuery with a **Pub/Sub BigQuery subscription in CDC
 mode**, from a **schema-bound topic whose schema is the activity row itself**
-(the `bq_activity_rows` proto — a second profile generated from the same
-BigQuery table schema as `bq_activities`, which stays as it is because the
-Storage Write API and the Pub/Sub subscription want different encodings).
+(the `bq_activity_rows` proto, generated from the BigQuery table schema).
 Pub/Sub writes rows directly to BigQuery. The dispatcher includes the captured
 connection binding for replay in [message attributes](../guides/activity-connection-registry.md#activity-events-and-backfill).
 The direct subscription orders writes using the CDC fields in the body.
@@ -125,25 +123,18 @@ events not captured into a log now are not recoverable into one later.
 
 **History was not seeded.** `activities_live` starts from the cutover, not from
 the beginning of time; the legacy `activities` table is frozen at the rows it
-had. The plan was to seed by having the backfill publish rows to the topic, but
-the Strava-activity-to-CDC-row mapping exists only in Go (in the dispatcher),
-and the backfill job is Python — so doing it would mean a second implementation
-of that mapping and a standing drift risk. That decision is parked pending a
-separate question about whether the Python services move to Go, which would make
-the mapping available for free.
-
-**The writer is not fully deleted.** "Deletes the writer" above is true of the
-live path only. `ActivitiesWriter`, `_MERGE_COLUMNS` and the Storage Write API
-staging code survive because the **backfill job** still uses them to write the
-legacy `activities` table. So backfill currently MERGEs into a table nothing
-reads — harmless, but the reason that code is still here.
+had. The backfill job writes only PostgreSQL. Seeding from it would mean
+publishing rows to the topic, but the Strava-activity-to-CDC-row mapping exists
+only in Go (in the dispatcher) and the job is Python, so that needs a second
+implementation of the mapping and carries a standing drift risk.
 
 **The legacy tables were orphaned, not dropped.** `activities` and
 `activities_staging` still exist in both projects with their data, but are no
 longer Terraform-managed (dropped from state with `removed { … destroy = false }`
-so their history survived). They come out by hand with `bq rm` when the history
-is no longer wanted. Do not re-add them as Terraform resources — a create would
-be planned against tables that already exist and fail.
+so their history survived). Deauthorization still purges both, because they hold
+athlete data. They come out by hand with `bq rm` when the history is no longer
+wanted, along with those purge steps. Do not re-add them as Terraform resources:
+a create would be planned against tables that already exist and fail.
 
 ## Guarded writer staging
 
@@ -165,9 +156,8 @@ originally guessed wrong.
   a CDC subscription. No schema simplification was needed.
 - **TIMESTAMP travels as a string.** The Pub/Sub proto→BigQuery mapping accepts
   a proto `string` for a `TIMESTAMP` column provided the value is a valid
-  BigQuery timestamp, which Strava's RFC 3339 already is. So the CDC profile
-  declares timestamps as `string` and the producer forwards them untouched —
-  unlike the Storage Write profile, which requires int64 micros.
+  BigQuery timestamp, which Strava's RFC 3339 already is. So the proto
+  declares timestamps as `string` and the producer forwards them untouched.
 - **CDC ordering.** The [sequence builder](../../packages/dispatcher/adapters/bqrow/row.go)
   ranks events by Strava's `event_time`, then gives a same-second `DELETE`
   precedence over an `UPSERT` for the same key.

@@ -89,20 +89,15 @@ backfill.year
   ├─ Strava fetch and retry events
   ├─ postgres.session.acquire
   ├─ SQLAlchemy statement spans
-  ├─ postgres.commit
-  ├─ bigquery.write_batch_to_staging   (when BigQuery is enabled)
-  ├─ bigquery.merge_batch_from_staging (when BigQuery is enabled)
-  └─ bigquery.cleanup_staging          (when BigQuery is enabled)
+  └─ postgres.commit
 ```
 
 An empty OTel parent context prevents an ambient request or webhook trace from
 becoming the parent. A multi-year job creates one independent trace per year
-rather than one potentially unbounded trace for the entire run. PostgreSQL and
-BigQuery receive the same injected tracer, so their spans inherit the active
-year root; PostgreSQL-only runs retain the same topology without requiring a
-BigQuery writer. Job teardown closes sink resources, disposes the SQLAlchemy
-engine, and then flushes tracing without allowing exporter failure to change the
-process exit code. The job-wide correlation ID remains the cross-year log handle.
+rather than one potentially unbounded trace for the entire run. PostgreSQL
+receives the injected tracer, so its spans inherit the active year root. Job
+teardown disposes the SQLAlchemy engine, then flushes tracing without allowing
+exporter failure to change the process exit code. The job-wide correlation ID remains the cross-year log handle.
 
 ## How propagation actually works
 
@@ -232,7 +227,6 @@ OTel tracers are dependencies. In this project we **inject** them rather than re
 
 See examples:
 
-- `ActivitiesWriter(client, dataset_name=..., tracer=...)` in [`adapters/gcp/_bigquery.py`](../../packages/stravapipe/src/stravapipe/adapters/gcp/_bigquery.py)
 - `SqlAlchemyUnitOfWork(session_factory, tracer=...)` in [`adapters/postgres/_unit_of_work.py`](../../packages/stravapipe/src/stravapipe/adapters/postgres/_unit_of_work.py)
 - `BackfillService(..., tracer=...)` in [`application/backfill/service.py`](../../packages/stravapipe/src/stravapipe/application/backfill/service.py)
 - The `Handler` struct in [`dispatcher/adapters/http/handler.go`](../../packages/dispatcher/adapters/http/handler.go)
@@ -242,7 +236,7 @@ backfill job initialize the tracer **before** constructing adapters that need it
 
 ## Span naming conventions
 
-- **Lowercase, dotted** — `bigquery.merge_batch_from_staging`, not `BigQueryMergeFromStaging`.
+- **Lowercase, dotted** — `postgres.session.acquire`, not `PostgresSessionAcquire`.
 - **Service-prefix** when the same logical operation can run in multiple services — e.g. `postgres_writer.webhook.process`, so a second webhook consumer added later doesn't collide with it. Cloud Trace's compact view shows only the span name; the OTel `service.name` resource attribute disambiguates in detail view but not in the timeline.
 - **Operation-scoped, not infrastructure-scoped** — `postgres.activities.insert` says what; `query_database` doesn't.
 
@@ -278,7 +272,6 @@ resolution for custom metrics).
 
 | Metric | Service | Labels (operation=) | Notes |
 |---|---|---|---|
-| `bigquery/operation.duration` | backfill, deletion-service | `write_batch_to_staging`, `merge_batch_from_staging`, `bigquery_merge`, `bigquery_dml` | Backfill's staging+MERGE path, plus the deletion service's purge DML. Live ingest no longer emits this — the CDC subscription writes `activities_live` with no application code in the path. |
 | `postgres/operation.duration` | postgres-writer | `insert`, `activities_insert`, `update_metadata`, `delete` | `activities_insert` surfaces Neon cold-compute (warm ~180ms, cold ~1s+) |
 | `postgres/query.duration` | apigateway | `year_metadata`, `get_by_id`, `list`, `list_routes`, `multi_sport_metrics_by_date_range`, `multi_sport_daily_summary_by_date_range` | One label per repository read method; matches span names |
 | `auth/verify_id_token.duration` | apigateway | (none) | Firebase ID-token verification. Histogram name matches the `auth.verify_id_token` span 1:1 (convention from histogram-label alignment cleanup). |
@@ -311,7 +304,6 @@ For most histograms, the `operation` label value matches the span name
 That makes "find the metric for span X" mechanical:
 
 - Span `repository.activities.list_routes` → histogram `postgres/query.duration{operation="list_routes"}`
-- Span `bigquery.merge_batch_from_staging` → histogram `bigquery/operation.duration{operation="merge_batch_from_staging"}`
 
 Span attributes don't propagate into histogram labels — they're
 trace-only. If you need a span attribute as a histogram label, you have

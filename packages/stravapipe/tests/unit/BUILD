@@ -6,6 +6,7 @@ python_tests(
             "dependencies": [
                 "packages/stravapipe/tests/fixtures:test_fixtures",
                 "schemas/activities:contract",
+                "schemas/bigquery:schemas",
             ],
         },
     },

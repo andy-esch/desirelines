@@ -14,14 +14,11 @@ mechanics that create the divergence window see
   the intended steady state, but BigQuery **may lag or diverge** from PostgreSQL
   and that is an accepted, bounded condition — not a bug — because no product
   read path trusts BigQuery.
-- **The backfill job reconciles PostgreSQL and the frozen `activities` table,
-  not `activities_live`.** Re-running the per-athlete/per-year backfill
-  re-projects history into those two. `activities_live` has no reconciliation or
-  seeding path at all today: the mapping from a Strava activity to a CDC row
-  exists only in the Go dispatcher, and seeding is parked behind the question of
-  whether backfill keeps a BigQuery path (see
-  [Why the two stores diverge](#why-the-two-stores-diverge)). There is no separate
-  per-id reconciler (see "Escalation" below).
+- **The backfill job reconciles PostgreSQL only.** Re-running the
+  per-athlete/per-year backfill re-projects Strava history into PostgreSQL.
+  BigQuery has no reconciliation or seeding path: see
+  [why history was not seeded](bigquery-write-architecture.md#what-actually-shipped).
+  There is no separate per-id reconciler (see "Escalation" below).
 
 ## Why the two stores diverge
 
@@ -40,10 +37,9 @@ transactional with each other, so a single event can:
 Independently of live delivery, **BigQuery holds no history**. The live table
 `activities_live` was never seeded — it starts from the CDC cutover, so it
 carries only events delivered since then. The older `activities` table is frozen
-at the rows the retired writer left in it and receives nothing further. Neither
-is backfilled: the backfill job still writes the frozen `activities` table, and
-nothing publishes historical rows to the CDC topic. BigQuery is therefore
-expected to lag PostgreSQL by essentially all of history until that changes.
+at the rows the retired writer left in it. Nothing publishes historical rows to
+the CDC topic, so BigQuery is expected to lag PostgreSQL by essentially all of
+history until that changes.
 
 ## Blast radius
 
@@ -83,7 +79,8 @@ A **true reconciler** — one that re-drives only the specific diverged ids from
 the source of truth rather than re-running a blanket backfill — is a larger
 build and is **not** created speculatively. Gate it on evidence from the
 detector above that live-delivery divergence actually happens at a rate worth
-automating. Until then, the blanket backfill job is the reconciliation path.
+automating. Until then, the blanket backfill job is the reconciliation path for
+PostgreSQL, and BigQuery has none.
 
 ## Related
 
