@@ -15,7 +15,7 @@ from stravapipe.application.backfill import BackfillService, PostgresWriteStats
 from stravapipe.domain import StandardActivity, SummaryMap, SummaryStravaActivity
 from stravapipe.domain.activity import MetaAthlete
 from stravapipe.domain.ownership import ActivityOwner
-from stravapipe.ports.out.read import ReadDetailedActivities
+from stravapipe.ports.out.read import ReadActivities
 from tests.integration.helpers import activity_id_for
 
 WATERMARK = 2_000_000_000  # far-future run-start; seeded rows have NULL tokens
@@ -75,7 +75,7 @@ def make_service(session_factory) -> BackfillService:
     return BackfillService(
         owner=ActivityOwner("999", "999"),
         validate_owner=MagicMock(),
-        strava_reader=MagicMock(spec=ReadDetailedActivities),
+        strava_reader=MagicMock(spec=ReadActivities),
         uow_factory=lambda: SqlAlchemyUnitOfWork(
             session_factory, owner=ActivityOwner("999", "999")
         ),

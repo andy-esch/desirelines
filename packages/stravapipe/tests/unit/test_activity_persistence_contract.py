@@ -4,6 +4,9 @@ The manifest records policy; these tests derive inventories from the actual
 Pydantic models, PostgreSQL writer mapping, and BigQuery table schema.
 Adding a field to any of those surfaces without recording both live and
 backfill behavior must fail normal CI.
+
+The BigQuery table has one column per field of Strava's detailed activity, so
+its schema is also the inventory of what a detailed response supplies.
 """
 
 from datetime import UTC, datetime
@@ -20,11 +23,7 @@ from stravapipe.adapters.postgres._repository import (
     _activity_write_params,
     _platform_id,
 )
-from stravapipe.domain import (
-    DetailedStravaActivity,
-    StandardActivity,
-    SummaryStravaActivity,
-)
+from stravapipe.domain import StandardActivity, SummaryStravaActivity
 
 _AVAILABILITY = {"available", "unavailable"}
 _POSTGRES_KINDS = {"column", "derived_column", "route", "not_persisted"}
@@ -87,28 +86,6 @@ def _nested_paths(model: type[BaseModel], *, prefix: str) -> set[str]:
     return paths
 
 
-def _source_nested_path_ownership() -> tuple[set[str], set[str]]:
-    detailed_paths: set[str] = set()
-    summary_paths: set[str] = set()
-    shared_fields = set(DetailedStravaActivity.model_fields) & set(
-        SummaryStravaActivity.model_fields
-    )
-    for name in shared_fields:
-        detailed_model = _nested_model(
-            DetailedStravaActivity.model_fields[name].annotation
-        )
-        summary_model = _nested_model(
-            SummaryStravaActivity.model_fields[name].annotation
-        )
-        if detailed_model is None and summary_model is None:
-            continue
-        if detailed_model is not None:
-            detailed_paths.update(_nested_paths(detailed_model, prefix=name))
-        if summary_model is not None:
-            summary_paths.update(_nested_paths(summary_model, prefix=name))
-    return detailed_paths, summary_paths
-
-
 def _bigquery_paths(
     columns: list[dict[str, Any]] | None = None, *, prefix: str = ""
 ) -> set[str]:
@@ -125,6 +102,23 @@ def _bigquery_paths(
 
 def _bigquery_columns() -> set[str]:
     return {path for path in _bigquery_paths() if "." not in path}
+
+
+def _source_nested_path_ownership() -> tuple[set[str], set[str]]:
+    """Nested paths of the fields both response shapes have, per shape."""
+    summary_fields = SummaryStravaActivity.model_fields
+    shared_fields = _bigquery_columns() & set(summary_fields)
+    detailed_paths = {
+        path
+        for path in _bigquery_paths()
+        if "." in path and path.split(".", maxsplit=1)[0] in shared_fields
+    }
+    summary_paths: set[str] = set()
+    for name in shared_fields:
+        model = _nested_model(summary_fields[name].annotation)
+        if model is not None:
+            summary_paths.update(_nested_paths(model, prefix=name))
+    return detailed_paths, summary_paths
 
 
 def test_manifest_shape_and_dispositions_are_valid():
@@ -181,10 +175,9 @@ def test_manifest_shape_and_dispositions_are_valid():
 
 def test_manifest_covers_every_source_and_destination_field():
     contract_fields = set(_contract()["fields"])
-    detailed_fields = set(DetailedStravaActivity.model_fields)
     summary_fields = set(SummaryStravaActivity.model_fields)
     postgres_fields = set(StandardActivity.model_fields)
-    expected = detailed_fields | summary_fields | postgres_fields | _bigquery_columns()
+    expected = summary_fields | postgres_fields | _bigquery_columns()
 
     assert contract_fields == expected, (
         "Persisted activity contract field inventory drifted.\n"
@@ -193,10 +186,10 @@ def test_manifest_covers_every_source_and_destination_field():
     )
 
 
-def test_manifest_source_availability_matches_pydantic_models():
+def test_manifest_source_availability_matches_source_shapes():
     contract = _contract()
     fields = contract["fields"]
-    detailed_fields = set(DetailedStravaActivity.model_fields)
+    detailed_fields = _bigquery_columns()
     summary_fields = set(SummaryStravaActivity.model_fields)
 
     for name, disposition in fields.items():
@@ -323,13 +316,13 @@ def test_bigquery_contract_matches_table_schema_and_summary_exclusions():
 
 
 def test_detailed_and_summary_projections_land_shared_fields_equivalently():
-    # One canonical raw Strava fixture feeds both source projections. The
-    # summary model intentionally ignores detailed-only keys, matching a real
+    # One canonical raw Strava fixture feeds both projections: the live writer
+    # validates the raw detailed JSON directly, the backfill goes through the
+    # summary model. That model ignores detailed-only keys, matching a real
     # list response without maintaining a second copy of every shared value.
     raw_activity = _fixture("activity_1.json")
-    detailed = DetailedStravaActivity.model_validate(raw_activity)
     summary = SummaryStravaActivity.model_validate(raw_activity)
-    detailed_standard = StandardActivity.model_validate(detailed, from_attributes=True)
+    detailed_standard = StandardActivity.model_validate(raw_activity)
     summary_standard = StandardActivity.model_validate(summary, from_attributes=True)
     now = datetime(2026, 7, 24, tzinfo=UTC)
 
@@ -362,9 +355,10 @@ def test_full_polyline_is_detailed_only_while_summary_polyline_is_shared():
     assert disposition["backfill"] == "leave_unavailable"
 
     raw_activity = _fixture("activity_1.json")
-    detailed = DetailedStravaActivity.model_validate(raw_activity)
+    detailed = StandardActivity.model_validate(raw_activity)
     summary = SummaryStravaActivity.model_validate(raw_activity)
 
+    assert detailed.map is not None
     assert detailed.map.polyline
     assert "polyline" not in type(summary.map).model_fields
     assert detailed.map.summary_polyline == summary.map.summary_polyline

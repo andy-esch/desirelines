@@ -8,10 +8,8 @@ Note on type: ignore[prop-decorator]:
 """
 
 from datetime import datetime
-import json
-from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 
 class MetaAthlete(BaseModel):
@@ -32,124 +30,12 @@ class PolylineMap(BaseModel):
     summary_polyline: str | None = None
 
 
-class MetaActivity(BaseModel):
-    id: int
-    resource_state: int
-
-
-class SummarySegment(BaseModel):
-    id: int
-    resource_state: int
-    name: str
-    activity_type: str
-    distance: float
-    average_grade: float
-    maximum_grade: float
-    elevation_high: float
-    elevation_low: float
-    start_latlng: list[float]
-    end_latlng: list[float]
-    climb_category: int
-    city: str | None = None
-    state: str | None = None
-    country: str | None = None
-    private: bool
-    hazardous: bool
-    starred: bool
-
-
-class DetailedSegmentEffort(BaseModel):
-    id: int
-    resource_state: int
-    name: str
-    activity: MetaActivity
-    athlete: MetaAthlete
-    elapsed_time: int
-    moving_time: int
-    start_date: datetime
-    start_date_local: datetime
-    distance: float
-    start_index: int
-    end_index: int
-    average_cadence: float | None = None
-    device_watts: bool | None = None
-    average_watts: float | None = None
-    segment: SummarySegment | None = None
-    kom_rank: int | None = None
-    pr_rank: int | None
-    hidden: bool | None = None
-
-
-class Split(BaseModel):
-    distance: float
-    elapsed_time: int
-    elevation_difference: float | None = None
-    moving_time: int
-    split: int
-    average_speed: float
-    pace_zone: int
-
-
-class Lap(BaseModel):
-    id: int
-    resource_state: int
-    name: str
-    activity: MetaActivity
-    athlete: MetaAthlete
-    elapsed_time: int
-    moving_time: int
-    start_date: datetime
-    start_date_local: datetime
-    distance: float
-    start_index: int
-    end_index: int
-    total_elevation_gain: float | None = None
-    average_speed: float
-    max_speed: float
-    average_cadence: float | None = None
-    device_watts: bool | None = None
-    average_watts: float | None = None
-    lap_index: int
-    split: int
-
-
 class SummaryGear(BaseModel):
     id: str
     primary: bool
     name: str
     resource_state: int
     distance: float
-
-
-class PhotosSummaryPrimary(BaseModel):
-    """Photo summary from Strava API.
-
-    Note: Strava sends `urls` as a dict. The validator converts it to a JSON string.
-    """
-
-    id: str | None = None
-    media_type: int | None = None
-    source: int
-    unique_id: str
-    urls: str  # Stored as JSON string; Strava sends dict, validator converts
-
-    @field_validator("urls", mode="before")
-    @classmethod
-    def transform_to_json_str(cls, value: dict[str, Any] | str) -> str:
-        """Convert urls dict from Strava API to JSON string for storage."""
-        if isinstance(value, str):
-            return value  # Already converted
-        return json.dumps(value)
-
-
-class PhotosSummary(BaseModel):
-    primary: PhotosSummaryPrimary | None = None
-    count: int
-
-
-class StatsVisibility(BaseModel):
-    type: str
-    visibility: str
 
 
 class SummaryMap(BaseModel):
@@ -256,26 +142,12 @@ class SummaryStravaActivity(BaseModel):
     visibility: str | None = None
     heartrate_opt_out: bool | None = None
 
-    # Fields NOT in SummaryActivity (only in DetailedActivity):
-    # - hide_from_home: bool
-    # - photos: PhotosSummary
-    # - embed_token: str
-    # - segment_efforts: list[DetailedSegmentEffort]
-    # - splits_metric: list[Split]
-    # - splits_standard: list[Split]
-    # - laps: list[Lap]
-    # - best_efforts: list[DetailedSegmentEffort]
-    # - stats_visibility: list[StatsVisibility]
-    # - display_hide_heartrate_option: bool
-    # - available_zones: list[str]
-
 
 class StandardActivity(BaseModel):
     """Strava activity fields used by the PostgreSQL writer.
 
     Parses directly from Strava API using extra='ignore' to validate
-    only fields we care about. More efficient than DetailedActivity
-    validation + conversion.
+    only fields we care about.
 
     This is the primary model for PostgreSQL storage and application logic.
     Its ID is external: the writer resolves it through activity_external_ids
@@ -366,77 +238,3 @@ def is_non_geographic_activity(activity: StandardActivity) -> bool:
         or activity.sport_type.startswith("Virtual")
         or activity.type.startswith("Virtual")
     )
-
-
-class DetailedStravaActivity(BaseModel):
-    """Detailed Strava activity model with full Strava API fields.
-
-    Represents a complete activity from Strava's API with all available fields (~60 fields).
-    """
-
-    id: int
-    external_id: str | None = None
-    upload_id: int | None = None
-    athlete: MetaAthlete
-    name: str
-    distance: float
-    moving_time: int
-    elapsed_time: int
-    total_elevation_gain: float
-    elev_high: float | None = None
-    elev_low: float | None = None
-    type: str
-    sport_type: str
-    start_date: datetime
-    start_date_local: datetime
-    timezone: str
-    start_latlng: list[float]
-    end_latlng: list[float]
-    achievement_count: int
-    kudos_count: int
-    comment_count: int
-    athlete_count: int
-    photo_count: int
-    total_photo_count: int
-    map: PolylineMap
-    trainer: bool
-    commute: bool
-    manual: bool
-    private: bool
-    flagged: bool
-    workout_type: int | None = None
-    upload_id_str: str | None = None
-    average_speed: float
-    max_speed: float
-    has_kudoed: bool
-    hide_from_home: bool
-    gear_id: str | None = None
-    kilojoules: float | None = None
-    average_watts: float | None = None
-    device_watts: bool | None = None
-    max_watts: int | None = None
-    weighted_average_watts: int | None = None
-    description: str | None = None
-    photos: PhotosSummary
-    gear: SummaryGear | None = None
-    calories: float
-    segment_efforts: list[DetailedSegmentEffort]
-    device_name: str | None = None
-    embed_token: str
-    splits_metric: list[Split] = Field(default_factory=list)
-    splits_standard: list[Split] = Field(default_factory=list)
-    laps: list[Lap] = Field(default_factory=list)
-    best_efforts: list[DetailedSegmentEffort] = Field(default_factory=list)
-
-    # Not in DetailedActivity model
-    average_cadence: float | None = None
-    has_heartrate: bool
-    pr_count: int
-    suffer_score: float | None = None
-    stats_visibility: list[StatsVisibility] = Field(default_factory=list)
-    display_hide_heartrate_option: bool | None = None
-    heartrate_opt_out: bool | None = None
-    average_heartrate: float | None = None
-    max_heartrate: float | None = None
-    available_zones: list[str] = Field(default_factory=list)
-    visibility: str | None = None

@@ -37,7 +37,7 @@ from stravapipe.domain.activity import (
 )
 from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 from stravapipe.ports.out.postgres import ActivityRepository, BackfillUpsertResult
-from stravapipe.ports.out.read import ReadDetailedActivities
+from stravapipe.ports.out.read import ReadActivities
 from stravapipe.ports.out.unit_of_work import AbstractUnitOfWork
 
 WATERMARK = 2_000_000_000  # far-future run-start; realistic tokens are <= it
@@ -154,7 +154,7 @@ def mock_activity_repo():
 @pytest.fixture
 def mock_strava_reader():
     """Mock Strava reader with spec for interface compliance."""
-    return create_autospec(ReadDetailedActivities, instance=True)
+    return create_autospec(ReadActivities, instance=True)
 
 
 @pytest.fixture
@@ -1631,7 +1631,7 @@ class TestProgressReporting:
 
     def test_noop_reporter_is_default(self):
         """NoOpProgressReporter is used when none is provided."""
-        reader = create_autospec(ReadDetailedActivities, instance=True)
+        reader = create_autospec(ReadActivities, instance=True)
         reader.read_activities_by_year.return_value = []
         service = BackfillService(
             owner=ActivityOwner("app-test", "999"),

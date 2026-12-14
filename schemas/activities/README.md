@@ -18,11 +18,10 @@ No one schema owns the activity across every stage:
 | -------- | --------- |
 | `webhook.proto` | Cross-language event metadata and update presence |
 | `EnrichedEvent.raw_activity` | Opaque detailed Strava JSON |
-| `DetailedStravaActivity` | Detailed Strava source validation |
 | `SummaryStravaActivity` | Strava list/backfill source validation |
-| `StandardActivity` | PostgreSQL application projection |
+| `StandardActivity` | PostgreSQL application projection, live and backfill |
 | Flyway migrations | PostgreSQL schema |
-| `activities_full.json` | BigQuery table schema |
+| `activities_full.json` | BigQuery table schema, one column per detailed Strava field |
 | Generated `bq_activity_rows.proto` | Activity row published to the BigQuery CDC topic |
 | `activities.proto` | Apigateway/frontend read DTOs |
 
@@ -34,6 +33,7 @@ contracts, but they are not a universal persisted-activity model.
 Each top-level source or destination field has:
 
 - `detailed` and `summary`: whether that Strava response shape supplies it.
+  The BigQuery table schema is the inventory of detailed fields.
 - `postgres`: a direct column, derived column, route/geography outcome, or
   intentional non-persistence.
 - `bigquery`: a table column, intentional summary exclusion, or

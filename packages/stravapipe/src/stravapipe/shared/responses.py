@@ -24,7 +24,6 @@ class WebhookResponse(BaseModel):
     correlation_id: str | None = None
     reason: SkipReason | None = None
     details: str | None = None
-    action: ResponseStatus | None = None
 
     @model_serializer(mode="wrap")
     def _exclude_none(self, handler: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:

@@ -10,20 +10,11 @@ class ConfigurationError(StravaPipeError):
 
 
 class StravaApiError(StravaPipeError):
-    """Raised when Strava API calls fail.
+    """Raised when Strava API calls fail."""
 
-    ``external_id`` is the activity's Strava ID, when the call concerned one.
-    """
-
-    def __init__(
-        self,
-        message: str,
-        status_code: int | None = None,
-        external_id: int | None = None,
-    ):
+    def __init__(self, message: str, status_code: int | None = None):
         super().__init__(message)
         self.status_code = status_code
-        self.external_id = external_id
 
 
 class StravaTokenError(StravaApiError):
@@ -40,26 +31,6 @@ class StravaRateLimitError(StravaApiError):
     def __init__(self, message: str, retry_after: int | None = None):
         super().__init__(message, status_code=429)
         self.retry_after = retry_after
-
-
-class ActivityNotFoundError(StravaApiError):
-    """Raised when Strava has no such activity (HTTP 404).
-
-    Typically the activity was deleted from Strava, the ID is invalid, or the
-    authenticated athlete can't see it. Recoverable: the activity is already
-    gone.
-    """
-
-    def __init__(self, external_id: int, message: str | None = None):
-        """Initialize ActivityNotFoundError.
-
-        Args:
-            external_id: The activity's Strava ID
-            message: Optional custom error message. If not provided, uses default.
-        """
-        error_message = message or f"Activity {external_id} not found"
-        # StravaApiError.__init__ already stores external_id.
-        super().__init__(error_message, external_id=external_id)
 
 
 class BigQueryError(StravaPipeError):
