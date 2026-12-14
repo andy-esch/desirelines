@@ -88,6 +88,13 @@ variable "enable_activity_row_publish_alert" {
   default     = false
 }
 
+variable "enable_guarded_analytics_staging" {
+  description = "Provision production's guarded analytics tables, pull queue, and writer identity for cutover preparation. Native CDC routing stays active. Dev stages these resources by default."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 # Deployment version tracking for code provenance and observability
 variable "deployment_version" {
   description = "Desired application version for observability and tag-based Cloud Run image fallback. Hosted releases use a full git commit SHA; image_digests select the deployed bytes. This value alone does not verify image provenance."
