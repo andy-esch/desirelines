@@ -6,14 +6,21 @@ import { renderWithRouter } from "../test/renderWithRouter";
 import { mockSportConfig } from "../test/fixtures/sportConfig";
 import { getUserSettings } from "../utils/units";
 import type { MetricsEntry, SportConfig } from "../api/activities";
-import type { Preferences } from "../services/userConfigService";
+import {
+  GOAL_STORAGE_VERSION,
+  type GoalsForYear,
+  type Preferences,
+} from "../services/userConfigService";
 
 // The page's goals run for real here, from the year's metrics to the goals and their statuses
-// on screen; SportPage.test.tsx stubs them out. Nothing is saved, so the goals are suggestions.
+// on screen; SportPage.test.tsx stubs them out.
 
 let metrics: MetricsEntry[] = [];
+/** The goals saved for the sport and year; with none, the page suggests some. */
+let saved: GoalsForYear | null = null;
+const save = vi.fn().mockResolvedValue(undefined);
 
-/** Running with the registry's goal tuning, which the shared fixture leaves out. */
+/** Running with the registry's goal tuning and danger pace, which the shared fixture leaves out. */
 const sportConfig: SportConfig = {
   ...mockSportConfig,
   sportCategories: {
@@ -21,6 +28,7 @@ const sportConfig: SportConfig = {
     running: {
       ...mockSportConfig.sportCategories.running!,
       goalDefaults: { increment: 10, rounding: 10, defaultValue: 1000 },
+      dangerPace: { valuePerDay: 10, unit: "miles" },
     },
   },
 };
@@ -43,11 +51,11 @@ vi.mock("../hooks/useSportConfig", () => ({
 }));
 vi.mock("../hooks/useGoals", () => ({
   useGoals: (_year: number, _sport: string, suggested: unknown) => ({
-    goalsForYear: suggested,
+    goalsForYear: saved ?? suggested,
     loading: false,
     error: null,
-    isSaved: false,
-    save: vi.fn().mockResolvedValue(undefined),
+    isSaved: saved !== null,
+    save,
     isSaving: false,
     saveError: null,
     clearSaveError: vi.fn(),
@@ -63,23 +71,22 @@ vi.mock("../hooks/useSidebarSportData", () => ({
 vi.mock("../hooks/usePriorYearMetrics", () => ({
   usePriorYearMetrics: () => ({ priorMetrics: {} }),
 }));
-vi.mock("../hooks/useDangerThresholds", () => ({
-  useDangerThresholds: () => ({ getThreshold: () => Infinity }),
-}));
 vi.mock("../components/AuthButton", () => ({ default: () => null }));
 vi.mock("../components/layout/FilterControls", () => ({ default: () => null }));
 vi.mock("../components/charts/CumulativeMetricsChart", () => ({ default: () => null }));
-vi.mock("../components/charts/PacingMetricsChart", () => ({ default: () => null }));
 
 const METERS_PER_MILE = 1609.344;
 
 /** Every day of 2026 up to and including the `days`th, at an even pace per day. */
-function evenPace(days: number, perDay: { miles: number; activities: number }): MetricsEntry[] {
+function evenPace(
+  days: number,
+  { feet = 0, ...perDay }: { miles: number; activities: number; feet?: number }
+): MetricsEntry[] {
   return Array.from({ length: days }, (_, i) => ({
     date: new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10),
     distance: (i + 1) * perDay.miles * METERS_PER_MILE,
     time: (i + 1) * perDay.miles * 10,
-    elevation: 0,
+    elevation: (i + 1) * feet * 0.3048,
     activities: (i + 1) * perDay.activities,
   }));
 }
@@ -89,27 +96,43 @@ const shownGoals = () =>
     .getAllByRole("textbox", { name: / value$/ })
     .map((field) => (field as HTMLInputElement).value);
 
+const goalTable = () => screen.getByRole("table", { name: "Goal achievability summary" });
+
 const statuses = () =>
-  within(screen.getByRole("table", { name: "Goal achievability summary" }))
+  within(goalTable())
     .getAllByRole("row")
     .slice(1)
     .map((row) => within(row).getAllByRole("cell").at(-1)!.textContent);
 
-async function renderRunning(today: Date, loaded: MetricsEntry[]) {
+const card = (title: string | RegExp) => screen.getByText(title).closest("[data-frame]")!;
+
+/** The next goal's card and the pace card after it, whose title is the only unique one. */
+const goalCards = () => {
+  const pace = card(/^Pace to /);
+  return [pace.previousElementSibling!.textContent, pace.textContent];
+};
+
+async function renderSport(sport: string, today: Date, loaded: MetricsEntry[]) {
   vi.setSystemTime(today);
   metrics = loaded;
-  await renderWithRouter(<SportPage sport="running" year="2026" />);
+  await renderWithRouter(<SportPage sport={sport} year="2026" />);
 }
+const renderRunning = (today: Date, loaded: MetricsEntry[]) =>
+  renderSport("running", today, loaded);
+
+const showMetric = (name: string) => userEvent.click(screen.getByRole("button", { name }));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  localStorage.clear();
+  saved = null;
+  save.mockClear();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("SportPage goals with none saved", () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    localStorage.clear();
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   // 219 days at 2.19 miles: on pace for 799.35, under running's starting goal of 1,000.
   const AUGUST_7 = new Date(2026, 7, 7, 12);
   const BELOW_STARTING_GOAL = evenPace(219, { miles: 2.19, activities: 1 });
@@ -125,9 +148,9 @@ describe("SportPage goals with none saved", () => {
     await renderRunning(AUGUST_7, BELOW_STARTING_GOAL);
 
     // An activity a day: 365 for the year, which isn't a distance to suggest.
-    await userEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    await showMetric("Sessions");
 
-    expect(shownGoals().map((goal) => parseInt(goal, 10))).toEqual([790, 800, 810]);
+    expect(shownGoals()).toEqual(["790 miles", "800 miles", "810 miles"]);
   });
 
   describe("on 1 January with nothing logged", () => {
@@ -154,5 +177,118 @@ describe("SportPage goals with none saved", () => {
       expect(shownGoals()).toEqual(["1,820 miles", "1,830 miles", "1,840 miles"]);
       expect(statuses()).toEqual(["On Track", "On Track", "On Track"]);
     });
+  });
+});
+
+describe("SportPage saved goals with another metric on show", () => {
+  const JULY_19 = new Date(2026, 6, 19, 12); // Day 200 of 365.
+
+  const goal = (value: number, label: string, metric: string) => ({
+    id: label,
+    value,
+    label,
+    metric,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  });
+  const savedGoals = (...goals: ReturnType<typeof goal>[]): GoalsForYear => ({
+    goals,
+    storageVersion: GOAL_STORAGE_VERSION,
+  });
+
+  const everythingAboutGoals = () => ({
+    sidebar: shownGoals(),
+    cards: goalCards(),
+    table: goalTable().textContent,
+    warning: screen.queryByRole("alert")?.textContent,
+  });
+
+  it.each([
+    {
+      sport: "running",
+      goals: savedGoals(
+        goal(900 * METERS_PER_MILE, "Base", "distance_meters"),
+        // Needs more than running's 10 miles a day from here, so the table warns.
+        goal(3000 * METERS_PER_MILE, "Reach", "distance_meters")
+      ),
+      unit: "miles",
+      others: ["Time", "Elevation", "Sessions"],
+    },
+    {
+      sport: "yoga",
+      goals: savedGoals(goal(400 * 60, "Base", "time_minutes")),
+      unit: "hours",
+      others: ["Sessions"],
+    },
+  ])("says the same about $sport goals", async ({ sport, goals, unit, others }) => {
+    saved = goals;
+    await renderSport(sport, JULY_19, evenPace(200, { miles: 5, activities: 1, feet: 300 }));
+    const before = everythingAboutGoals();
+    expect(before.sidebar[0]).toContain(unit);
+    expect(before.cards[1]).toContain(`${unit} / day`);
+    expect(before.table).toContain(`${unit}/day`);
+
+    for (const metric of others) {
+      await showMetric(metric);
+      expect(everythingAboutGoals()).toEqual(before);
+    }
+  });
+
+  it("still shows the chosen metric's own total", async () => {
+    saved = savedGoals(goal(1500 * METERS_PER_MILE, "Base", "distance_meters"));
+    await renderRunning(JULY_19, evenPace(200, { miles: 5, activities: 1 }));
+    await showMetric("Sessions");
+
+    expect(card("Current # Sessions")).toHaveTextContent("200 sessions");
+    expect(screen.getByText("Current").parentElement).toHaveTextContent("200 sessions");
+  });
+
+  it("saves an edited goal as the number and unit shown", async () => {
+    saved = savedGoals(goal(1500 * METERS_PER_MILE, "Base", "distance_meters"));
+    await renderRunning(JULY_19, evenPace(200, { miles: 5, activities: 1 }));
+    await showMetric("Elevation");
+
+    const field = screen.getByRole("textbox", { name: "Base value" });
+    await userEvent.click(field);
+    await userEvent.clear(field);
+    await userEvent.type(field, "1600{Enter}");
+
+    expect(field).toHaveValue("1,500 miles"); // The saved goal, until the save comes back.
+    const [edited] = (save.mock.calls[0]![0] as GoalsForYear).goals;
+    expect(edited!.value / METERS_PER_MILE).toBeCloseTo(1600, 0);
+  });
+
+  it.each([
+    ["none", (entry: MetricsEntry) => entry],
+    ["no elevation recorded at all", ({ elevation: _, ...entry }: MetricsEntry) => entry],
+  ])("keeps the goals and doesn't claim an empty year with %s", async (_, entry) => {
+    saved = savedGoals(goal(1500 * METERS_PER_MILE, "Base", "distance_meters"));
+    await renderRunning(
+      JULY_19,
+      evenPace(200, { miles: 5, activities: 1 }).map((e) => entry(e) as MetricsEntry)
+    );
+    await showMetric("Elevation");
+
+    expect(statuses()).toEqual(["Ahead"]);
+    expect(goalCards()[0]).toContain("67%");
+    expect(screen.queryByText(/No Running activities recorded/)).toBeNull();
+  });
+
+  it("doesn't claim an empty year on sessions logged without a distance", async () => {
+    saved = savedGoals(goal(1500 * METERS_PER_MILE, "Base", "distance_meters"));
+    await renderRunning(JULY_19, evenPace(200, { miles: 0, activities: 1 }));
+    await showMetric("Sessions");
+
+    expect(screen.queryByText(/No Running activities recorded/)).toBeNull();
+  });
+
+  it("only draws the danger zone on the metric its limit is in", async () => {
+    // 11 miles a day is over running's limit of 10, and so is 300 feet if it's read as miles.
+    await renderRunning(JULY_19, evenPace(200, { miles: 11, activities: 1, feet: 300 }));
+    expect(screen.getByText("Danger zone")).toBeInTheDocument();
+
+    await showMetric("Elevation");
+    expect(screen.getByText(/^Daily Elevation/)).toBeInTheDocument();
+    expect(screen.queryByText("Danger zone")).toBeNull();
   });
 });

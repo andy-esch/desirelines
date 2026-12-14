@@ -254,6 +254,7 @@ const CumulativeMetricsChart = (props: CumulativeMetricsChartProps) => {
     distanceData,
     showFullYear: true, // Always generate full year data so goal projections extend; x-axis domain handles visual clipping
     sport,
+    metric,
     sportConfig,
     priorYearData: showPriorYears ? priorYearData : undefined,
   });

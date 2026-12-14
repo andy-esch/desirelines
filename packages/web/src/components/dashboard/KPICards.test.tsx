@@ -25,6 +25,8 @@ describe("KPICards", () => {
     currentValue: 2450,
     averagePace: 8.3,
     yearContext: testYearContext, // Use the pre-created context
+    goalUnit: "miles" as const,
+    goalCurrentValue: 2450,
     nextGoal: { label: "Challenger", value: 3000 },
     nextGoalProgress: 81.7,
     nextGoalGap: 550,
@@ -124,13 +126,32 @@ describe("KPICards", () => {
 
   describe("no data states", () => {
     it("shows no data message for current year when currentValue is 0", () => {
-      render(<KPICards {...getDefaultProps()} currentValue={0} />);
+      render(<KPICards {...getDefaultProps()} currentValue={0} goalCurrentValue={0} />);
 
       // All three cards show a missing value when there's no data; "…" is for loading
       expect(screen.getAllByText("—")).toHaveLength(3);
       expect(screen.queryByText("…")).not.toBeInTheDocument();
       expect(screen.getByText(/295 days elapsed · No data available/)).toBeInTheDocument();
       expect(screen.getByText("No data available")).toBeInTheDocument();
+    });
+
+    it("still shows the goal cards when only the metric on show has nothing", () => {
+      render(
+        <KPICards {...getDefaultProps()} unit="feet" metric="elevation_meters" currentValue={0} />
+      );
+
+      expect(screen.getByText(/295 days elapsed · No data available/)).toBeInTheDocument();
+      expect(screen.getByText("82%")).toBeInTheDocument();
+      expect(screen.getByText("550 miles to 3,000")).toBeInTheDocument();
+      expect(screen.getByText(/^miles \/ day/)).toBeInTheDocument();
+    });
+
+    it("says a goal is reached in the goal's own unit", () => {
+      render(
+        <KPICards {...getDefaultProps()} unit="feet" nextGoalGap={0} paceNeededForNextGoal={0} />
+      );
+
+      expect(screen.getByText("3,000 miles reached!")).toBeInTheDocument();
     });
 
     it("shows year complete message for past year when currentValue is 0", () => {

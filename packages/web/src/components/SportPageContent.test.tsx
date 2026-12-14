@@ -75,6 +75,8 @@ const baseProps: SportPageContentProps = {
     { id: "1", value: 1000, label: "Conservative" },
     { id: "2", value: 2000, label: "Target" },
   ]),
+  goalUnit: "miles",
+  goalCurrentValue: 300,
   goalPaceEstimate: 2000,
   chartGoals: testGoals([
     { id: "1", value: 1000, label: "Conservative" },
@@ -127,7 +129,7 @@ describe("SportPageContent", () => {
 
   describe("empty state", () => {
     it("renders EmptyState when no chart data and not loading", async () => {
-      await renderContent({ chartData: [], currentValue: 0 });
+      await renderContent({ chartData: [], currentValue: 0, goalCurrentValue: 0 });
       expect(screen.getByText("No").parentElement).toHaveTextContent("No signal");
     });
   });
@@ -138,6 +140,7 @@ describe("SportPageContent", () => {
       await renderContent({
         currentYear: thisYear,
         currentValue: 0,
+        goalCurrentValue: 0,
         yearContext: createYearContext(thisYear),
         routePrefix: "/demo",
       });
@@ -153,6 +156,7 @@ describe("SportPageContent", () => {
       await renderContent({
         currentYear: thisYear,
         currentValue: 0,
+        goalCurrentValue: 0,
         yearContext: createYearContext(thisYear),
         routePrefix: "",
       });
@@ -167,6 +171,7 @@ describe("SportPageContent", () => {
       await renderContent({
         currentYear: 2020,
         currentValue: 0,
+        goalCurrentValue: 0,
         yearContext: createYearContext(2020),
       });
 

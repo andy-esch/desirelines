@@ -45,6 +45,8 @@ interface UseCumulativeChartDataProps {
   distanceData: DistanceEntry[];
   showFullYear: boolean;
   sport?: string | undefined;
+  /** The metric `distanceData` is in; the sport's danger pace only applies to its own. */
+  metric?: string | undefined;
   sportConfig?: SportConfig | null | undefined;
   priorYearData?: Record<number, DistanceEntry[]> | undefined;
 }
@@ -100,6 +102,7 @@ export function useCumulativeChartData({
   distanceData,
   showFullYear,
   sport = "cycling",
+  metric,
   sportConfig = null,
   priorYearData,
 }: UseCumulativeChartDataProps) {
@@ -116,7 +119,7 @@ export function useCumulativeChartData({
 
   // 3. Danger zone boundary (max achievable if sustaining danger-threshold pace)
   const { getThreshold } = useDangerThresholds();
-  const dangerThreshold = getThreshold(sport);
+  const dangerThreshold = getThreshold(sport, metric);
 
   // 4. Chart line projections
   const goalLines: GoalLineData[] = goals.map((goal) => ({

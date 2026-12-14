@@ -105,6 +105,18 @@ describe("useDangerThresholds", () => {
     expect(result.current.getThreshold("cycling")).toBe(Infinity);
   });
 
+  it("has no ceiling for a metric the sport's danger pace doesn't measure", () => {
+    preferencesRef.current = null;
+    sportConfigRef.current = FIXTURE_CONFIG;
+    const { result } = renderHook(() => useDangerThresholds());
+
+    expect(result.current.getThreshold("cycling", "distance_meters")).toBeCloseTo(20, 5);
+    expect(result.current.getThreshold("cycling", "elevation_meters")).toBe(Infinity);
+    expect(result.current.getThreshold("cycling", "activities")).toBe(Infinity);
+    expect(result.current.getThreshold("yoga", "time_minutes")).toBeCloseTo(2, 5);
+    expect(result.current.getThreshold("yoga", "activities")).toBe(Infinity);
+  });
+
   it("returns each sport's warnAtFraction, defaulting to 0.75", () => {
     preferencesRef.current = null;
     sportConfigRef.current = FIXTURE_CONFIG;

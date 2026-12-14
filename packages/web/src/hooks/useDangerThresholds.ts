@@ -19,13 +19,28 @@ import { DEFAULT_DANGER_PROXIMITY } from "../utils/chartScaling";
 import { useSportConfig } from "./useSportConfig";
 import { useUnitSettings } from "./usePreferences";
 
+/** The metric each danger pace unit measures. */
+const METRIC_FOR_UNIT: Record<DangerPace["unit"], string> = {
+  miles: "distance_meters",
+  kilometers: "distance_meters",
+  meters: "distance_meters",
+  feet: "elevation_meters",
+  hours: "time_minutes",
+  minutes: "time_minutes",
+  sessions: "activities",
+};
+
 export function useDangerThresholds() {
   const { sportConfig } = useSportConfig();
   const { distanceUnit, elevationUnit } = useUnitSettings();
 
-  const getThreshold = (sport: string): number => {
+  /**
+   * The sport's ceiling per day. Give the `metric` it's compared with unless that's the
+   * sport's goals: a ceiling in miles says nothing about feet climbed, so there's none.
+   */
+  const getThreshold = (sport: string, metric?: string): number => {
     const pace = sportConfig?.sportCategories?.[sport]?.dangerPace;
-    if (!pace) return Infinity;
+    if (!pace || (metric && METRIC_FOR_UNIT[pace.unit] !== metric)) return Infinity;
     return resolveDangerPace(pace, distanceUnit, elevationUnit);
   };
 

@@ -185,6 +185,8 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
         unit={metricUnit}
         primaryMetric={primaryMetric}
         goals={goals}
+        goalUnit={metricUnit}
+        goalCurrentValue={currentValue}
         goalPaceEstimate={estimatedYearEnd}
         chartGoals={goals}
         onGoalsChange={handleGoalsChange}
