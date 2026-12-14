@@ -3,7 +3,9 @@ import {
   type Goals,
   type Goal,
   buildGoal,
+  generateDefaultGoals,
   suggestGoalValue,
+  type SuggestedGoalOptions,
   validateGoalValue,
 } from "../utils/goalCalculations";
 import { getMetricConfig } from "../config/metricConfig";
@@ -17,10 +19,8 @@ interface UseGoalManagerProps {
   paceEstimate: number;
   sport: string;
   /**
-   * Sport's primary metric (e.g. "distance_meters"). Required so newly-added
-   * goals carry the right `metric` from the moment of creation — closes the
-   * "where does metric come from?" gap from issue #2 of
-   * harden-user-config-goal-data-integrity.
+   * Sport's primary metric (e.g. "distance_meters"), which added and reset goals are
+   * stamped with.
    */
   primaryMetric: string;
   /** Loaded sport registry (or null while loading) for metric-config lookup. */
@@ -98,7 +98,12 @@ export function useGoalManager({
   // Get sport-specific configuration
   const metricConfig = useMemo(() => getMetricConfig(sport, sportConfig), [sport, sportConfig]);
   const incrementSize = metricConfig.goalIncrement;
-  const { roundingFactor, defaultGoalValue } = metricConfig;
+  const roundingFactor = metricConfig.roundingFactor;
+  const suggestion: SuggestedGoalOptions = {
+    paceEstimate,
+    startingValue: metricConfig.defaultGoalValue,
+    granularity: roundingFactor,
+  };
 
   const handleGoalValueChange = (id: string, value: number) => {
     // Round based on sport type (100 for cycling, 10 for running/yoga)
@@ -203,15 +208,12 @@ export function useGoalManager({
     if (goals.length >= 5) return;
 
     // Find unique value not in current goals
-    let newValue = suggestGoalValue(paceEstimate, defaultGoalValue, roundingFactor);
+    let newValue = suggestGoalValue(suggestion);
     const existingValues = new Set(goals.map((g) => g.value));
     while (existingValues.has(newValue)) {
       newValue += incrementSize;
     }
 
-    // Stamp full proto metadata at creation. Centralising this in buildGoal
-    // (and threading `primaryMetric` as a prop) closes the "partial goal"
-    // gap from harden-user-config-goal-data-integrity #2.
     const newGoal: Goal = buildGoal({
       id: Date.now().toString(),
       value: newValue,
@@ -219,6 +221,10 @@ export function useGoalManager({
       metric: primaryMetric,
     });
     void saveGoals([...goals, newGoal]);
+  };
+
+  const handleResetGoals = () => {
+    void saveGoals(generateDefaultGoals({ ...suggestion, metric: primaryMetric }));
   };
 
   const handleRemoveGoal = (id: string) => {
@@ -252,7 +258,7 @@ export function useGoalManager({
     handleIncrement,
     handleAddGoal,
     handleRemoveGoal,
-    saveGoals,
+    handleResetGoals,
     saveError,
     clearSaveError,
     incrementSize, // Exposed for UI

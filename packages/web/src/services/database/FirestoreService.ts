@@ -82,7 +82,6 @@ export class FirestoreService implements DatabaseService {
     // Validate before the network call. We deliberately throw rather than
     // log-and-write because the original bug class this guard targets is
     // *silent* bad data — a write that succeeds and only fails later on read.
-    // See the harden-user-config-goal-data-integrity task for context.
     if (options?.schema) {
       const result = options.schema.safeParse(data);
       if (!result.success) {

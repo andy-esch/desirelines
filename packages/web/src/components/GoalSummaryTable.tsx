@@ -1,11 +1,12 @@
-import React, { type ReactNode } from "react";
-import { type Goals, PACE_THRESHOLDS } from "../utils/goalCalculations";
+import React from "react";
+import type { Goals } from "../utils/goalCalculations";
+import { getGoalStatus, GOAL_STATUS_LABELS } from "../utils/goalStatus";
 import { GOAL_COLORS } from "../constants/chartColors";
 import type { MetricUnit } from "../utils/units";
 import { useDangerThresholds } from "../hooks/useDangerThresholds";
 import { WarningIcon } from "./icons";
-import { StatusSymbol, type GoalStatus } from "./theme/StatusSymbol";
-import { getYearElapsedShare, isTooEarlyToPace, type YearContext } from "../utils/yearContext";
+import { StatusSymbol } from "./theme/StatusSymbol";
+import { formatDays, getYearElapsedShare, type YearContext } from "../utils/yearContext";
 import { Panel } from "./theme/Panel";
 import { LoadingValue } from "./theme/LoadingValue";
 import { MissingValue } from "./theme/MissingValue";
@@ -57,51 +58,6 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
     return goalValue > 0 ? (currentValue / goalValue) * 100 : 0;
   };
 
-  /**
-   * Calculate the prorated goal for the current point in the year.
-   * This is what you "should" have achieved by now if pacing linearly.
-   */
-  const calculateProratedGoal = (goalValue: number): number =>
-    goalValue * getYearElapsedShare(yearContext);
-
-  /**
-   * Calculate pace ratio: actual progress vs expected progress at this point in year.
-   * ratio >= 1.0 means on track or ahead, < 1.0 means behind pace.
-   */
-  const calculatePaceRatio = (goalValue: number): number => {
-    const proratedGoal = calculateProratedGoal(goalValue);
-    if (proratedGoal === 0) return currentValue > 0 ? Infinity : 1;
-    return currentValue / proratedGoal;
-  };
-
-  const getStatus = (goalValue: number): { status: GoalStatus; label: ReactNode } => {
-    const progress = calculateProgress(goalValue);
-    const achieved = { status: "achieved", label: "Achieved" } as const;
-
-    // Past tense labels for historical years - binary: achieved or not
-    if (isPastYear) {
-      return progress >= 100 ? achieved : { status: "not-met", label: "Not Met" };
-    }
-
-    // Already achieved the full year goal
-    if (progress >= 100) return achieved;
-
-    if (isTooEarlyToPace(currentValue, yearContext)) {
-      return { status: "no-activity", label: <MissingValue /> };
-    }
-
-    // For current/future years, compare against prorated goal (where you should be now)
-    const paceRatio = calculatePaceRatio(goalValue);
-
-    if (paceRatio >= PACE_THRESHOLDS.AHEAD) return { status: "ahead", label: "Ahead" };
-    if (paceRatio >= PACE_THRESHOLDS.ON_TRACK) return { status: "on-track", label: "On Track" };
-    if (paceRatio >= PACE_THRESHOLDS.SLIGHTLY_BEHIND) {
-      return { status: "slightly-behind", label: "Slightly Behind" };
-    }
-    if (paceRatio >= PACE_THRESHOLDS.BEHIND) return { status: "behind", label: "Behind" };
-    return { status: "far-behind", label: "Far Behind" };
-  };
-
   // Sort goals by value for display
   const sortedGoals = [...goals].sort((a, b) => a.value - b.value);
 
@@ -135,8 +91,11 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
               const remaining = isLoading ? 0 : Math.max(0, goal.value - currentValue);
               const paceNeeded = isLoading ? 0 : calculateDailyPaceNeeded(goal.value);
               const status = isLoading
-                ? ({ status: "no-activity", label: "Loading…" } as const)
-                : getStatus(goal.value);
+                ? null
+                : getGoalStatus(currentValue, goal.value, yearContext);
+              let statusLabel: React.ReactNode = <MissingValue />;
+              if (isLoading) statusLabel = "Loading…";
+              else if (status) statusLabel = GOAL_STATUS_LABELS[status];
               const isDangerous = dangerousGoalIds.has(goal.id);
 
               // Find the original index in the unsorted goals array to get the correct color
@@ -198,7 +157,7 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
                     </td>
                   )}
                   <td>
-                    <StatusSymbol status={status.status} label={status.label} />
+                    <StatusSymbol status={status ?? "no-activity"} label={statusLabel} />
                   </td>
                 </tr>
               );
@@ -232,7 +191,7 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
       {yearContext.shouldShowPacing && (
         <p className="text-muted-text mt-2 mb-0">
           <small>
-            {yearContext.daysRemaining} days remaining in {year}
+            {formatDays(daysRemaining)} remaining in {year}
           </small>
         </p>
       )}

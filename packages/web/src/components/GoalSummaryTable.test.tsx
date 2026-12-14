@@ -180,8 +180,8 @@ describe("GoalSummaryTable", () => {
   });
 
   describe("Status Text (Pace-Based)", () => {
-    // Mock date is June 15 = day 166 of 366 (45.4% through year)
-    // For a 1000-mile goal, prorated target by June 15 is ~454 miles
+    // Mock date is June 15 = day 166 of 365 (45.5% through year)
+    // For a 1000-mile goal, prorated target by June 15 is ~455 miles
     // Status is based on pace ratio (actual / prorated goal):
     //   >= 1.1: "Ahead", >= 0.9: "On Track", >= 0.75: "Slightly Behind",
     //   >= 0.5: "Behind", < 0.5: "Far Behind"
@@ -201,8 +201,8 @@ describe("GoalSummaryTable", () => {
     });
 
     it('shows "Ahead" when >10% ahead of pace', () => {
-      // Prorated goal: 1000 * (166/366) = 454 miles
-      // Need 454 * 1.1 = 500+ miles for "Ahead"
+      // Prorated goal: 1000 * (166/365) = 455 miles
+      // Need 455 * 1.1 = 500+ miles for "Ahead"
       render(
         <GoalSummaryTable
           goals={testGoals([{ id: "1", value: 1000, label: "Test Goal" }])}
@@ -217,7 +217,7 @@ describe("GoalSummaryTable", () => {
     });
 
     it('shows "On Track" when within 10% of pace', () => {
-      // Prorated goal: ~454 miles
+      // Prorated goal: ~455 miles
       // Pace ratio 0.9-1.1 = 409-499 miles
       render(
         <GoalSummaryTable
@@ -233,7 +233,7 @@ describe("GoalSummaryTable", () => {
     });
 
     it('shows "Slightly Behind" when 75-90% of pace', () => {
-      // Prorated goal: ~454 miles
+      // Prorated goal: ~455 miles
       // Pace ratio 0.75-0.9 = 341-408 miles
       render(
         <GoalSummaryTable
@@ -249,7 +249,7 @@ describe("GoalSummaryTable", () => {
     });
 
     it('shows "Behind" when 50-75% of pace', () => {
-      // Prorated goal: ~454 miles
+      // Prorated goal: ~455 miles
       // Pace ratio 0.5-0.75 = 227-340 miles
       render(
         <GoalSummaryTable
@@ -265,7 +265,7 @@ describe("GoalSummaryTable", () => {
     });
 
     it('shows "Far Behind" when <50% of pace', () => {
-      // Prorated goal: ~454 miles
+      // Prorated goal: ~455 miles
       // Pace ratio < 0.5 = less than 227 miles
       render(
         <GoalSummaryTable

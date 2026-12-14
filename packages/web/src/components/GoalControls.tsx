@@ -1,7 +1,6 @@
 import React from "react";
-import { type Goals, validateGoals, generateDefaultGoals } from "../utils/goalCalculations";
+import { type Goals, validateGoals } from "../utils/goalCalculations";
 import { GOAL_COLORS } from "../constants/chartColors";
-import { getMetricConfig } from "../config/metricConfig";
 import type { MetricUnit } from "../utils/units";
 import type { SportConfig } from "../api/activities";
 import { useGoalManager } from "../hooks/useGoalManager";
@@ -26,9 +25,8 @@ interface GoalControlsProps {
   /** Sport key (e.g., "cycling", "running", "yoga") — drives metric config lookup. */
   sport: string;
   /**
-   * Sport's primary metric (e.g. "distance_meters"). Required so newly-added
-   * and reset goals carry the correct `metric` from creation — see
-   * harden-user-config-goal-data-integrity #2.
+   * Sport's primary metric (e.g. "distance_meters"), which added and reset goals are
+   * stamped with.
    */
   primaryMetric: string;
   /** Loaded sport registry (or null while loading) for metric-config lookup. */
@@ -82,7 +80,7 @@ const GoalControls: React.FC<GoalControlsProps> = ({
     handleIncrement,
     handleAddGoal,
     handleRemoveGoal,
-    saveGoals,
+    handleResetGoals,
     saveError: managerSaveError,
     clearSaveError: managerClearSaveError,
     incrementSize,
@@ -332,21 +330,7 @@ const GoalControls: React.FC<GoalControlsProps> = ({
           variant={links ? "link" : "ghost"}
           size="sm"
           className={cn("gap-1", links && "h-auto p-0 text-muted-text")}
-          onClick={() => {
-            // Use the sport's own roundingFactor + defaultGoalValue so reset
-            // produces sport-appropriate buckets (running: 10/1000, yoga: 10/100,
-            // cycling: 100/2500). Defaulting both to 100 here silently broke
-            // reset for non-cycling sports — caught in PR review.
-            const metricConfig = getMetricConfig(sport, sportConfig);
-            void saveGoals(
-              generateDefaultGoals({
-                paceEstimate,
-                metric: primaryMetric,
-                granularity: metricConfig.roundingFactor,
-                startingValue: metricConfig.defaultGoalValue,
-              })
-            );
-          }}
+          onClick={handleResetGoals}
           disabled={locked}
         >
           <svg

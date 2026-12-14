@@ -5,35 +5,32 @@ import { useTrailingYearActivityCount } from "../../hooks/useTrailingYearActivit
 import { useWeeklySummary } from "../../hooks/useWeeklySummary";
 import { getTodayUtcAnchored } from "../../utils/dateUtils";
 import type { TuningParams } from "../../utils/demoDataGenerator";
-import { PACE_THRESHOLDS } from "../../utils/goalCalculations";
+import { getGoalStatus, type GoalPaceStatus } from "../../utils/goalStatus";
 import { getIsoWeek, getMonthShareOfYear } from "../../utils/yearClock";
-import { getYearElapsedShare, isTooEarlyToPace, type YearContext } from "../../utils/yearContext";
+import { formatDays, type YearContext } from "../../utils/yearContext";
 import { HeroDecoration } from "../theme/HeroDecoration";
 import { Meter } from "../theme/Meter";
 import { LoadingValue } from "../theme/LoadingValue";
 import { MissingValue } from "../theme/MissingValue";
 import { useThemeStructure } from "../theme/useThemeStructure";
 
+const ON_PACE: ReadonlySet<GoalPaceStatus> = new Set(["achieved", "ahead", "on-track"]);
+
 /**
- * Goals with a target that are on pace today: achieved, or at least the on-track share of
- * where linear pacing puts them. Sports without a target, including those with no goal
- * (whose target is 0), don't count toward the total, and neither do goals with no pace to
- * judge yet (see `isTooEarlyToPace`).
+ * Goals that are on pace today, of those with a status to judge (see `getGoalStatus`): a sport
+ * with no goal, or with nothing logged on 1 January, counts toward neither number.
  */
 export function countGoalsOnPace(
   sports: Pick<SportGoalData, "currentValue" | "targetGoal">[],
-  yearContext: Pick<YearContext, "year" | "daysElapsed">
+  yearContext: Pick<YearContext, "year" | "daysElapsed" | "isPastYear">
 ): { onPace: number; total: number } {
-  const share = getYearElapsedShare(yearContext);
-  const judged = sports.filter(
-    (s) => s.targetGoal > 0 && !isTooEarlyToPace(s.currentValue, yearContext)
-  );
-  const onPace = judged.filter((s) => {
-    if (s.currentValue >= s.targetGoal) return true;
-    const prorated = s.targetGoal * share;
-    return s.currentValue / prorated >= PACE_THRESHOLDS.ON_TRACK;
-  }).length;
-  return { onPace, total: judged.length };
+  const statuses = sports
+    .map((s) => getGoalStatus(s.currentValue, s.targetGoal, yearContext))
+    .filter((status) => status !== null);
+  return {
+    onPace: statuses.filter((status) => ON_PACE.has(status)).length,
+    total: statuses.length,
+  };
 }
 
 function HeroNumber({
@@ -123,7 +120,7 @@ export default function DashboardHero({
               label={`${yearContext.year} progress by month`}
             />
             <span className="text-xs tracking-[0.1em] text-(color:--hero-ink) [text-transform:var(--label-case)]">
-              {yearContext.daysRemaining} days left in {yearContext.year}
+              {formatDays(yearContext.daysRemaining)} left in {yearContext.year}
             </span>
           </div>
         </div>
@@ -153,7 +150,7 @@ export default function DashboardHero({
             value={countLoading ? pending : count.toLocaleString()}
             className="text-(color:--hero-title-color)"
           />
-          {/* With no goals to judge there's nothing to be on pace for: the missing value, not 0/0. */}
+          {/* With no goals to judge, the missing value rather than 0/0. */}
           <HeroNumber
             label="Goals on pace"
             card={card}

@@ -17,8 +17,8 @@ vi.mock("../../hooks/useTrailingYearActivityCount", () => ({
 import { useDashboardGoalData } from "../../hooks/useDashboardGoalData";
 
 // Halfway through a leap year: linear pacing puts a 1,000 mi goal at 500 mi today.
-const HALFWAY = { year: 2028, daysElapsed: 183 };
-const FIRST_DAY = { year: 2028, daysElapsed: 1 };
+const HALFWAY = { year: 2028, daysElapsed: 183, isPastYear: false };
+const FIRST_DAY = { ...HALFWAY, daysElapsed: 1 };
 
 describe("countGoalsOnPace", () => {
   it("counts achieved goals and goals at the on-track share of today's pace", () => {
@@ -43,12 +43,6 @@ describe("countGoalsOnPace", () => {
         ],
         HALFWAY
       )
-    ).toEqual({ onPace: 1, total: 1 });
-  });
-
-  it("counts any progress as on pace before pacing expects any", () => {
-    expect(
-      countGoalsOnPace([{ currentValue: 1, targetGoal: 1000 }], { year: 2028, daysElapsed: 0 })
     ).toEqual({ onPace: 1, total: 1 });
   });
 

@@ -140,6 +140,7 @@ describe("SportPage goals with none saved", () => {
       expect(screen.getByText(/Suggested starting goals\./)).toBeInTheDocument();
       expect(statuses()).toEqual(["—none", "—none", "—none"]);
       expect(screen.getByText("Est. Year-End").parentElement).toHaveTextContent("none");
+      expect(screen.getByText(/^1 day elapsed/)).toBeInTheDocument();
     });
 
     it("gives a status once something is logged, or the day is over", async () => {

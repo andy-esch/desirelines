@@ -19,7 +19,7 @@ import { testGoals } from "./goalTestFixtures";
 import type { DistanceEntry } from "../types/activity";
 
 const FIXTURE_NOW = "2025-01-01T00:00:00.000Z";
-const defaultOpts = { metric: "distance_meters", now: FIXTURE_NOW };
+const defaultOpts = { metric: "distance_meters", startingValue: 2500, now: FIXTURE_NOW };
 
 describe("calculateDesireLine", () => {
   it("generates straight line from 0 to target", () => {
@@ -180,10 +180,10 @@ describe("generateDefaultGoals", () => {
   it("starts from startingValue when nothing has been logged", () => {
     // Simulates cycling with no data: paceEstimate=0, granularity=100, startingValue=2500
     const cyclingGoals = generateDefaultGoals({
+      ...defaultOpts,
       paceEstimate: 0,
       granularity: 100,
       startingValue: 2500,
-      ...defaultOpts,
     });
     expect(cyclingGoals[0]?.value).toBe(2400); // Conservative
     expect(cyclingGoals[1]?.value).toBe(2500); // Target
@@ -191,10 +191,10 @@ describe("generateDefaultGoals", () => {
 
     // Simulates yoga with no data: paceEstimate=0, granularity=10, startingValue=100
     const yogaGoals = generateDefaultGoals({
+      ...defaultOpts,
       paceEstimate: 0,
       granularity: 10,
       startingValue: 100,
-      ...defaultOpts,
     });
     expect(yogaGoals[0]?.value).toBe(90); // Conservative
     expect(yogaGoals[1]?.value).toBe(100); // Target
@@ -202,10 +202,10 @@ describe("generateDefaultGoals", () => {
 
     // Simulates running with no data: paceEstimate=0, granularity=10, startingValue=1000
     const runningGoals = generateDefaultGoals({
+      ...defaultOpts,
       paceEstimate: 0,
       granularity: 10,
       startingValue: 1000,
-      ...defaultOpts,
     });
     expect(runningGoals[0]?.value).toBe(990); // Conservative
     expect(runningGoals[1]?.value).toBe(1000); // Target
@@ -214,7 +214,7 @@ describe("generateDefaultGoals", () => {
 
   it("follows a pace below startingValue, which isn't a minimum", () => {
     const values = (paceEstimate: number, granularity: number, startingValue: number) =>
-      generateDefaultGoals({ paceEstimate, granularity, startingValue, ...defaultOpts }).map(
+      generateDefaultGoals({ ...defaultOpts, paceEstimate, granularity, startingValue }).map(
         (g) => g.value
       );
     // A runner on pace for 800, and a cyclist on pace for 1,500.
@@ -243,10 +243,10 @@ describe("generateDefaultGoals", () => {
 
   it("respects the provided metric for sport-specific defaults", () => {
     const goals = generateDefaultGoals({
+      ...defaultOpts,
       paceEstimate: 100,
       granularity: 10,
       metric: "time_minutes",
-      now: FIXTURE_NOW,
     });
     goals.forEach((goal) => {
       expect(goal.metric).toBe("time_minutes");

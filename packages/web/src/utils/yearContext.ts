@@ -122,6 +122,11 @@ export function getDaysInYear(year: number): number {
   return isLeapYear(year) ? 366 : 365;
 }
 
+/** "1 day", "2 days": the first and last days of the year count one elapsed or remaining. */
+export function formatDays(days: number): string {
+  return `${days} ${days === 1 ? "day" : "days"}`;
+}
+
 /**
  * How much of the year has elapsed, from 0 to 1, with today counted as elapsed: pacing
  * asks where you should stand by the end of today.
@@ -135,18 +140,4 @@ export function getYearElapsedShare(
 ): number {
   const daysInYear = getDaysInYear(yearContext.year);
   return daysInYear > 0 ? Math.min(1, yearContext.daysElapsed / daysInYear) : 0;
-}
-
-/**
- * Whether it's too early to say if a goal is on pace: nothing logged, and the year's first
- * day isn't over. That day counts as elapsed (see `getYearElapsedShare`), so judged by the
- * share alone every goal would read as behind from midnight on 1 January.
- *
- * Every goal status shares this, so the dashboard and the sport page agree.
- */
-export function isTooEarlyToPace(
-  currentValue: number,
-  yearContext: Pick<YearContext, "daysElapsed">
-): boolean {
-  return currentValue <= 0 && yearContext.daysElapsed <= 1;
 }

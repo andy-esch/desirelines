@@ -72,7 +72,7 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
   // Calculate current values
   const estimatedYearEnd = estimateYearEndDistance(chartData, currentYear);
 
-  const currentValue = chartData.length === 0 ? 0 : (chartData[chartData.length - 1]?.y ?? 0);
+  const currentValue = chartData.at(-1)?.y ?? 0;
 
   // Goals management: the demo's own, through the config store (`useGoals`), which the
   // account never reads. They're stored *canonical* (meters for distance, minutes for
@@ -121,7 +121,7 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
     // predate canonical storage and hold the miles or hours the demo showed then; the next
     // save stores them canonical and stamps the version.
     const canonical = goalsForYear.storageVersion === GOAL_STORAGE_VERSION;
-    // Legacy demo payloads may lack proto metadata (pre-#2 fix), which the store reads as
+    // Legacy demo payloads may lack proto metadata, which the store reads as
     // empty: fill it so the resulting Goals always satisfy the type.
     const now = new Date().toISOString();
     return goalsForYear.goals.map((g) => {

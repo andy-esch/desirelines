@@ -1,16 +1,10 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import type { GoalPaceStatus } from "../../utils/goalStatus";
 import { useThemeStructure } from "./useThemeStructure";
 
-export type GoalStatus =
-  | "achieved"
-  | "ahead"
-  | "on-track"
-  | "slightly-behind"
-  | "behind"
-  | "far-behind"
-  | "not-met"
-  | "no-activity";
+/** A goal's status, or the mark for a period with nothing logged or nothing to judge. */
+export type GoalStatus = GoalPaceStatus | "no-activity";
 
 type Tone = "good" | "warn" | "bad" | "none";
 

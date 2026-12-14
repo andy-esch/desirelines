@@ -75,10 +75,8 @@ function keepChartsOffTheEntryPath(): Plugin {
 // A deliberate override to another real zone is respected: running the suite under
 // Asia/Tokyo or Europe/Berlin is a useful check and still exercises the offset.
 // A UTC-equivalent value is NOT respected, because it silently disables the guard
-// rather than changing what it tests. Verified by mutation: reverting
-// getTodayLocalMidnight() to the UTC-anchored form that
-// `harden-getcurrentlocaldate-against-utc-anchored-local-time-mixup` fixed is caught
-// under New_York, Tokyo and Berlin — and passes 46/46 under TZ=UTC.
+// rather than changing what it tests: a getTodayLocalMidnight() wrongly anchored to UTC
+// is caught under New_York, Tokyo and Berlin, and passes under TZ=UTC.
 //
 // This was previously `??=`, which had two holes: TZ=UTC was honoured outright, and
 // TZ="" is neither null nor undefined so `??=` never fired and Node resolved

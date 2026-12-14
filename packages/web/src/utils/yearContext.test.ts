@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getDaysInYear, getYearElapsedShare, isTooEarlyToPace } from "./yearContext";
+import { formatDays, getDaysInYear, getYearElapsedShare } from "./yearContext";
 
 describe("getDaysInYear", () => {
   it.each([
@@ -33,13 +33,12 @@ describe("getYearElapsedShare", () => {
   });
 });
 
-describe("isTooEarlyToPace", () => {
+describe("formatDays", () => {
   it.each([
-    ["nothing logged on the first day", 0, 1, true],
-    ["nothing logged before the year starts", 0, 0, true],
-    ["something logged on the first day", 5, 1, false],
-    ["nothing logged once the first day is over", 0, 2, false],
-  ])("reads %s", (_, currentValue, daysElapsed, expected) => {
-    expect(isTooEarlyToPace(currentValue, { daysElapsed })).toBe(expected);
+    [0, "0 days"],
+    [1, "1 day"],
+    [2, "2 days"],
+  ])("reads %i as %s", (days, expected) => {
+    expect(formatDays(days)).toBe(expected);
   });
 });

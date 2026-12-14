@@ -48,7 +48,6 @@ describe("GoalControls", () => {
     goals: mockGoals,
     onGoalsChange: createAsyncMock(),
     paceEstimate: 2500,
-    currentDistance: 1500,
     unit: "miles" as const,
     sport: "cycling",
     primaryMetric: "distance_meters",
@@ -388,9 +387,8 @@ describe("GoalControls", () => {
   });
 
   describe("Reset button", () => {
-    // Pin sport-specific reset behavior. Earlier code defaulted granularity to
-    // 100 for every sport, which produced cycling-shaped goals (e.g. 2400/2500/2600)
-    // even on running and yoga. The fix routes through getMetricConfig(sport).
+    // Reset takes its rounding and starting goal from the sport, so one sport's shape
+    // (cycling's 2,400 / 2,500 / 2,600) never shows on another.
     it("produces running-shaped goals when reset on a running page", () => {
       const onGoalsChange = createAsyncMock();
       render(
