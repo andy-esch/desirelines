@@ -163,6 +163,7 @@ describe("SportPage goals with none saved", () => {
       expect(screen.getByText(/Suggested starting goals\./)).toBeInTheDocument();
       expect(statuses()).toEqual(["—none", "—none", "—none"]);
       expect(screen.getByText("Est. Year-End").parentElement).toHaveTextContent("none");
+      expect(screen.getByText(/No Running activities recorded/)).toBeInTheDocument();
       expect(screen.getByText(/^1 day elapsed/)).toBeInTheDocument();
     });
 
@@ -277,8 +278,9 @@ describe("SportPage saved goals with another metric on show", () => {
   it("doesn't claim an empty year on sessions logged without a distance", async () => {
     saved = savedGoals(goal(1500 * METERS_PER_MILE, "Base", "distance_meters"));
     await renderRunning(JULY_19, evenPace(200, { miles: 0, activities: 1 }));
-    await showMetric("Sessions");
+    expect(screen.queryByText(/No Running activities recorded/)).toBeNull();
 
+    await showMetric("Sessions");
     expect(screen.queryByText(/No Running activities recorded/)).toBeNull();
   });
 

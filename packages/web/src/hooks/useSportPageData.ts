@@ -59,6 +59,8 @@ export interface SportPageData {
 
   // Data
   chartData: DistanceEntry[];
+  /** Anything logged this year, though the metric on show can still total 0. */
+  hasActivities: boolean;
   currentValue: number;
   /** Year-end estimate at the current pace, in the active metric; 0 with nothing logged. */
   estimatedYearEnd: number;
@@ -226,6 +228,7 @@ export function useSportPageData(sport: string, year: number): SportPageData {
   const estimatedYearEnd = estimateYearEndDistance(chartData, year);
 
   const currentValue = chartData.at(-1)?.y ?? 0;
+  const hasActivities = (metrics?.at(-1)?.activities ?? 0) > 0;
 
   // The same for the goals, in their own metric: a year's session count isn't miles.
   const goalChartData = isViewingPrimaryMetric ? chartData : toChartData(primaryMetric);
@@ -353,6 +356,7 @@ export function useSportPageData(sport: string, year: number): SportPageData {
     currentYear: year,
     yearContext,
     chartData,
+    hasActivities,
     currentValue,
     estimatedYearEnd,
     isLoading,

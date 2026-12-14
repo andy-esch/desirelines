@@ -29,6 +29,8 @@ export interface SportPageContentProps {
 
   // Data
   chartData: DistanceEntry[];
+  /** Anything logged this year, though the metric on show can still total 0. */
+  hasActivities: boolean;
   currentValue: number;
   estimatedYearEnd: number;
   isLoading: boolean;
@@ -106,6 +108,7 @@ export default function SportPageContent({
   currentYear,
   yearContext,
   chartData,
+  hasActivities,
   currentValue,
   estimatedYearEnd,
   isLoading,
@@ -154,9 +157,6 @@ export default function SportPageContent({
   const sportDisplayName = getSportDisplayName(sport, sportConfig);
 
   const isCurrentYear = yearContext.isCurrentYear;
-  // The metric on show can be zero or missing all year with plenty logged, as elevation is
-  // for a treadmill runner.
-  const hasActivities = currentValue > 0 || goalCurrentValue > 0;
   // Note: error state is shown in the chart area (which receives `error` separately).
   // Other components receive `isLoading` only so they show default values on error,
   // not misleading loading spinners.

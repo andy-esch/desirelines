@@ -23,6 +23,7 @@ export default function SportPage({ sport, year }: SportPageProps) {
       currentYear={data.currentYear}
       yearContext={data.yearContext}
       chartData={data.chartData}
+      hasActivities={data.hasActivities}
       currentValue={data.currentValue}
       estimatedYearEnd={data.estimatedYearEnd}
       isLoading={data.isLoading}

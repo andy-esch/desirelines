@@ -65,6 +65,7 @@ const baseProps: SportPageContentProps = {
     { x: "2025-01-15", y: 100 },
     { x: "2025-02-15", y: 300 },
   ],
+  hasActivities: true,
   currentValue: 300,
   estimatedYearEnd: 2000,
   isLoading: false,
@@ -129,7 +130,7 @@ describe("SportPageContent", () => {
 
   describe("empty state", () => {
     it("renders EmptyState when no chart data and not loading", async () => {
-      await renderContent({ chartData: [], currentValue: 0, goalCurrentValue: 0 });
+      await renderContent({ chartData: [], hasActivities: false });
       expect(screen.getByText("No").parentElement).toHaveTextContent("No signal");
     });
   });
@@ -139,8 +140,7 @@ describe("SportPageContent", () => {
       const thisYear = new Date().getFullYear();
       await renderContent({
         currentYear: thisYear,
-        currentValue: 0,
-        goalCurrentValue: 0,
+        hasActivities: false,
         yearContext: createYearContext(thisYear),
         routePrefix: "/demo",
       });
@@ -155,8 +155,7 @@ describe("SportPageContent", () => {
       const thisYear = new Date().getFullYear();
       await renderContent({
         currentYear: thisYear,
-        currentValue: 0,
-        goalCurrentValue: 0,
+        hasActivities: false,
         yearContext: createYearContext(thisYear),
         routePrefix: "",
       });
@@ -170,8 +169,7 @@ describe("SportPageContent", () => {
     it("does not show no-data banner for past years", async () => {
       await renderContent({
         currentYear: 2020,
-        currentValue: 0,
-        goalCurrentValue: 0,
+        hasActivities: false,
         yearContext: createYearContext(2020),
       });
 

@@ -28,6 +28,7 @@ const stubData = {
   currentYear: 2025,
   yearContext: { year: 2025, daysElapsed: 180, daysRemaining: 185, isCurrentYear: false },
   chartData: [],
+  hasActivities: true,
   currentValue: 500,
   estimatedYearEnd: 1000,
   isLoading: false,

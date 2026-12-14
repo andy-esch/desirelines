@@ -178,6 +178,7 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
         currentYear={currentYear}
         yearContext={yearContext}
         chartData={chartData}
+        hasActivities={(metrics?.at(-1)?.activities ?? 0) > 0}
         currentValue={currentValue}
         estimatedYearEnd={estimatedYearEnd}
         isLoading={isLoading || goalsLoading}

@@ -64,8 +64,9 @@ state it in whatever unit is most natural to maintain (e.g. `miles` for the US
 default, `hours` for time sports). The optional `warnAtFraction` (0–1, default
 `0.75`) sets how close to the threshold the pacing chart's danger-zone overlay
 appears — higher warns later; e.g. yoga uses `0.9` because 2 hr/day is more
-achievable than a distance sport's ceiling. Charts of another metric draw no
-danger zone: a limit in miles doesn't apply to elevation.
+achievable than a distance sport's ceiling. The threshold has to measure the
+sport's `primaryMetric`, because goals are compared with it too; charts of any
+other metric draw no danger zone.
 
 `goalDefaults` is optional per-sport goal tuning read by the web client's
 `getMetricConfig`; backends load and pass it through without interpreting it.
