@@ -10,11 +10,8 @@ Error Handling Pattern:
     exceptions. This is intentional for webhook processing where:
     - Events can be duplicated (CREATE twice for same activity)
     - Events can arrive out of order (DELETE before CREATE)
+    - Activities can predate our sync
     - Idempotency is preferred over strict error handling
-
-    Compare to Strava adapters which raise ActivityNotFoundError on 404:
-    - Strava 404 is unexpected (we only fetch when we expect it to exist)
-    - Postgres "not found" is expected (activities predating our sync)
 """
 
 from abc import ABC, abstractmethod

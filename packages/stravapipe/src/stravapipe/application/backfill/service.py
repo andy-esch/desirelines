@@ -22,7 +22,6 @@ from opentelemetry.trace import Tracer
 from sqlalchemy import exc as sa_exc
 
 from stravapipe.domain import (
-    DetailedStravaActivity,
     StandardActivity,
     SummaryStravaActivity,
     is_non_geographic_activity,
@@ -31,7 +30,7 @@ from stravapipe.domain.geometry import decode_polyline_to_geojson
 from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 from stravapipe.exceptions import CredentialStateError
 from stravapipe.ports.out.postgres import ActivityRepository, BackfillUpsertResult
-from stravapipe.ports.out.read import ReadDetailedActivities
+from stravapipe.ports.out.read import ReadActivities
 from stravapipe.ports.out.unit_of_work import AbstractUnitOfWork
 from stravapipe.shared.logging import log_best_effort
 from stravapipe.shared.tracing import record_span
@@ -334,7 +333,7 @@ class BackfillService:
 
     def __init__(
         self,
-        strava_reader: ReadDetailedActivities,
+        strava_reader: ReadActivities,
         uow_factory: Callable[[], AbstractUnitOfWork],
         owner: ActivityOwner,
         validate_owner: Callable[[], None],
@@ -601,7 +600,7 @@ class BackfillService:
 
     def _insert_to_postgres(
         self,
-        activities: Sequence[DetailedStravaActivity | SummaryStravaActivity],
+        activities: Sequence[SummaryStravaActivity],
         watermark: int,
     ) -> PostgresWriteStats:
         """Upsert activities to PostgreSQL in batches.
@@ -654,7 +653,7 @@ class BackfillService:
 
     def _insert_pg_batch_with_retry(
         self,
-        batch: Sequence[DetailedStravaActivity | SummaryStravaActivity],
+        batch: Sequence[SummaryStravaActivity],
         *,
         batch_num: int,
         total_batches: int,

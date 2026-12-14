@@ -28,7 +28,7 @@ The central domain object. Represents one activity. Ingestion currently comes fr
 
 | Stage | Package | Type | File |
 |-------|---------|------|------|
-| Strava API response (detailed) | stravapipe | `DetailedStravaActivity` | `packages/stravapipe/src/stravapipe/domain/activity.py` |
+| Strava API response (detailed) | dispatcher | Raw JSON in `EnrichedEvent.raw_activity` | `schemas/proto/desirelines/webhook/v1/webhook.proto` |
 | Strava API response (summary) | stravapipe | `SummaryStravaActivity` | `packages/stravapipe/src/stravapipe/domain/activity.py` |
 | Normalized for DB write | stravapipe | `StandardActivity` | `packages/stravapipe/src/stravapipe/domain/activity.py` |
 | Database table | PostgreSQL | `desirelines.activities` | `schemas/database/migrations/` |
@@ -44,9 +44,8 @@ read APIs. The webhook protobuf owns event metadata while `raw_activity`
 remains Strava JSON; the generated BigQuery protobuf owns the row published to
 the CDC topic; and `activities.proto` owns read DTOs. The
 [persisted activity compatibility contract](../../schemas/activities/) joins
-those boundaries with the detailed and summary Pydantic source models,
-PostgreSQL write mapping, live behavior, backfill behavior, and required
-historical-data decision.
+those boundaries with the Pydantic models, PostgreSQL write mapping, live
+behavior, backfill behavior, and required historical-data decision.
 
 ### Activity Identity
 

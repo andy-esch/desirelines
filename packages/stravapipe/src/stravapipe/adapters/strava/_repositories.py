@@ -31,29 +31,20 @@ import pybreaker
 import requests
 
 from stravapipe.config.common import StravaApiConfig
-from stravapipe.domain import (
-    DetailedStravaActivity,
-    StravaTokenSet,
-    SummaryStravaActivity,
-)
+from stravapipe.domain import StravaTokenSet, SummaryStravaActivity
 from stravapipe.exceptions import (
-    ActivityNotFoundError,
     CredentialStateError,
     StravaApiError,
     StravaRateLimitError,
     StravaTokenError,
 )
-from stravapipe.ports.out.read import (
-    ReadDetailedActivities,
-    ReadStravaToken,
-)
+from stravapipe.ports.out.read import ReadActivities, ReadStravaToken
 from stravapipe.retry import retry_on_failure
 
 logger = logging.getLogger(__name__)
 
 # HTTP status code constants used by Strava API error handling.
 HTTP_UNAUTHORIZED = 401
-HTTP_NOT_FOUND = 404
 # HTTP 503 is used to wrap CircuitBreakerError — the dependency is
 # presumed unavailable. Callers that already treat 5xx as transient
 # (Pub/Sub redelivery on the webhook path; retry loops on the backfill
@@ -63,8 +54,8 @@ HTTP_SERVICE_UNAVAILABLE = 503
 # Circuit-breaker thresholds for outbound Strava-API calls. Matches the
 # Go-side constants in `packages/dispatcher/adapters/strava/client.go`:
 # 5 consecutive operation failures opens the breaker; 30s open-state
-# cool-off before half-open probes. Per-request signals (404, 401, 429)
-# are excluded so they don't push the breaker toward open — the breaker
+# cool-off before half-open probes. Per-user signals (401, 429) are
+# excluded so they don't push the breaker toward open — the breaker
 # only counts evidence that Strava itself is down.
 _BREAKER_FAILURE_THRESHOLD = 5
 _BREAKER_RESET_TIMEOUT_SECONDS = 30
@@ -119,10 +110,9 @@ def create_strava_breaker(
     labels the breaker in ``_BreakerLogger`` output — the factory gives the
     token and activities breakers distinct names so a state-change log shows
     which one tripped. The
-    ``exclude`` list captures per-request signals that should NOT count
-    toward Strava-side health — 404 (per-activity), 401 (per-user
-    token), 429 (per-user rate limit). Everything else (5xx, network,
-    timeout) counts as a Strava failure.
+    ``exclude`` list captures per-user signals that should NOT count
+    toward Strava-side health: 401 (token) and 429 (rate limit).
+    Everything else (5xx, network, timeout) counts as a Strava failure.
 
     **Contract for excluded exception types:** the exclusion list is
     semantic, not structural. ``StravaTokenError`` and
@@ -133,17 +123,15 @@ def create_strava_breaker(
     were ever wrapped as ``StravaTokenError``, the breaker would
     silently miss the outage. Both call sites honor this:
     ``StravaTokenRepo._do_refresh`` maps 401 → ``StravaTokenError`` and
-    everything else (5xx, network) → ``StravaApiError``; the activity path's
-    ``_handle_error_response`` maps 404 → ``ActivityNotFoundError``, 401 →
-    ``StravaTokenError``, 429 → ``StravaRateLimitError`` (all excluded), and
-    5xx / network → ``StravaApiError`` (counted). So only permanent per-user
-    signals ever carry an excluded type.
+    everything else (5xx, network) → ``StravaApiError``; the activities path
+    maps 401 → ``StravaTokenError`` and 429 → ``StravaRateLimitError`` (both
+    excluded), and 5xx / network → ``StravaApiError`` (counted). So only
+    permanent per-user signals ever carry an excluded type.
     """
     return pybreaker.CircuitBreaker(
         fail_max=fail_max,
         reset_timeout=reset_timeout,
         exclude=[
-            ActivityNotFoundError,
             StravaTokenError,
             StravaRateLimitError,
             CredentialStateError,
@@ -157,26 +145,19 @@ def _call_through_breaker[T](
     breaker: pybreaker.CircuitBreaker,
     fn: Callable[..., T],
     /,
-    *args: Any,
-    _external_id: int | None = None,
     **kwargs: Any,
 ) -> T:
     """Call ``fn`` through ``breaker``, translating an open breaker to a 503.
 
-    Shared by the three outbound Strava entrypoints (``StravaTokenRepo.refresh``,
-    ``StravaApiClient.get_activity`` / ``list_activities``) so the
-    ``CircuitBreakerError`` → ``StravaApiError(503)`` mapping has one home.
-    ``_external_id`` (the activity's Strava ID) is attached to the raised error
-    on the activity path
-    (``None`` is a no-op for the token/list paths).
+    Shared by ``StravaTokenRepo.refresh`` and ``StravaApiClient.list_activities``
+    so the ``CircuitBreakerError`` → ``StravaApiError(503)`` mapping has one home.
     """
     try:
-        return breaker.call(fn, *args, **kwargs)
+        return breaker.call(fn, **kwargs)
     except pybreaker.CircuitBreakerError as exc:
         raise StravaApiError(
             f"Strava circuit breaker open: {exc}",
             status_code=HTTP_SERVICE_UNAVAILABLE,
-            external_id=_external_id,
         ) from exc
 
 
@@ -393,43 +374,13 @@ class StravaApiClient:
         token = self._token_manager.get_token()
         return {"Authorization": f"Bearer {token}"}
 
-    def get_activity(self, activity_id: int) -> dict[str, Any]:
-        """Fetch a single activity by ID.
-
-        Args:
-            activity_id: Strava activity ID
-
-        Returns:
-            Raw activity data as dict
-
-        Raises:
-            ActivityNotFoundError: If activity doesn't exist (404)
-            StravaTokenError: If authentication fails after retry (401)
-            StravaApiError: For other API errors, including when the
-                circuit breaker is open (status_code=503).
-        """
-        return _call_through_breaker(
-            self._breaker,
-            self._get_activity_with_retry,
-            activity_id,
-            _token_refresh_count=0,
-            _external_id=activity_id,
-        )
-
     def _retried_get(
         self, endpoint: str, *, params: dict[str, Any] | None = None
     ) -> requests.Response:
         """Issue a retried GET against the Strava API.
 
-        Shared by the activity and activity-list paths, which previously each
-        carried their own copy of the decorator, the request call and the
-        raise-inside-the-retried-scope comment — so a change to retry policy or
-        timeout handling had to be made twice, correctly, or the two endpoints
-        would silently diverge.
-
         Raises ``requests.exceptions.RequestException`` on a surviving failure;
-        callers translate it via ``_handle_error_response``, which is where the
-        two paths genuinely differ (activity_id, and the retry closure).
+        the caller translates it via ``_handle_error_response``.
         """
 
         @retry_on_failure(
@@ -444,47 +395,12 @@ class StravaApiClient:
                 timeout=self._api_config.request_timeout,
             )
             # Raise INSIDE the retried scope so @retry_on_failure sees 5xx/429.
-            # 4xx (404/401) is re-raised immediately; 5xx is retried then
-            # re-raised; 429 exhaustion surfaces as StravaRateLimitError.
+            # 4xx is re-raised immediately; 5xx is retried then re-raised; 429
+            # exhaustion surfaces as StravaRateLimitError.
             resp.raise_for_status()
             return resp
 
         return _fetch()
-
-    def _get_activity_with_retry(
-        self, activity_id: int, *, _token_refresh_count: int
-    ) -> dict[str, Any]:
-        """Internal: fetch one activity.
-
-        Retries 5xx/429/network via ``@retry_on_failure`` (429 honoring
-        ``Retry-After``), refreshes the token once on 401, and translates any
-        surviving error to a domain exception via ``_handle_error_response``.
-        """
-
-        try:
-            resp = self._retried_get(
-                f"{self._api_config.api_base_url}/activities/{activity_id}"
-            )
-        except requests.exceptions.RequestException as exc:
-            return self._handle_error_response(
-                exc,
-                activity_id=activity_id,
-                token_refresh_count=_token_refresh_count,
-                retry_func=lambda count: self._get_activity_with_retry(
-                    activity_id, _token_refresh_count=count
-                ),
-            )
-
-        logger.info(
-            "Successfully fetched activity from Strava",
-            extra={
-                "operation": "fetch_activity",
-                "external_id": activity_id,
-                "status_code": resp.status_code,
-            },
-        )
-        data: dict[str, Any] = resp.json()
-        return data
 
     def list_activities(
         self, *, before: int, after: int, page: int, per_page: int = 100
@@ -542,13 +458,8 @@ class StravaApiClient:
                 },
             )
         except requests.exceptions.RequestException as exc:
-            # Route list failures through the SAME domain-exception translation
-            # as get_activity (M1) — a bare raise_for_status() here leaked
-            # requests.HTTPError across the adapter boundary. activity_id=None
-            # since the list endpoint isn't tied to a single activity.
             return self._handle_error_response(
                 exc,
-                activity_id=None,
                 token_refresh_count=_token_refresh_count,
                 retry_func=lambda count: self._list_activities_with_retry(
                     before=before,
@@ -568,26 +479,18 @@ class StravaApiClient:
         *,
         token_refresh_count: int,
         retry_func: Callable[[int], T],
-        activity_id: int | None = None,
     ) -> T:
         """Translate a caught ``RequestException`` into a domain exception.
 
-        Because each ``_fetch`` now calls ``raise_for_status()`` inside the
-        retried scope, a 4xx/5xx no longer returns a ``Response`` to inspect —
-        it raises. This handler keys off the caught exception's status code,
-        which is ``None`` when the request never received an HTTP response (a
-        ``ConnectionError``/``Timeout`` that survived retries). Catching the
-        ``RequestException`` base — not just ``HTTPError`` — ensures no raw
-        ``requests`` exception leaks across the adapter boundary. Shared by
-        ``get_activity`` and ``list_activities``; ``activity_id`` is ``None``
-        on the list path.
+        Keys off the exception's status code, which is ``None`` when the request
+        never received an HTTP response (a ``ConnectionError``/``Timeout`` that
+        survived retries). Catching the ``RequestException`` base — not just
+        ``HTTPError`` — ensures no raw ``requests`` exception leaks across the
+        adapter boundary.
 
-        Mapping (preserved exactly):
+        Mapping:
         - 401 → refresh token and retry once via ``retry_func``; a second 401
           (``token_refresh_count`` exhausted) → ``StravaTokenError``.
-        - 404 → ``ActivityNotFoundError`` (single-activity path only; a 404
-          has no meaning for the list endpoint, so it falls through to
-          ``StravaApiError`` when ``activity_id is None``).
         - anything else — a 5xx that survived retry, another 4xx, or a network
           error with no response (status ``None``) → ``StravaApiError``, which
           counts as a breaker failure.
@@ -610,7 +513,6 @@ class StravaApiClient:
                 self._MAX_TOKEN_REFRESH_RETRIES,
                 extra={
                     "operation": "strava_api_call",
-                    "external_id": activity_id,
                     "action": "token_refresh_retry",
                     "token_refresh_attempt": token_refresh_count + 1,
                     "max_token_refresh_retries": self._MAX_TOKEN_REFRESH_RETRIES,
@@ -621,30 +523,24 @@ class StravaApiClient:
 
         # Log and raise appropriate exception.
         logger.error(
-            "Strava API call failed (status=%s, external_id=%s)",
+            "Strava API call failed (status=%s)",
             status_code,
-            activity_id,
             extra={
                 "operation": "strava_api_call",
-                "external_id": activity_id,
                 "status_code": status_code,
                 "error_type": "api_error",
             },
         )
 
-        if status_code == HTTP_NOT_FOUND and activity_id is not None:
-            raise ActivityNotFoundError(activity_id) from exc
         if status_code == HTTP_UNAUTHORIZED:
             raise StravaTokenError(
                 f"Access token expired after {token_refresh_count} refresh attempts",
                 status_code,
-                activity_id,
             ) from exc
         body = exc.response.text if exc.response is not None else str(exc)
         raise StravaApiError(
             f"Strava API call failed ({status_code}): {body}",
             status_code,
-            activity_id,
         ) from exc
 
 
@@ -653,7 +549,7 @@ class StravaApiClient:
 # =============================================================================
 
 
-class StravaActivitiesRepo(ReadDetailedActivities):
+class StravaActivitiesRepo(ReadActivities):
     """Repository for fetching Strava activities and converting to domain models.
 
     Responsibilities:
@@ -673,17 +569,7 @@ class StravaActivitiesRepo(ReadDetailedActivities):
         """
         self._client = api_client
 
-    def read_activity_by_id(self, activity_id: int) -> DetailedStravaActivity:
-        """Fetch a detailed Activity from Strava (all ~60 fields).
-
-        https://developers.strava.com/docs/reference/#api-models-DetailedActivity
-        """
-        raw = self._client.get_activity(activity_id)
-        return DetailedStravaActivity(**raw)
-
-    def read_activities_by_year(
-        self, year: int
-    ) -> Sequence[DetailedStravaActivity | SummaryStravaActivity]:
+    def read_activities_by_year(self, year: int) -> Sequence[SummaryStravaActivity]:
         """Read all Strava activities in a year using the list endpoint.
 
         Returns SummaryActivity objects (not DetailedActivity). This is much more

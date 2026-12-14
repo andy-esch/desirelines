@@ -1,54 +1,42 @@
 from datetime import UTC, datetime
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from stravapipe.domain import (
-    DetailedStravaActivity,
     MetaAthlete,
     StandardActivity,
     is_non_geographic_activity,
 )
 
 
-@pytest.fixture
-def activity_json_1():
-    fixture_path = Path(__file__).parent.parent.parent / "fixtures" / "activity_1.json"
-    with fixture_path.open(encoding="utf-8") as fin:
-        return json.load(fin)
-
-
-@pytest.fixture
-def activity_json_2():
-    fixture_path = Path(__file__).parent.parent.parent / "fixtures" / "activity_2.json"
-    with fixture_path.open(encoding="utf-8") as fin:
-        return json.load(fin)
-
-
-class TestStravaActivity:
-    def test_strava_activity_id_1(self, activity_json_1):
-        activity = DetailedStravaActivity(**activity_json_1)
-
-        assert activity.id == 12345678987654321
-
-    def test_strava_activity_id_2(self, activity_json_2):
-        activity = DetailedStravaActivity(**activity_json_2)
-
-        assert activity.id == 8726373550
+def _fixture(name: str) -> dict[str, Any]:
+    path = Path(__file__).parent.parent.parent / "fixtures" / name
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 class TestStandardActivity:
-    def test_validates_a_strava_activity(self, activity_json_1):
+    @pytest.mark.parametrize(
+        ("fixture", "activity_id", "type_"),
+        [
+            ("activity_1.json", 12345678987654321, "Ride"),
+            ("activity_2.json", 8726373550, "VirtualRide"),
+        ],
+    )
+    def test_validates_a_strava_activity(
+        self, fixture: str, activity_id: int, type_: str
+    ):
         """A Strava activity validates into the fields the writer stores."""
-        activity = StandardActivity.model_validate(activity_json_1)
+        activity = StandardActivity.model_validate(_fixture(fixture))
 
-        assert activity.id == 12345678987654321
-        assert activity.type == "Ride"
+        assert activity.id == activity_id
+        assert activity.type == type_
 
-    def test_computes_sport_and_year_without_inferring_app_uid(self, activity_json_1):
+    def test_computes_sport_and_year_without_inferring_app_uid(self):
         """Provider payloads carry no trusted application UID."""
-        activity = StandardActivity.model_validate(activity_json_1)
+        activity = StandardActivity.model_validate(_fixture("activity_1.json"))
 
         assert not hasattr(activity, "user_id")
         assert activity.sport == activity.sport_type
