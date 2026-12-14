@@ -151,8 +151,7 @@ class TestStravaTokenRepo:
             with pytest.raises(StravaApiError) as exc_info:
                 token_repo.refresh()
 
-            # A 5xx on the token endpoint now actually retries inside the
-            # decorator before the domain exception surfaces (H1).
+            # The 5xx is retried before the domain exception surfaces.
             assert not isinstance(exc_info.value, StravaTokenError)
             assert m.call_count == api_config.token_retry_attempts
 
@@ -404,13 +403,8 @@ class TestStravaApiClientListActivities:
         assert token_manager_with_token._current_access_token == "new_token"
 
     def test_list_activities_500_raises_strava_api_error(self, api_client, api_config):
-        """M1: a 5xx on the list endpoint raises a domain exception.
-
-        Before this fix ``list_activities`` called a bare
-        ``resp.raise_for_status()``, leaking ``requests.HTTPError`` across
-        the adapter boundary. It must now surface ``StravaApiError`` — and
-        never a raw ``requests`` exception.
-        """
+        """A 5xx on the list endpoint is retried, then raises a domain exception,
+        never a raw ``requests`` one."""
         endpoint = f"{api_config.api_base_url}{self.LIST_PATH}"
         with Mocker() as m, patch("stravapipe.retry.time.sleep"):
             m.get(endpoint, status_code=500, text="Server Error")
@@ -418,20 +412,14 @@ class TestStravaApiClientListActivities:
             with pytest.raises(StravaApiError) as exc_info:
                 api_client.list_activities(before=1700000000, after=1690000000, page=1)
 
-            # Domain exception, not a leaked requests.HTTPError (M1).
             assert not isinstance(exc_info.value, requests.exceptions.HTTPError)
             assert exc_info.value.status_code == 500
-            # H1: the transient 5xx retried inside the decorator first.
             assert m.call_count == api_config.activity_retry_attempts
 
     def test_list_activities_401_after_refresh_raises_token_error(
         self, token_manager_with_token, api_config
     ):
-        """A persistent 401 on the list path surfaces StravaTokenError.
-
-        Confirms the shared error translation (M1) preserves the 401 →
-        refresh-once → StravaTokenError contract on the list path too.
-        """
+        """A 401 that persists after one token refresh raises StravaTokenError."""
         client = StravaApiClient(token_manager_with_token, api_config)
         endpoint = f"{api_config.api_base_url}{self.LIST_PATH}"
 
@@ -638,14 +626,7 @@ class TestStravaActivitiesRepoByYear:
     def test_read_activities_by_year_500_retries_then_raises(
         self, activities_repo, api_config
     ):
-        """Behavioral (from the repo entrypoint): a 5xx mid-list retries.
-
-        Drives ``read_activities_by_year`` — the backfill entrypoint — with
-        the HTTP layer mocked, so it catches the exact regression the
-        decorator-in-isolation unit tests missed: without ``raise_for_status``
-        the 5xx never reached ``retry_on_failure`` and the year was discarded
-        on the first transient blip.
-        """
+        """A 5xx mid-list is retried, so one blip doesn't discard the year."""
         endpoint = f"{api_config.api_base_url}{self.LIST_PATH}"
         with Mocker() as m, patch("stravapipe.retry.time.sleep"):
             m.get(endpoint, status_code=500, text="Server Error")
@@ -770,9 +751,7 @@ class TestStravaCircuitBreaker:
     ):
         """The factory gives the token and activity paths independent breakers.
 
-        Previously one breaker was shared across both; now each Strava endpoint
-        domain (OAuth token vs activities) gets its own, so an outage on one
-        doesn't fail-fast the other.
+        An outage on one endpoint must not fail-fast the other.
         """
         repo = create_strava_activities_repo(tokenset_with_access, api_config)
         activities_breaker = repo._client._breaker

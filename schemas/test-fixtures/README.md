@@ -62,7 +62,7 @@ The `webhook.proto` schema is the source of truth, but each language has a hand-
 
 - For non-error cases: calls `ParseStravaWebhook(input)` and asserts all fields match `expected`
 - For error cases: asserts `ParseStravaWebhook` returns an error
-- Tests roundtrip: `ParseStravaWebhook` → `ToStravaJSON` → parse again → verify equality
+- Tests roundtrip: `ParseStravaWebhook` → Strava JSON (a test helper) → parse again → verify equality
 
 ### Python (`packages/stravapipe/tests/unit/adapters/proto/test_webhook_adapter.py`)
 
@@ -70,7 +70,6 @@ The `webhook.proto` schema is the source of truth, but each language has a hand-
 
 - For non-error cases: calls `dict_to_webhook_event(input)` and asserts all fields match `expected`
 - For error cases: asserts `ValueError` is raised
-- Tests roundtrip: `dict_to_webhook_event` → `proto_to_dict` → compare to input
 
 ## Adding a new fixture
 

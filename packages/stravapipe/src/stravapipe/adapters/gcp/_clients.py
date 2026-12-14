@@ -55,10 +55,6 @@ class BigQueryClientWrapper:
                 raise StreamingBufferDMLError(
                     f"DML rejected: rows in streaming buffer (job_id={job.job_id})"
                 ) from e
-            # One failure tail. This block was previously duplicated verbatim
-            # across a `except BadRequest` and a `except Exception`; BadRequest
-            # is itself an Exception, so the streaming-buffer case is the only
-            # thing that needed distinguishing.
             logger.exception("DML query failed", extra={"job_id": str(job.job_id)})
             raise BigQueryError(f"Failed to execute DML query: {e!s}") from e
         logger.debug(
