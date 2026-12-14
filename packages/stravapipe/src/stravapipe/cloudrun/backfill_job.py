@@ -1,26 +1,10 @@
 """Cloud Run Job entrypoint for backfilling historical Strava activities.
 
 This is NOT a web server — it's a batch job that runs to completion.
-Triggered by `gcloud run jobs execute` with ATHLETE_ID set as an env var.
+Triggered by hand with ATHLETE_ID set as an env var; the package README has the
+commands, for Cloud Run and for running it locally.
 
-Usage (Cloud Run):
-    gcloud run jobs execute desirelines-backfill \
-        --update-env-vars="ATHLETE_ID=12345,BACKFILL_YEARS=2023,2024,2025" \
-        --region=us-central1 \
-        --project=desirelines-prod
-
-
-Usage (local):
-    ATHLETE_ID=12345 BACKFILL_YEARS=2024,2025 \
-    GCP_PROJECT_ID=desirelines-dev \
-    POSTGRES_CONNECTION_STRING="postgresql://..." \
-    STRAVA_CLIENT_ID=... STRAVA_CLIENT_SECRET=... \
-    GOOGLE_APPLICATION_CREDENTIALS=path/to/sa.json \
-        uv run python -m stravapipe.cloudrun.backfill_job
-
-    Strava client creds can also be loaded from secret volume mounts
-    (INFISICAL_STRAVA_CLIENT_ID, INFISICAL_STRAVA_CLIENT_SECRET).
-    ATHLETE_ID is the provider subject; the registry selects the app UID token path.
+ATHLETE_ID is the provider subject; the registry selects the app UID token path.
 """
 
 from collections.abc import Callable

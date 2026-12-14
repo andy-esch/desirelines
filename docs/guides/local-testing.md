@@ -249,9 +249,8 @@ For testing with real Strava data, you need:
 See [strava-webhook.md](./strava-webhook.md) for credential setup.
 
 For production data backfills (activities, routes, region tags), use the
-`desirelines-backfill` Cloud Run Job
-(`packages/stravapipe/src/stravapipe/cloudrun/backfill_job.py`):
-`gcloud run jobs execute desirelines-backfill --set-env-vars ATHLETE_ID=<id>,BACKFILL_YEARS=2024`.
+`desirelines-backfill` Cloud Run Job; see
+[Running the backfill job](../../packages/stravapipe/README.md#running-the-backfill-job).
 To load the region boundary reference table, see
 [scripts/ops/regions/README.md](../../scripts/ops/regions/README.md).
 

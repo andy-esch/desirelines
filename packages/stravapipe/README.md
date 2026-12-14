@@ -36,10 +36,13 @@ packages/stravapipe/
 │   │   ├── postgres/           # Activity repository
 │   │   └── proto/              # Protobuf adapters (webhook)
 │   ├── domain/                 # Domain models
+│   ├── ports/                  # Interfaces the adapters implement
+│   ├── shared/                 # Logging, tracing, correlation, response models
 │   ├── types/                  # Type definitions
 │   │   └── generated/          # Protobuf generated code
 │   ├── config/                 # Configuration
-│   └── exceptions.py
+│   ├── exceptions.py
+│   └── retry.py                # HTTP retry policy
 ├── tests/
 └── Dockerfile                 # Mono-image for all services (CMD overridden per-service)
 ```
@@ -51,27 +54,22 @@ packages/stravapipe/
 ```bash
 cd packages/stravapipe
 
-# Install dependencies
-uv sync
+# Install dependencies, including the test and lint tools
+uv sync --extra dev
 
-# Run tests
-uv run pytest
-
-# Type checking
-uv run mypy src/
-
-# Linting
-uv run ruff check src/
+just py-test
+just py-typecheck
+just py-lint
 ```
 
 ### Local with docker-compose
 
 ```bash
 # Start backend (includes all services + PubSub emulator)
-docker compose --profile backend up
+just start-backend
 
 # View logs
-docker compose logs -f postgres-writer
+just logs postgres-writer
 ```
 
 ### Running the backfill job
@@ -80,22 +78,21 @@ The backfill job fetches historical Strava activities and writes them to
 PostgreSQL.
 
 ```bash
-# Cloud Run (production)
+# Cloud Run. "^;^" makes ";" the separator, because the year list has commas.
 gcloud run jobs execute desirelines-backfill \
-  --set-env-vars ATHLETE_ID=12345,BACKFILL_YEARS=2023,2024,2025
+  --project=<project-id> --region=us-central1 \
+  --update-env-vars='^;^ATHLETE_ID=12345;BACKFILL_YEARS=2023,2024,2025'
 
-# Local via docker-compose
+# Local, against a deployed Firestore (the registry and Strava tokens live there)
 ATHLETE_ID=12345 BACKFILL_YEARS=2024,2025 \
-  docker compose --profile backfill run --rm backfill
-
-# Local via Python (requires env vars or .env file)
-ATHLETE_ID=12345 BACKFILL_YEARS=2024,2025 \
-  GCP_PROJECT_ID=desirelines-dev \
+  GCP_PROJECT_ID=<project-id> FIRESTORE_DATABASE=<database-id> \
   STRAVA_CLIENT_ID=... STRAVA_CLIENT_SECRET=... \
-  POSTGRES_CONNECTION_STRING="postgresql://..." \
+  POSTGRES_CONNECTION_STRING="postgresql://...?application_name=backfill" \
   GOOGLE_APPLICATION_CREDENTIALS=path/to/sa.json \
     uv run python -m stravapipe.cloudrun.backfill_job
 ```
+
+`BACKFILL_YEARS` defaults to the current year.
 
 ## Deployment
 
