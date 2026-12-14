@@ -17,7 +17,6 @@ import MomentumIndicator from "../components/MomentumIndicator";
 import { useGoalStats } from "../hooks/useGoalStats";
 import { useDemoData, getDemoGoalsForSport } from "../hooks/useDemoData";
 import { useDemoSidebarSportData } from "../hooks/useSidebarSportData";
-import { getMetricConfig } from "../config/metricConfig";
 import { calculateAveragePace } from "../utils/dateCalculations";
 import type { DistanceEntry } from "../types/activity";
 import { createYearContext } from "../utils/yearContext";
@@ -70,14 +69,8 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
     return convertMetricsToChartData(metrics, primaryMetric, userSettings);
   }, [metrics, sportInfo, primaryMetric, userSettings]);
 
-  // Get sport-specific configuration from MetricConfig system
-  const metricConfig = useMemo(() => getMetricConfig(sport, sportConfig), [sport, sportConfig]);
-
   // Calculate current values
-  const estimatedYearEnd = useMemo(() => {
-    if (chartData.length === 0) return metricConfig.defaultGoalValue;
-    return estimateYearEndDistance(chartData, currentYear);
-  }, [chartData, currentYear, metricConfig.defaultGoalValue]);
+  const estimatedYearEnd = estimateYearEndDistance(chartData, currentYear);
 
   const currentValue = chartData.length === 0 ? 0 : (chartData[chartData.length - 1]?.y ?? 0);
 
@@ -192,6 +185,7 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
         unit={metricUnit}
         primaryMetric={primaryMetric}
         goals={goals}
+        goalPaceEstimate={estimatedYearEnd}
         chartGoals={goals}
         onGoalsChange={handleGoalsChange}
         isGoalsSaving={isGoalsSaving}

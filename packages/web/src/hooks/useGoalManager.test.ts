@@ -13,7 +13,7 @@ describe("useGoalManager", () => {
   const defaultProps = {
     goals: initialGoals,
     onGoalsChange,
-    estimatedYearEnd: 3000,
+    paceEstimate: 3000,
     sport: "cycling",
     primaryMetric: "distance_meters",
     sportConfig: null,
@@ -161,6 +161,20 @@ describe("useGoalManager", () => {
 
     const saved = onGoalsChange.mock.calls[0]![0] as Goal[];
     expect(saved[2]!.metric).toBe("time_minutes");
+  });
+
+  it.each([
+    ["the pace, even below the sport's starting value", 1500, 1500],
+    ["the sport's starting value with nothing logged", 0, 2500],
+  ])("starts an added goal from %s", async (_, paceEstimate, expected) => {
+    const { result } = renderHook(() => useGoalManager({ ...defaultProps, paceEstimate }));
+
+    await act(async () => {
+      result.current.handleAddGoal();
+    });
+
+    const saved = onGoalsChange.mock.calls[0]![0] as Goal[];
+    expect(saved[2]!.value).toBe(expected);
   });
 
   it("should handle removing a goal", async () => {

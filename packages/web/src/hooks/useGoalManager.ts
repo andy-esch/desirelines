@@ -1,5 +1,11 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { type Goals, type Goal, buildGoal, validateGoalValue } from "../utils/goalCalculations";
+import {
+  type Goals,
+  type Goal,
+  buildGoal,
+  suggestGoalValue,
+  validateGoalValue,
+} from "../utils/goalCalculations";
 import { getMetricConfig } from "../config/metricConfig";
 import type { SportConfig } from "../api/activities";
 import { logApiError } from "../api/errors";
@@ -7,7 +13,8 @@ import { logApiError } from "../api/errors";
 interface UseGoalManagerProps {
   goals: Goals;
   onGoalsChange: (goals: Goals) => Promise<void>;
-  estimatedYearEnd: number;
+  /** Year-end estimate at the current pace, in the goals' display units; 0 with nothing logged. */
+  paceEstimate: number;
   sport: string;
   /**
    * Sport's primary metric (e.g. "distance_meters"). Required so newly-added
@@ -34,7 +41,7 @@ interface UseGoalManagerProps {
 export function useGoalManager({
   goals,
   onGoalsChange,
-  estimatedYearEnd,
+  paceEstimate,
   sport,
   primaryMetric,
   sportConfig,
@@ -91,7 +98,7 @@ export function useGoalManager({
   // Get sport-specific configuration
   const metricConfig = useMemo(() => getMetricConfig(sport, sportConfig), [sport, sportConfig]);
   const incrementSize = metricConfig.goalIncrement;
-  const roundingFactor = metricConfig.roundingFactor;
+  const { roundingFactor, defaultGoalValue } = metricConfig;
 
   const handleGoalValueChange = (id: string, value: number) => {
     // Round based on sport type (100 for cycling, 10 for running/yoga)
@@ -196,7 +203,7 @@ export function useGoalManager({
     if (goals.length >= 5) return;
 
     // Find unique value not in current goals
-    let newValue = Math.ceil(estimatedYearEnd / roundingFactor) * roundingFactor;
+    let newValue = suggestGoalValue(paceEstimate, defaultGoalValue, roundingFactor);
     const existingValues = new Set(goals.map((g) => g.value));
     while (existingValues.has(newValue)) {
       newValue += incrementSize;

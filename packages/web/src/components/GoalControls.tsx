@@ -16,7 +16,11 @@ import { useThemeStructure } from "./theme/useThemeStructure";
 interface GoalControlsProps {
   goals: Goals;
   onGoalsChange: (goals: Goals) => Promise<void>;
-  estimatedYearEnd: number;
+  /**
+   * Year-end estimate at the current pace, in the goals' own metric and unit; 0 with nothing
+   * logged. Added and reset goals start from it, and the suggestions' note goes by it.
+   */
+  paceEstimate: number;
   /** Display unit label (e.g., "mi", "km", "sessions", "hours"). */
   unit: MetricUnit;
   /** Sport key (e.g., "cycling", "running", "yoga") — drives metric config lookup. */
@@ -30,7 +34,7 @@ interface GoalControlsProps {
   /** Loaded sport registry (or null while loading) for metric-config lookup. */
   sportConfig: SportConfig | null;
   /**
-   * The goals are suggestions (this year's pace, or the sport's floor), none saved yet. A note
+   * The goals are suggestions (this year's pace, or starting goals), none saved yet. A note
    * says so, with a button to save them as they are; changing one saves them too.
    */
   suggested?: boolean | undefined;
@@ -50,7 +54,7 @@ interface GoalControlsProps {
 const GoalControls: React.FC<GoalControlsProps> = ({
   goals,
   onGoalsChange,
-  estimatedYearEnd,
+  paceEstimate,
   unit,
   sport,
   primaryMetric,
@@ -85,7 +89,7 @@ const GoalControls: React.FC<GoalControlsProps> = ({
   } = useGoalManager({
     goals,
     onGoalsChange,
-    estimatedYearEnd,
+    paceEstimate,
     sport,
     primaryMetric,
     sportConfig,
@@ -149,11 +153,7 @@ const GoalControls: React.FC<GoalControlsProps> = ({
       {suggested && (
         <Alert className="mb-2 flex flex-col items-start gap-2 px-2 py-2 text-sm">
           <span>
-            {/* The suggestions follow the pace only above the sport's floor, where the
-                generator lifts a slower pace to the floor's goals. */}
-            {estimatedYearEnd > getMetricConfig(sport, sportConfig).defaultGoalValue
-              ? "Suggested from your pace so far."
-              : "Suggested starting goals."}{" "}
+            {paceEstimate > 0 ? "Suggested from your pace so far." : "Suggested starting goals."}{" "}
             Save them, or change one to set your own.
           </span>
           {onSaveSuggested && (
@@ -340,10 +340,10 @@ const GoalControls: React.FC<GoalControlsProps> = ({
             const metricConfig = getMetricConfig(sport, sportConfig);
             void saveGoals(
               generateDefaultGoals({
-                estimatedDistance: estimatedYearEnd,
+                paceEstimate,
                 metric: primaryMetric,
                 granularity: metricConfig.roundingFactor,
-                minValue: metricConfig.defaultGoalValue,
+                startingValue: metricConfig.defaultGoalValue,
               })
             );
           }}

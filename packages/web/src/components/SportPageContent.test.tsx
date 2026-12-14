@@ -75,6 +75,7 @@ const baseProps: SportPageContentProps = {
     { id: "1", value: 1000, label: "Conservative" },
     { id: "2", value: 2000, label: "Target" },
   ]),
+  goalPaceEstimate: 2000,
   chartGoals: testGoals([
     { id: "1", value: 1000, label: "Conservative" },
     { id: "2", value: 2000, label: "Target" },

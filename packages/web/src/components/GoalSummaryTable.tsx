@@ -1,13 +1,14 @@
-import React from "react";
+import React, { type ReactNode } from "react";
 import { type Goals, PACE_THRESHOLDS } from "../utils/goalCalculations";
 import { GOAL_COLORS } from "../constants/chartColors";
 import type { MetricUnit } from "../utils/units";
 import { useDangerThresholds } from "../hooks/useDangerThresholds";
 import { WarningIcon } from "./icons";
 import { StatusSymbol, type GoalStatus } from "./theme/StatusSymbol";
-import { getYearElapsedShare, type YearContext } from "../utils/yearContext";
+import { getYearElapsedShare, isTooEarlyToPace, type YearContext } from "../utils/yearContext";
 import { Panel } from "./theme/Panel";
 import { LoadingValue } from "./theme/LoadingValue";
+import { MissingValue } from "./theme/MissingValue";
 import { Meter } from "./theme/Meter";
 import { Alert } from "./ui/alert";
 import { Table } from "./ui/table";
@@ -73,7 +74,7 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
     return currentValue / proratedGoal;
   };
 
-  const getStatus = (goalValue: number): { status: GoalStatus; label: string } => {
+  const getStatus = (goalValue: number): { status: GoalStatus; label: ReactNode } => {
     const progress = calculateProgress(goalValue);
     const achieved = { status: "achieved", label: "Achieved" } as const;
 
@@ -84,6 +85,10 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
 
     // Already achieved the full year goal
     if (progress >= 100) return achieved;
+
+    if (isTooEarlyToPace(currentValue, yearContext)) {
+      return { status: "no-activity", label: <MissingValue /> };
+    }
 
     // For current/future years, compare against prorated goal (where you should be now)
     const paceRatio = calculatePaceRatio(goalValue);

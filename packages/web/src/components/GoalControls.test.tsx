@@ -47,7 +47,7 @@ describe("GoalControls", () => {
   const defaultProps = {
     goals: mockGoals,
     onGoalsChange: createAsyncMock(),
-    estimatedYearEnd: 2500,
+    paceEstimate: 2500,
     currentDistance: 1500,
     unit: "miles" as const,
     sport: "cycling",
@@ -398,7 +398,7 @@ describe("GoalControls", () => {
           {...defaultProps}
           sport="running"
           primaryMetric="distance_meters"
-          estimatedYearEnd={0}
+          paceEstimate={0}
           onGoalsChange={onGoalsChange}
         />
       );
@@ -421,7 +421,7 @@ describe("GoalControls", () => {
         <GoalControls
           {...defaultProps}
           sport="cycling"
-          estimatedYearEnd={0}
+          paceEstimate={0}
           onGoalsChange={onGoalsChange}
         />
       );
@@ -433,17 +433,33 @@ describe("GoalControls", () => {
       const saved = onGoalsChange.mock.calls[0]![0] as Goals;
       expect(saved.map((g) => g.value)).toEqual([2400, 2500, 2600]);
     });
+
+    it("resets to goals around the pace, even below the sport's starting goal", () => {
+      const onGoalsChange = createAsyncMock();
+      render(
+        <GoalControls
+          {...defaultProps}
+          sport="cycling"
+          paceEstimate={1500}
+          onGoalsChange={onGoalsChange}
+        />
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /reset/i }));
+
+      const saved = onGoalsChange.mock.calls[0]![0] as Goals;
+      expect(saved.map((g) => g.value)).toEqual([1400, 1500, 1600]);
+    });
   });
 
   describe("suggested goals", () => {
     const NOTE = "Suggested from your pace so far. Save them, or change one to set your own.";
 
-    it("calls them starting goals where the pace is below the sport's floor", () => {
-      // Cycling's floor is 2,500 mi: a slower pace gets the floor's goals, not its own.
+    it("calls them starting goals with nothing logged to pace from", () => {
       render(
         <GoalControls
           {...defaultProps}
-          estimatedYearEnd={1800}
+          paceEstimate={0}
           suggested
           onSaveSuggested={createAsyncMock()}
         />
@@ -455,11 +471,11 @@ describe("GoalControls", () => {
 
     it("says the goals follow the pace and saves them as they are", () => {
       const onSaveSuggested = createAsyncMock();
-      // Cycling's floor is 2,500 mi, so a pace for 3,000 is what the suggestions follow.
+      // Below cycling's starting goal of 2,500 mi, which the suggestions don't hold out for.
       render(
         <GoalControls
           {...defaultProps}
-          estimatedYearEnd={3000}
+          paceEstimate={1800}
           suggested
           onSaveSuggested={onSaveSuggested}
         />

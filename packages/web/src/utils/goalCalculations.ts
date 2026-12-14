@@ -287,6 +287,19 @@ export function estimateYearEndDistance(
 }
 
 /**
+ * The goal value to suggest: the year-end pace estimate, or the sport's starting value when
+ * nothing has been logged (an estimate of 0), rounded up to the sport's granularity.
+ */
+export function suggestGoalValue(
+  paceEstimate: number,
+  startingValue: number,
+  granularity: number
+): number {
+  const base = paceEstimate > 0 ? paceEstimate : startingValue;
+  return Math.ceil(base / granularity) * granularity;
+}
+
+/**
  * Every input to `generateDefaultGoals`: the estimate to build from, the sport
  * context, the rounding knobs, and an injectable clock for tests.
  *
@@ -298,21 +311,22 @@ export function estimateYearEndDistance(
  * skip past.
  */
 export interface GenerateDefaultGoalsOptions {
-  /** Estimated year-end distance/value, in display units. */
-  estimatedDistance: number;
+  /** Year-end estimate at the current pace, in the goals' display units; 0 with nothing logged. */
+  paceEstimate: number;
   /** Sport metric key (e.g. "distance_meters", "time_minutes"). Required. */
   metric: string;
   /** Rounding increment for the generated goals. */
   granularity?: number;
-  /** Minimum base value, so a sport with no data still gets meaningful goals
-   *  rather than 0/0/granularity. Defaults to `granularity`. */
-  minValue?: number;
+  /** The target with nothing logged, when there's no pace to follow. It isn't a minimum: a
+   *  pace below it is followed. Defaults to `granularity`. */
+  startingValue?: number;
   /** ISO timestamp to stamp on createdAt/updatedAt. Defaults to wall clock; injectable for tests. */
   now?: string;
 }
 
 /**
- * Helper: Generate default goals based on estimated year-end distance.
+ * Helper: Generate default goals from the year-end pace estimate, or from the sport's
+ * starting value when nothing has been logged.
  *
  * Returns 3 default goals (Conservative, Target, Stretch), all guaranteed to be
  * greater than 0 and unique. Every goal carries full proto metadata (`metric`,
@@ -322,18 +336,13 @@ export interface GenerateDefaultGoalsOptions {
  * See `GenerateDefaultGoalsOptions` for the inputs.
  */
 export function generateDefaultGoals({
-  estimatedDistance,
+  paceEstimate,
   metric,
   granularity = 100,
-  minValue,
+  startingValue = granularity,
   now,
 }: GenerateDefaultGoalsOptions): Goals {
-  // Ensure we have a meaningful base value for goal generation
-  // minValue prevents meaningless goals (like 0, 0, 100) when there's no data
-  const effectiveMin = minValue ?? granularity;
-  const effectiveDistance = Math.max(estimatedDistance, effectiveMin);
-
-  const rounded = Math.ceil(effectiveDistance / granularity) * granularity;
+  const rounded = suggestGoalValue(paceEstimate, startingValue, granularity);
 
   // Conservative goal: one step below target
   // Edge case: if rounded equals granularity, use half-granularity to keep goals unique

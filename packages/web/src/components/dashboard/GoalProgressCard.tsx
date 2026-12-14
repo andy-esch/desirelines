@@ -3,7 +3,12 @@ import { Link } from "@tanstack/react-router";
 import { useDashboardGoalData, type SportGoalData } from "../../hooks/useDashboardGoalData";
 import { PACE_THRESHOLDS } from "../../utils/goalCalculations";
 import { formatMetricDisplayValue } from "../../utils/units";
-import { getDaysInYear, getYearElapsedShare, type YearContext } from "../../utils/yearContext";
+import {
+  getDaysInYear,
+  getYearElapsedShare,
+  isTooEarlyToPace,
+  type YearContext,
+} from "../../utils/yearContext";
 import Skeleton, { SkeletonRegion } from "../Skeleton";
 import { ErrorState } from "../ErrorState";
 import { Panel } from "../theme/Panel";
@@ -177,11 +182,7 @@ function GoalTrackLegend({ showPace }: { showPace: boolean }) {
 }
 
 interface DashboardStatus {
-  /**
-   * Null with nothing logged before any of the year has elapsed, when there's no pace to
-   * judge yet. Not on the year's first day: that day counts as elapsed, so nothing logged by
-   * then is behind.
-   */
+  /** Null when there's no pace to judge yet (see `isTooEarlyToPace`). */
   label: string | null;
   /** Delta between current value and prorated goal (positive = ahead, negative = behind). null when no delta applies. */
   delta: number | null;
@@ -199,6 +200,8 @@ export function getStatusForDashboard(
   }
 
   if (progress >= 100) return { label: "Achieved", delta: null };
+
+  if (isTooEarlyToPace(currentValue, yearContext)) return { label: null, delta: null };
 
   // Calculate pace ratio: actual vs expected at this point
   const proratedGoal = targetGoal * getYearElapsedShare(yearContext);

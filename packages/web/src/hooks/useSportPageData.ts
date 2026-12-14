@@ -60,6 +60,7 @@ export interface SportPageData {
   // Data
   chartData: DistanceEntry[];
   currentValue: number;
+  /** Year-end estimate at the current pace, in the active metric; 0 with nothing logged. */
   estimatedYearEnd: number;
   isLoading: boolean;
   error: Error | null;
@@ -75,10 +76,15 @@ export interface SportPageData {
 
   // Goals
   goals: Goals;
+  /**
+   * Year-end estimate at the current pace in the goals' own metric, whichever metric the page
+   * shows; 0 with nothing logged. Suggested and added goals start from it.
+   */
+  goalPaceEstimate: number;
   chartGoals: Goals;
   onGoalsChange: (goals: Goals) => Promise<void>;
   /**
-   * The goals shown are suggestions (this year's pace, or the sport's floor), with none saved
+   * The goals shown are suggestions (this year's pace, or starting goals), with none saved
    * for the sport and year. False while the goals load.
    */
   goalsSuggested: boolean;
@@ -185,8 +191,9 @@ export function useSportPageData(sport: string, year: number): SportPageData {
   );
 
   // Convert metrics to chart data format based on selected metric
-  const chartData: DistanceEntry[] =
-    metrics && sportInfo ? convertMetricsToChartData(metrics, activeMetric, userSettings) : [];
+  const toChartData = (metric: string): DistanceEntry[] =>
+    metrics && sportInfo ? convertMetricsToChartData(metrics, metric, userSettings) : [];
+  const chartData = toChartData(activeMetric);
 
   // Fetch prior year metrics (only when toggle is on)
   const { priorMetrics } = usePriorYearMetrics({
@@ -213,10 +220,13 @@ export function useSportPageData(sport: string, year: number): SportPageData {
   const isViewingPrimaryMetric = activeMetric === primaryMetric;
 
   // Calculate current values
-  const estimatedYearEnd =
-    chartData.length === 0
-      ? primaryMetricConfig.defaultGoalValue
-      : estimateYearEndDistance(chartData, year);
+  const estimatedYearEnd = estimateYearEndDistance(chartData, year);
+
+  // Goals are in the primary metric, so their estimate can't come from the metric on show:
+  // a year's session count would otherwise be suggested as miles.
+  const goalPaceEstimate = isViewingPrimaryMetric
+    ? estimatedYearEnd
+    : estimateYearEndDistance(toChartData(primaryMetric), year);
 
   const currentValue = chartData.length === 0 ? 0 : (chartData[chartData.length - 1]?.y ?? 0);
 
@@ -242,10 +252,10 @@ export function useSportPageData(sport: string, year: number): SportPageData {
     // generateDefaultGoals now stamps metric/createdAt/updatedAt itself, so the
     // map below only converts display→storage units.
     const generatedGoals = generateDefaultGoals({
-      estimatedDistance: estimatedYearEnd,
+      paceEstimate: goalPaceEstimate,
       metric: goalMetric,
       granularity: roundingFactor,
-      minValue: defaultGoalValue,
+      startingValue: defaultGoalValue,
       now,
     });
     const ctx: GoalUnitContext = { hasDistance, isTime, distanceUnit };
@@ -256,7 +266,7 @@ export function useSportPageData(sport: string, year: number): SportPageData {
     };
     /* eslint-disable react-hooks/preserve-manual-memoization -- intentional: new Date() is impure, compiler can't auto-memoize */
   }, [
-    estimatedYearEnd,
+    goalPaceEstimate,
     roundingFactor,
     defaultGoalValue,
     hasDistance,
@@ -355,6 +365,7 @@ export function useSportPageData(sport: string, year: number): SportPageData {
     unit: metricUnit,
     primaryMetric,
     goals,
+    goalPaceEstimate,
     chartGoals: isViewingPrimaryMetric ? goals : [],
     onGoalsChange: handleGoalsChange,
     goalsSuggested: !goalsLoading && goalsError === null && !goalsSaved,

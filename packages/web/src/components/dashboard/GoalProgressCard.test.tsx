@@ -34,6 +34,8 @@ const PAST_YEAR: YearContext = {
   shouldShowPacing: false,
 };
 const NOT_BEGUN: YearContext = { ...YEAR, daysElapsed: 0, daysRemaining: 365 };
+const FIRST_DAY: YearContext = { ...YEAR, daysElapsed: 1, daysRemaining: 365 };
+const SECOND_DAY: YearContext = { ...YEAR, daysElapsed: 2, daysRemaining: 364 };
 
 function cycling(currentValue: number, overrides: Partial<SportGoalData> = {}): SportGoalData {
   return {
@@ -97,16 +99,14 @@ describe("getStatusForDashboard", () => {
     ["a past year's missed goal", 999, PAST_YEAR, { label: "Not Met", delta: null }],
     ["progress before the year has begun", 5, NOT_BEGUN, { label: "Ahead", delta: null }],
     ["nothing before the year has begun", 0, NOT_BEGUN, { label: null, delta: null }],
+    ["nothing on the first day", 0, FIRST_DAY, { label: null, delta: null }],
+    ["progress on the first day", 5, FIRST_DAY, { label: "Ahead", delta: 5 - 1000 / 365 }],
+    ["nothing by the second day", 0, SECOND_DAY, { label: "Behind", delta: -2000 / 365 }],
   ] as const)("reads %s", (_, current, yearContext, expected) => {
     const status = getStatusForDashboard(current, 1000, yearContext);
     expect(status.label).toBe(expected.label);
     if (expected.delta === null) expect(status.delta).toBeNull();
     else expect(status.delta).toBeCloseTo(expected.delta, 6);
-  });
-
-  it("judges nothing logged on the year's first day as behind, since that day counts", () => {
-    const dayOne = { ...YEAR, daysElapsed: 1, daysRemaining: 365 };
-    expect(getStatusForDashboard(0, 1000, dayOne).label).toBe("Behind");
   });
 });
 
@@ -145,10 +145,11 @@ describe("GoalProgressCard", () => {
     expect(screen.getByText("5 hr behind")).toBeInTheDocument();
   });
 
-  it("shows the missing-value mark when there's no pace to judge yet", async () => {
-    returnGoalData([cycling(0)], { yearContext: NOT_BEGUN });
+  it("shows the missing-value mark, not behind, with nothing logged on 1 January", async () => {
+    returnGoalData([cycling(0)], { yearContext: FIRST_DAY });
     await renderCard();
     expect(screen.getByText("none")).toBeInTheDocument();
+    expect(screen.queryByText(/behind/)).toBeNull();
   });
 
   it("shows the current value against the target", async () => {

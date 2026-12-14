@@ -7,7 +7,7 @@ import { getTodayUtcAnchored } from "../../utils/dateUtils";
 import type { TuningParams } from "../../utils/demoDataGenerator";
 import { PACE_THRESHOLDS } from "../../utils/goalCalculations";
 import { getIsoWeek, getMonthShareOfYear } from "../../utils/yearClock";
-import { getYearElapsedShare } from "../../utils/yearContext";
+import { getYearElapsedShare, isTooEarlyToPace, type YearContext } from "../../utils/yearContext";
 import { HeroDecoration } from "../theme/HeroDecoration";
 import { Meter } from "../theme/Meter";
 import { LoadingValue } from "../theme/LoadingValue";
@@ -17,21 +17,23 @@ import { useThemeStructure } from "../theme/useThemeStructure";
 /**
  * Goals with a target that are on pace today: achieved, or at least the on-track share of
  * where linear pacing puts them. Sports without a target, including those with no goal
- * (whose target is 0), don't count toward the total.
+ * (whose target is 0), don't count toward the total, and neither do goals with no pace to
+ * judge yet (see `isTooEarlyToPace`).
  */
 export function countGoalsOnPace(
   sports: Pick<SportGoalData, "currentValue" | "targetGoal">[],
-  /** How much of the year has elapsed, from `getYearElapsedShare`. */
-  share: number
+  yearContext: Pick<YearContext, "year" | "daysElapsed">
 ): { onPace: number; total: number } {
-  const withGoals = sports.filter((s) => s.targetGoal > 0);
-  const onPace = withGoals.filter((s) => {
+  const share = getYearElapsedShare(yearContext);
+  const judged = sports.filter(
+    (s) => s.targetGoal > 0 && !isTooEarlyToPace(s.currentValue, yearContext)
+  );
+  const onPace = judged.filter((s) => {
     if (s.currentValue >= s.targetGoal) return true;
     const prorated = s.targetGoal * share;
-    if (prorated === 0) return s.currentValue > 0;
     return s.currentValue / prorated >= PACE_THRESHOLDS.ON_TRACK;
   }).length;
-  return { onPace, total: withGoals.length };
+  return { onPace, total: judged.length };
 }
 
 function HeroNumber({
@@ -95,7 +97,7 @@ export default function DashboardHero({
   const distanceSports = sportTotals.filter((s) => s.metricType === "distance");
   const weekDistance = distanceSports.reduce((sum, s) => sum + s.weeklyTotal, 0);
   const distanceUnit = distanceSports[0]?.metricUnit ?? "mi";
-  const goals = countGoalsOnPace(sportData, getYearElapsedShare(yearContext));
+  const goals = countGoalsOnPace(sportData, yearContext);
   const pending = <LoadingValue />;
 
   return (
@@ -151,7 +153,7 @@ export default function DashboardHero({
             value={countLoading ? pending : count.toLocaleString()}
             className="text-(color:--hero-title-color)"
           />
-          {/* With no goals set there's nothing to be on pace for: the missing value, not 0/0. */}
+          {/* With no goals to judge there's nothing to be on pace for: the missing value, not 0/0. */}
           <HeroNumber
             label="Goals on pace"
             card={card}
