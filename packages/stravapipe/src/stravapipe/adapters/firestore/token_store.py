@@ -20,7 +20,6 @@ Document schema (shared with Go dispatcher and apigateway):
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-import logging
 from typing import cast
 
 from google.cloud.firestore_v1 import Client as FirestoreClient
@@ -35,8 +34,6 @@ from stravapipe.adapters.firestore.activity_connection import (
 from stravapipe.domain import StravaTokenSet
 from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.exceptions import StravaPipeError
-
-logger = logging.getLogger(__name__)
 
 # Firestore path constants — must match Go shared/stravatoken/types.go
 USERS_COLLECTION = "users"
@@ -205,20 +202,6 @@ class FirestoreTokenStore:
         if not doc.exists:
             raise TokenNotFoundError(uid)
         return TokenData.from_doc(doc, uid=uid)
-
-    def delete_tokens(self, athlete_id: str) -> None:
-        """Delete Strava tokens for the given athlete.
-
-        Idempotent — deleting a non-existent document is a no-op in Firestore.
-
-        Args:
-            athlete_id: Strava athlete ID (string)
-        """
-        self._tokens_ref(athlete_id).delete()
-        logger.info(
-            "Deleted tokens for athlete %s from Firestore",
-            athlete_id,
-        )
 
     def _tokens_ref(self, uid: str) -> DocumentReference:
         """Build the credential path for an explicit app UID."""

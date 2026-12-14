@@ -66,10 +66,8 @@ class CloudEventContext:
 # the hand-rolled parser below implements, and what Eventarc sends.
 #
 # ``application/cloudevents+json`` (structured mode: everything in the JSON body)
-# was previously accepted here even though nothing parses it. A structured-mode
-# delivery cleared this gate and then failed further down with a 400 about
-# missing ce-* headers, which reads as a malformed request rather than an
-# unsupported format. It is rejected up front with an accurate 415 instead.
+# is rejected here with a 415, because nothing below parses it. Letting it
+# through would fail later with a misleading 400 about missing ce-* headers.
 #
 # If structured mode is ever needed, implement it — do not just re-add the
 # string. There is deliberately no CloudEvents SDK dependency here; the parser is

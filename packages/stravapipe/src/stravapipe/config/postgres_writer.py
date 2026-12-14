@@ -1,10 +1,8 @@
 """Configuration for PostgreSQL writer cloud function.
 
-Strava API credentials are no longer needed here - the dispatcher
-enriches events with activity data before publishing to Pub/Sub.
+The writer needs no Strava API credentials: the dispatcher puts the activity
+data in each event before publishing to Pub/Sub.
 """
-
-import logging
 
 from pydantic import Field
 
@@ -13,15 +11,11 @@ from stravapipe.config._postgres_service import (
     load_postgres_service_config,
 )
 
-logger = logging.getLogger(__name__)
-
 
 class PostgresWriterConfig(PostgresServiceConfig):
     """Configuration for the PostgreSQL writer cloud function.
 
     Loads configuration from environment variables and optionally from .env file.
-    Strava API credentials are no longer required - activity data is provided
-    inline by the dispatcher's enriched events.
 
     Shared settings (gcp_project_id, log_level, postgres_connection_string,
     readiness_timeout) come from PostgresServiceConfig.

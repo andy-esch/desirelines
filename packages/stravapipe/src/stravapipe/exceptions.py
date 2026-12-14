@@ -5,10 +5,6 @@ class StravaPipeError(Exception):
     """Base exception for all stravapipe errors."""
 
 
-class ConfigurationError(StravaPipeError):
-    """Raised when there are application configuration issues."""
-
-
 class StravaApiError(StravaPipeError):
     """Raised when Strava API calls fail."""
 
@@ -48,7 +44,3 @@ class StreamingBufferDMLError(BigQueryError):
     This is an expected, transient condition — not a bug. The client raises it
     without logging at ERROR, so the caller decides how severe it is.
     """
-
-
-class DataValidationError(StravaPipeError):
-    """Raised when data validation fails."""

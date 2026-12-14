@@ -1,6 +1,4 @@
 from stravapipe.exceptions import (
-    ConfigurationError,
-    DataValidationError,
     StravaApiError,
     StravaPipeError,
     StravaRateLimitError,
@@ -43,16 +41,6 @@ class TestStravaRateLimitError:
 
 
 class TestOtherExceptions:
-    def test_configuration_error(self):
-        error = ConfigurationError("Config missing")
-        assert isinstance(error, StravaPipeError)
-        assert str(error) == "Config missing"
-
-    def test_data_validation_error(self):
-        error = DataValidationError("Invalid data")
-        assert isinstance(error, StravaPipeError)
-        assert str(error) == "Invalid data"
-
     def test_base_exception(self):
         error = StravaPipeError("Base error")
         assert isinstance(error, Exception)

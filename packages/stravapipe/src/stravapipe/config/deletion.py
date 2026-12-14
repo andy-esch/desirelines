@@ -4,14 +4,10 @@ Handles user data deletion across PostgreSQL, BigQuery, and Firestore
 when a user deauthorizes the app from Strava.
 """
 
-import logging
-
 from stravapipe.config._postgres_service import (
     PostgresServiceConfig,
     load_postgres_service_config,
 )
-
-logger = logging.getLogger(__name__)
 
 
 class DeletionServiceConfig(PostgresServiceConfig):

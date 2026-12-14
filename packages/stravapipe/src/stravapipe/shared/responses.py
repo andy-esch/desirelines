@@ -15,7 +15,7 @@ from stravapipe.shared.constants import ResponseStatus, SkipReason
 class WebhookResponse(BaseModel):
     """Standard response for webhook event handlers.
 
-    Covers success (created/updated/deleted), skipped, and processed responses.
+    Covers success (created/updated/deleted) and skipped responses.
     Optional fields are excluded from serialization when None.
     """
 

@@ -9,7 +9,6 @@ Per-user access/refresh tokens come from Firestore at runtime.
 """
 
 from datetime import UTC, datetime
-import logging
 from typing import Any
 
 from pydantic import Field
@@ -17,8 +16,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from stravapipe.adapters.postgres._connection import load_connection_string
 from stravapipe.config.common import load_strava_secrets
-
-logger = logging.getLogger(__name__)
 
 
 class BackfillConfig(BaseSettings):

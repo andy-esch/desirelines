@@ -5,10 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from stravapipe.adapters.proto import (
-    dict_to_webhook_event,
-    proto_to_dict,
-)
+from stravapipe.adapters.proto import dict_to_webhook_event
 from stravapipe.types.generated import webhook_pb2 as pb
 
 
@@ -138,60 +135,8 @@ class TestDictToWebhookEvent:
             dict_to_webhook_event(data)
 
 
-class TestProtoToDict:
-    """Tests for proto_to_dict function."""
-
-    def test_roundtrip_with_updates(self):
-        """Test that dict -> proto -> dict preserves data for activity updates."""
-        original = {
-            "aspect_type": "update",
-            "object_type": "activity",
-            "object_id": 12345,
-            "owner_id": 67890,
-            "event_time": 1704067200,
-            "subscription_id": 999,
-            "updates": {"title": "Test", "type": "Run"},
-        }
-        event = dict_to_webhook_event(original)
-        result = proto_to_dict(event)
-
-        assert result == original
-
-    def test_roundtrip_create_event(self):
-        """Test roundtrip for create events (no updates)."""
-        original = {
-            "aspect_type": "create",
-            "object_type": "activity",
-            "object_id": 12345,
-            "owner_id": 67890,
-            "event_time": 1704067200,
-            "subscription_id": 999,
-            "updates": {},
-        }
-        event = dict_to_webhook_event(original)
-        result = proto_to_dict(event)
-
-        assert result == original
-
-    def test_empty_updates(self):
-        """Test that empty updates are handled correctly."""
-        event = pb.WebhookEvent(
-            aspect_type=pb.ASPECT_TYPE_CREATE,
-            object_type=pb.OBJECT_TYPE_ACTIVITY,
-            object_id=12345,
-            owner_id=67890,
-            event_time=1704067200,
-            subscription_id=999,
-        )
-        result = proto_to_dict(event)
-
-        assert result["updates"] == {}
-
-
 _FIXTURES = json.loads(FIXTURES_PATH.read_text())
 _FIXTURE_IDS = [tc["name"] for tc in _FIXTURES]
-_VALID_FIXTURES = [f for f in _FIXTURES if not f["expect_error"]]
-_VALID_FIXTURE_IDS = [f["name"] for f in _VALID_FIXTURES]
 
 
 class TestSharedFixtures:
@@ -254,21 +199,3 @@ class TestSharedFixtures:
                 assert event.updates.private == expected_updates["private"]
             else:
                 assert not event.updates.HasField("private")
-
-    @pytest.mark.parametrize(
-        "fixture",
-        _VALID_FIXTURES,
-        ids=_VALID_FIXTURE_IDS,
-    )
-    def test_roundtrip(self, fixture: dict):
-        """Test that parse -> serialize -> parse produces consistent results."""
-        event = dict_to_webhook_event(fixture["input"])
-        as_dict = proto_to_dict(event)
-        reparsed = dict_to_webhook_event(as_dict)
-
-        assert reparsed.aspect_type == event.aspect_type
-        assert reparsed.object_type == event.object_type
-        assert reparsed.object_id == event.object_id
-        assert reparsed.owner_id == event.owner_id
-        assert reparsed.event_time == event.event_time
-        assert reparsed.subscription_id == event.subscription_id

@@ -216,7 +216,7 @@ class TestErrorHandling:
 
         async def capture_cid(event, event_data, cid, attributes):
             correlation_ids.append(cid)
-            return WebhookResponse(status=ResponseStatus.PROCESSED)
+            return WebhookResponse(status=ResponseStatus.CREATED)
 
         client = app_with_callbacks(on_create=capture_cid)
 
@@ -239,7 +239,7 @@ class TestCorrelationIdFromAttributes:
 
         async def capture_cid(event, event_data, cid, attributes):
             captured_cid.append(cid)
-            return WebhookResponse(status=ResponseStatus.PROCESSED)
+            return WebhookResponse(status=ResponseStatus.CREATED)
 
         client = app_with_callbacks(on_create=capture_cid)
         response = client.post(
@@ -260,7 +260,7 @@ class TestCorrelationIdFromAttributes:
 
         async def capture_cid(event, event_data, cid, attributes):
             captured_cid.append(cid)
-            return WebhookResponse(status=ResponseStatus.PROCESSED)
+            return WebhookResponse(status=ResponseStatus.CREATED)
 
         client = app_with_callbacks(on_create=capture_cid)
         response = client.post(
@@ -279,7 +279,7 @@ class TestCorrelationIdFromAttributes:
 
         async def capture_cid(event, event_data, cid, attributes):
             captured_cid.append(cid)
-            return WebhookResponse(status=ResponseStatus.PROCESSED)
+            return WebhookResponse(status=ResponseStatus.CREATED)
 
         client = app_with_callbacks(on_create=capture_cid)
         response = client.post(

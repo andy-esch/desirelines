@@ -16,7 +16,6 @@ ACTIVITY_SOURCE: Final[str] = "strava"
 class ResponseStatus(StrEnum):
     """Status values for API responses."""
 
-    PROCESSED = "processed"
     CREATED = "created"
     UPDATED = "updated"
     DELETED = "deleted"

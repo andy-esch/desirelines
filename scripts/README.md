@@ -23,7 +23,7 @@ scripts/
 | Build & publish     | `just build-publish`                                                                                                                                                 |
 | Deploy web          | `just deploy-web <env>`                                                                                                                                              |
 | Deploy backend      | Merge to main (auto) or via `desirelines-deploy` repo                                                                                                                |
-| Backfill activities | `gcloud run jobs execute desirelines-backfill --set-env-vars ATHLETE_ID=<id>,BACKFILL_YEARS=2024` (see `packages/stravapipe/src/stravapipe/cloudrun/backfill_job.py`) |
+| Backfill activities | See [Running the backfill job](../packages/stravapipe/README.md#running-the-backfill-job)                                                                             |
 | Manage webhook      | `just webhook <action> <env>`                                                                                                                                        |
 | Redrive a DLQ       | `just dlq-replay <service> <env> [--execute]` (see [Redriving a DLQ](../docs/runbooks/dlq-redrive.md))                                                                |
 
