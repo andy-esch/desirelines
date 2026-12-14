@@ -52,10 +52,11 @@ help locate residual rows or deliveries.
 
 ## Analytics cutover gate
 
-Drain and detach direct BigQuery subscriptions for the source and copy. With
-writers paused, run `just bq-guarded-cutover-check evidence.json prod` against
-the prepared copy and seed. Keep the reviewed evidence JSON in a protected
-local file. The check needs permission to list project subscriptions.
+Drain and detach direct BigQuery subscriptions for the source and copy. Keep
+writers paused. Set `@@max_staleness_override = INTERVAL 7 DAY` in the BigQuery
+script that copies the applied rows with `INSERT ... SELECT`. Then run
+`just bq-guarded-cutover-check evidence.json prod`. Keep the evidence JSON in a
+protected local file. The check needs permission to list project subscriptions.
 
 | Field | Required evidence |
 | --- | --- |
