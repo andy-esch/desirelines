@@ -1,5 +1,6 @@
 locals {
-  stage_guarded_analytics = var.environment == "dev"
+  stage_guarded_analytics = var.environment == "dev" || var.enable_guarded_analytics_staging
+  guarded_dev_fixtures    = var.environment == "dev" && var.developer_email != null
   guarded_row_retention   = "604800s" # 7 days
   guarded_state_columns = {
     activities_guarded_connections = {
@@ -23,8 +24,8 @@ resource "google_bigquery_table" "activities_guarded" {
 
   dataset_id          = google_bigquery_dataset.activities_dataset.dataset_id
   table_id            = "activities_guarded"
-  description         = "Dev destination for the connection-guarded analytics writer."
-  deletion_protection = false
+  description         = "${title(var.environment)} destination for the connection-guarded analytics writer."
+  deletion_protection = var.environment == "prod"
 
   labels     = local.common_labels
   schema     = jsonencode(jsondecode(file("${path.module}/../../../schemas/bigquery/activities_live.json")).schema)
@@ -42,7 +43,7 @@ resource "google_bigquery_table" "guarded_state" {
 
   dataset_id          = google_bigquery_dataset.activities_dataset.dataset_id
   table_id            = each.key
-  deletion_protection = false
+  deletion_protection = var.environment == "prod"
   labels              = local.common_labels
   schema = jsonencode([
     for name, type in each.value : { name = name, type = type, mode = "REQUIRED" }
@@ -81,7 +82,7 @@ resource "google_service_account" "guarded_analytics_writer" {
   count = local.stage_guarded_analytics ? 1 : 0
 
   account_id   = "guarded-analytics-writer"
-  display_name = "Guarded analytics dev writer"
+  display_name = "Guarded analytics ${var.environment} writer"
 }
 
 resource "google_project_iam_member" "guarded_analytics_jobs" {
@@ -113,7 +114,7 @@ resource "google_pubsub_subscription_iam_member" "guarded_analytics_subscriber" 
 }
 
 resource "google_service_account_iam_member" "guarded_analytics_impersonation" {
-  count = local.stage_guarded_analytics && var.developer_email != null ? 1 : 0
+  count = local.guarded_dev_fixtures ? 1 : 0
 
   service_account_id = google_service_account.guarded_analytics_writer[0].name
   role               = "roles/iam.serviceAccountTokenCreator"
@@ -121,7 +122,7 @@ resource "google_service_account_iam_member" "guarded_analytics_impersonation" {
 }
 
 resource "google_pubsub_topic_iam_member" "guarded_analytics_fixture_publisher" {
-  count = local.stage_guarded_analytics && var.developer_email != null ? 1 : 0
+  count = local.guarded_dev_fixtures ? 1 : 0
 
   topic  = google_pubsub_topic.activity_rows_guarded[0].name
   role   = "roles/pubsub.publisher"

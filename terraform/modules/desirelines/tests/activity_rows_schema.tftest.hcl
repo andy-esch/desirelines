@@ -183,6 +183,60 @@ run "prod_preserves_deployed_schema" {
       length(google_service_account_iam_member.guarded_analytics_impersonation) == 0 &&
       length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
     )
-    error_message = "The guarded writer resources are staged in dev only."
+    error_message = "Production must explicitly opt in to guarded analytics staging."
+  }
+}
+
+run "prod_stages_guarded_analytics_without_switching_writers" {
+  command = plan
+  variables {
+    environment                      = "prod"
+    enable_guarded_analytics_staging = true
+    app_config = {
+      log_level                               = "INFO"
+      dispatcher_activity_row_encoding        = "proto"
+      dispatcher_activity_row_publish_enabled = true
+    }
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.activities_guarded[0].schema == google_bigquery_table.activities_live.schema &&
+      google_bigquery_table.activities_guarded[0].deletion_protection &&
+      length(google_bigquery_table.guarded_state) == 2 &&
+      alltrue([for table in google_bigquery_table.guarded_state : table.deletion_protection])
+    )
+    error_message = "Production staging must preserve the analytics schema and protect the copy and fence tables from destruction."
+  }
+
+  assert {
+    condition = (
+      google_pubsub_subscription.activities_live_writer.topic == google_pubsub_topic.activity_rows.name &&
+      google_pubsub_subscription.activities_live_writer.bigquery_config[0].table == "${var.gcp_project_id}.desirelines.activities_live" &&
+      one([
+        for env in google_cloud_run_v2_service.dispatcher.template[0].containers[0].env : env.value
+        if env.name == "GCP_PUBSUB_ACTIVITY_ROWS_TOPIC"
+      ]) == google_pubsub_topic.activity_rows.name &&
+      one([
+        for env in google_cloud_run_v2_service.dispatcher.template[0].containers[0].env : env.value
+        if env.name == "ACTIVITY_ROW_PUBLISH_ENABLED"
+      ]) == "true" &&
+      google_pubsub_topic.activity_rows_guarded[0].name != google_pubsub_topic.activity_rows.name &&
+      google_pubsub_subscription.activity_rows_guarded[0].topic == google_pubsub_topic.activity_rows_guarded[0].name &&
+      length(google_pubsub_subscription.activity_rows_guarded[0].bigquery_config) == 0 &&
+      length(google_pubsub_subscription.activity_rows_guarded[0].push_config) == 0
+    )
+    error_message = "Production must keep publishing to native CDC and stage a separate pull queue."
+  }
+
+  assert {
+    condition = (
+      length(google_service_account.guarded_analytics_writer) == 1 &&
+      length(google_bigquery_table_iam_member.guarded_analytics_rows) == 3 &&
+      google_pubsub_subscription_iam_member.guarded_analytics_subscriber[0].subscription == google_pubsub_subscription.activity_rows_guarded[0].name &&
+      length(google_service_account_iam_member.guarded_analytics_impersonation) == 0 &&
+      length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
+    )
+    error_message = "Production staging needs the scoped writer, with neither of the dev fixture grants."
   }
 }
