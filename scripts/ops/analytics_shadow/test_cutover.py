@@ -114,8 +114,17 @@ def test_renamed_direct_subscription_stops_before_bigquery(table: str) -> None:
     clients.db.get_table.assert_not_called()
 
 
-@pytest.mark.parametrize("seconds", [-1, 1])
-def test_gate_requires_the_reviewed_watermark(seconds: int) -> None:
+@pytest.mark.parametrize(
+    ("seconds", "applied_differences", "message"),
+    [
+        (-1, 0, "watermark differs"),
+        (1, 0, "watermark differs"),
+        (0, 1, "applied_row_differences=1"),
+    ],
+)
+def test_gate_requires_the_reviewed_applied_baseline(
+    seconds: int, applied_differences: int, message: str
+) -> None:
     clients = Mock()
     clients.db.project = PROJECT
     clients.pubsub.request.return_value = {}
@@ -123,7 +132,14 @@ def test_gate_requires_the_reviewed_watermark(seconds: int) -> None:
     table.table_type = "TABLE"
     table.table_constraints.primary_key.columns = ["id"]
     evidence = read_evidence(capture(), NOW)
-    actual = evidence.native_apply_watermark + timedelta(seconds=seconds)
-    clients.db.query.return_value.result.return_value = [{"source_watermark": actual}]
-    with pytest.raises(ValueError, match="watermark differs"):
+    clients.db.query.return_value.result.return_value = [
+        {
+            "source_watermark": evidence.native_apply_watermark
+            + timedelta(seconds=seconds),
+            "copy_watermark": None,
+            "applied_row_differences": applied_differences,
+            "row_differences": 0,
+        }
+    ]
+    with pytest.raises(ValueError, match=message):
         verify(clients.db, clients.pubsub, "desirelines", evidence)

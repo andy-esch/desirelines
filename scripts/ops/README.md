@@ -55,8 +55,9 @@ help locate residual rows or deliveries.
 Drain and detach direct BigQuery subscriptions for the source and copy. Keep
 writers paused. Set `@@max_staleness_override = INTERVAL 7 DAY` in the BigQuery
 script that copies the applied rows with `INSERT ... SELECT`. Then run
-`just bq-guarded-cutover-check evidence.json prod`. Keep the evidence JSON in a
-protected local file. The check needs permission to list project subscriptions.
+`just bq-guarded-cutover-check evidence.json prod`. The copy must match both
+the applied and fresh source reads. Keep the evidence JSON in a protected local
+file. The check needs permission to list project subscriptions.
 
 | Field | Required evidence |
 | --- | --- |

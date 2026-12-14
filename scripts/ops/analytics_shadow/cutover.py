@@ -158,10 +158,17 @@ def verify(
             "the physical copy must preserve schema, clustering and the activity primary key"
         )
 
-    # Read the applied CDC baseline without a runtime merge of pending changes.
-    # The query rejects watermarks outside the same staleness window.
+    # The applied snapshot can lag the reported watermark. Require both read
+    # modes to agree with the copy before accepting the ordering seed.
     sql = f"""
+DECLARE applied_differences INT64;
 SET @@max_staleness_override = INTERVAL {BASELINE_AGE_DAYS} DAY;
+SET applied_differences = (
+  SELECT COUNT(*)
+  FROM `{root}.activities_live` AS s FULL JOIN `{root}.activities_guarded` AS c USING (id)
+  WHERE TO_JSON_STRING(s) IS DISTINCT FROM TO_JSON_STRING(c)
+);
+SET @@max_staleness_override = INTERVAL 0 SECOND;
 WITH expected AS (
   SELECT
     CAST(JSON_VALUE(item, '$.id') AS INT64) AS id,
@@ -192,6 +199,7 @@ SELECT
   (SELECT COUNT(*) - COUNT(DISTINCT id) FROM source_rows) AS invalid_source_keys,
   (SELECT COUNT(*) - COUNT(DISTINCT id) FROM copy_rows) AS invalid_copy_keys,
   (SELECT COUNT(*) - COUNT(DISTINCT id) FROM ordering) AS invalid_seed_keys,
+  applied_differences AS applied_row_differences,
   (SELECT COUNT(*) FROM source_rows AS s FULL JOIN copy_rows AS c USING (id)
     WHERE s.body IS DISTINCT FROM c.body) AS row_differences,
   (SELECT COUNT(*) FROM expected AS e FULL JOIN ordering AS o USING (id)
