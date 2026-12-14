@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { screen, within } from "@testing-library/react";
-import GoalProgressCard, { getStatusForDashboard } from "./GoalProgressCard";
+import GoalProgressCard from "./GoalProgressCard";
 import { renderWithRouter } from "../../test/renderWithRouter";
 import { ThemeStructureProvider } from "../theme/ThemeStructureProvider";
 import { getTheme, type ThemeId } from "../../themes/registry";
@@ -24,16 +24,7 @@ const YEAR: YearContext = {
   shouldShowPacing: true,
   shouldShowProgress: true,
 };
-const PAST_YEAR: YearContext = {
-  ...YEAR,
-  year: 2025,
-  isCurrentYear: false,
-  isPastYear: true,
-  daysElapsed: 365,
-  daysRemaining: 0,
-  shouldShowPacing: false,
-};
-const NOT_BEGUN: YearContext = { ...YEAR, daysElapsed: 0, daysRemaining: 365 };
+const FIRST_DAY: YearContext = { ...YEAR, daysElapsed: 1, daysRemaining: 365 };
 
 function cycling(currentValue: number, overrides: Partial<SportGoalData> = {}): SportGoalData {
   return {
@@ -80,36 +71,6 @@ function renderCard(theme: ThemeId = "miami") {
   });
 }
 
-describe("getStatusForDashboard", () => {
-  it.each([
-    ["an achieved goal", 1000, YEAR, { label: "Achieved", delta: null }],
-    ["ahead, at 120% of today's pace", 480, YEAR, { label: "Ahead", delta: 80 }],
-    ["on track, at today's pace", 400, YEAR, { label: "On Track", delta: 0 }],
-    ["on track, at 90% of today's pace", 360, YEAR, { label: "On Track", delta: -40 }],
-    [
-      "slightly behind, at 80% of today's pace",
-      320,
-      YEAR,
-      { label: "Slightly Behind", delta: -80 },
-    ],
-    ["behind, at 50% of today's pace", 200, YEAR, { label: "Behind", delta: -200 }],
-    ["a past year's achieved goal", 1000, PAST_YEAR, { label: "Achieved", delta: null }],
-    ["a past year's missed goal", 999, PAST_YEAR, { label: "Not Met", delta: null }],
-    ["progress before the year has begun", 5, NOT_BEGUN, { label: "Ahead", delta: null }],
-    ["nothing before the year has begun", 0, NOT_BEGUN, { label: null, delta: null }],
-  ] as const)("reads %s", (_, current, yearContext, expected) => {
-    const status = getStatusForDashboard(current, 1000, yearContext);
-    expect(status.label).toBe(expected.label);
-    if (expected.delta === null) expect(status.delta).toBeNull();
-    else expect(status.delta).toBeCloseTo(expected.delta, 6);
-  });
-
-  it("judges nothing logged on the year's first day as behind, since that day counts", () => {
-    const dayOne = { ...YEAR, daysElapsed: 1, daysRemaining: 365 };
-    expect(getStatusForDashboard(0, 1000, dayOne).label).toBe("Behind");
-  });
-});
-
 describe("GoalProgressCard", () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -145,10 +106,11 @@ describe("GoalProgressCard", () => {
     expect(screen.getByText("5 hr behind")).toBeInTheDocument();
   });
 
-  it("shows the missing-value mark when there's no pace to judge yet", async () => {
-    returnGoalData([cycling(0)], { yearContext: NOT_BEGUN });
+  it("shows the missing-value mark, not behind, with nothing logged on 1 January", async () => {
+    returnGoalData([cycling(0)], { yearContext: FIRST_DAY });
     await renderCard();
     expect(screen.getByText("none")).toBeInTheDocument();
+    expect(screen.queryByText(/behind/)).toBeNull();
   });
 
   it("shows the current value against the target", async () => {

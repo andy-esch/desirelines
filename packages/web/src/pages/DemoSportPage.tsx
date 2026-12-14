@@ -17,7 +17,6 @@ import MomentumIndicator from "../components/MomentumIndicator";
 import { useGoalStats } from "../hooks/useGoalStats";
 import { useDemoData, getDemoGoalsForSport } from "../hooks/useDemoData";
 import { useDemoSidebarSportData } from "../hooks/useSidebarSportData";
-import { getMetricConfig } from "../config/metricConfig";
 import { calculateAveragePace } from "../utils/dateCalculations";
 import type { DistanceEntry } from "../types/activity";
 import { createYearContext } from "../utils/yearContext";
@@ -70,16 +69,10 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
     return convertMetricsToChartData(metrics, primaryMetric, userSettings);
   }, [metrics, sportInfo, primaryMetric, userSettings]);
 
-  // Get sport-specific configuration from MetricConfig system
-  const metricConfig = useMemo(() => getMetricConfig(sport, sportConfig), [sport, sportConfig]);
-
   // Calculate current values
-  const estimatedYearEnd = useMemo(() => {
-    if (chartData.length === 0) return metricConfig.defaultGoalValue;
-    return estimateYearEndDistance(chartData, currentYear);
-  }, [chartData, currentYear, metricConfig.defaultGoalValue]);
+  const estimatedYearEnd = estimateYearEndDistance(chartData, currentYear);
 
-  const currentValue = chartData.length === 0 ? 0 : (chartData[chartData.length - 1]?.y ?? 0);
+  const currentValue = chartData.at(-1)?.y ?? 0;
 
   // Goals management: the demo's own, through the config store (`useGoals`), which the
   // account never reads. They're stored *canonical* (meters for distance, minutes for
@@ -128,7 +121,7 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
     // predate canonical storage and hold the miles or hours the demo showed then; the next
     // save stores them canonical and stamps the version.
     const canonical = goalsForYear.storageVersion === GOAL_STORAGE_VERSION;
-    // Legacy demo payloads may lack proto metadata (pre-#2 fix), which the store reads as
+    // Legacy demo payloads may lack proto metadata, which the store reads as
     // empty: fill it so the resulting Goals always satisfy the type.
     const now = new Date().toISOString();
     return goalsForYear.goals.map((g) => {
@@ -192,6 +185,7 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
         unit={metricUnit}
         primaryMetric={primaryMetric}
         goals={goals}
+        goalPaceEstimate={estimatedYearEnd}
         chartGoals={goals}
         onGoalsChange={handleGoalsChange}
         isGoalsSaving={isGoalsSaving}

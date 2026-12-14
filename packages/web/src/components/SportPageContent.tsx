@@ -45,6 +45,8 @@ export interface SportPageContentProps {
 
   // Goals
   goals: Goals;
+  /** Year-end estimate at the current pace in the goals' own metric; 0 with nothing logged. */
+  goalPaceEstimate: number;
   /** Goals to pass to charts (pre-filtered: empty when not viewing primary metric) */
   chartGoals: Goals;
   onGoalsChange: (goals: Goals) => Promise<void>;
@@ -109,6 +111,7 @@ export default function SportPageContent({
   unit,
   primaryMetric,
   goals,
+  goalPaceEstimate,
   chartGoals,
   onGoalsChange,
   goalsSuggested = false,
@@ -173,7 +176,7 @@ export default function SportPageContent({
             <GoalControls
               goals={goals}
               onGoalsChange={onGoalsChange}
-              estimatedYearEnd={estimatedYearEnd}
+              paceEstimate={goalPaceEstimate}
               unit={unit}
               sport={sport}
               primaryMetric={primaryMetric}

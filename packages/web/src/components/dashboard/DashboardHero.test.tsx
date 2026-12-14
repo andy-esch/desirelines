@@ -16,8 +16,9 @@ vi.mock("../../hooks/useTrailingYearActivityCount", () => ({
 
 import { useDashboardGoalData } from "../../hooks/useDashboardGoalData";
 
-// Halfway through the year: linear pacing puts a 1,000 mi goal at 500 mi today.
-const HALFWAY = 0.5;
+// Halfway through a leap year: linear pacing puts a 1,000 mi goal at 500 mi today.
+const HALFWAY = { year: 2028, daysElapsed: 183, isPastYear: false };
+const FIRST_DAY = { ...HALFWAY, daysElapsed: 1 };
 
 describe("countGoalsOnPace", () => {
   it("counts achieved goals and goals at the on-track share of today's pace", () => {
@@ -45,21 +46,27 @@ describe("countGoalsOnPace", () => {
     ).toEqual({ onPace: 1, total: 1 });
   });
 
-  it("counts any progress as on pace before pacing expects any", () => {
-    expect(countGoalsOnPace([{ currentValue: 1, targetGoal: 1000 }], 0)).toEqual({
+  it("leaves goals with nothing logged on the first day out of the total", () => {
+    const sports = [
+      { currentValue: 0, targetGoal: 1000 },
+      { currentValue: 5, targetGoal: 1000 },
+    ];
+    expect(countGoalsOnPace(sports, FIRST_DAY)).toEqual({ onPace: 1, total: 1 });
+    // Once the day is over, nothing logged counts as behind.
+    expect(countGoalsOnPace(sports, { ...FIRST_DAY, daysElapsed: 2 })).toEqual({
       onPace: 1,
-      total: 1,
+      total: 2,
     });
   });
 });
 
 describe("DashboardHero goals on pace", () => {
-  const sport = (sportId: string, hasGoal: boolean): SportGoalData => ({
+  const sport = (sportId: string, hasGoal: boolean, currentValue = 1200): SportGoalData => ({
     sport: sportId,
     displayName: sportId,
     color: "#000",
-    // Past its whole target, so on pace on any day of the year.
-    currentValue: 1200,
+    // By default past its whole target, so on pace on any day of the year.
+    currentValue,
     hasGoal,
     targetGoal: hasGoal ? 1000 : 0,
     metricUnit: "mi",
@@ -68,10 +75,13 @@ describe("DashboardHero goals on pace", () => {
     impactGoalLabel: "",
   });
 
-  function renderHero(sportData: SportGoalData[]) {
+  function renderHero(
+    sportData: SportGoalData[],
+    yearContext = createYearContext(new Date().getFullYear())
+  ) {
     vi.mocked(useDashboardGoalData).mockReturnValue({
       sportData,
-      yearContext: createYearContext(new Date().getFullYear()),
+      yearContext,
       distanceUnit: "miles",
       isLoading: false,
       error: null,
@@ -87,6 +97,15 @@ describe("DashboardHero goals on pace", () => {
 
   it("shows the missing value, not 0/0, when no sport has a goal", () => {
     const value = renderHero([sport("cycling", false), sport("running", false)]);
+    expect(value).toHaveTextContent("none");
+    expect(value).not.toHaveTextContent("/");
+  });
+
+  it("shows the missing value, not 0/2, with nothing logged on 1 January", () => {
+    const value = renderHero([sport("cycling", true, 0), sport("running", true, 0)], {
+      ...createYearContext(new Date().getFullYear()),
+      daysElapsed: 1,
+    });
     expect(value).toHaveTextContent("none");
     expect(value).not.toHaveTextContent("/");
   });

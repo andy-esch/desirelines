@@ -122,6 +122,11 @@ export function getDaysInYear(year: number): number {
   return isLeapYear(year) ? 366 : 365;
 }
 
+/** "1 day", "2 days": the first and last days of the year count one elapsed or remaining. */
+export function formatDays(days: number): string {
+  return `${days} ${days === 1 ? "day" : "days"}`;
+}
+
 /**
  * How much of the year has elapsed, from 0 to 1, with today counted as elapsed: pacing
  * asks where you should stand by the end of today.

@@ -112,8 +112,7 @@ export function useCumulativeChartData({
 
   // 2. Metric calculations
   const totalDistanceTraveled = lastEntry?.y ?? 0;
-  const estimatedYearEnd =
-    distanceData.length === 0 ? 0 : estimateYearEndDistance(distanceData, year);
+  const estimatedYearEnd = estimateYearEndDistance(distanceData, year);
 
   // 3. Danger zone boundary (max achievable if sustaining danger-threshold pace)
   const { getThreshold } = useDangerThresholds();

@@ -60,6 +60,7 @@ export interface SportPageData {
   // Data
   chartData: DistanceEntry[];
   currentValue: number;
+  /** Year-end estimate at the current pace, in the active metric; 0 with nothing logged. */
   estimatedYearEnd: number;
   isLoading: boolean;
   error: Error | null;
@@ -75,10 +76,15 @@ export interface SportPageData {
 
   // Goals
   goals: Goals;
+  /**
+   * Year-end estimate at the current pace in the goals' own metric, whichever metric the page
+   * shows; 0 with nothing logged. Suggested and added goals start from it.
+   */
+  goalPaceEstimate: number;
   chartGoals: Goals;
   onGoalsChange: (goals: Goals) => Promise<void>;
   /**
-   * The goals shown are suggestions (this year's pace, or the sport's floor), with none saved
+   * The goals shown are suggestions (this year's pace, or starting goals), with none saved
    * for the sport and year. False while the goals load.
    */
   goalsSuggested: boolean;
@@ -185,8 +191,9 @@ export function useSportPageData(sport: string, year: number): SportPageData {
   );
 
   // Convert metrics to chart data format based on selected metric
-  const chartData: DistanceEntry[] =
-    metrics && sportInfo ? convertMetricsToChartData(metrics, activeMetric, userSettings) : [];
+  const toChartData = (metric: string): DistanceEntry[] =>
+    metrics && sportInfo ? convertMetricsToChartData(metrics, metric, userSettings) : [];
+  const chartData = toChartData(activeMetric);
 
   // Fetch prior year metrics (only when toggle is on)
   const { priorMetrics } = usePriorYearMetrics({
@@ -213,12 +220,15 @@ export function useSportPageData(sport: string, year: number): SportPageData {
   const isViewingPrimaryMetric = activeMetric === primaryMetric;
 
   // Calculate current values
-  const estimatedYearEnd =
-    chartData.length === 0
-      ? primaryMetricConfig.defaultGoalValue
-      : estimateYearEndDistance(chartData, year);
+  const estimatedYearEnd = estimateYearEndDistance(chartData, year);
 
-  const currentValue = chartData.length === 0 ? 0 : (chartData[chartData.length - 1]?.y ?? 0);
+  // Goals are in the primary metric, so their estimate can't come from the metric on show:
+  // a year's session count would otherwise be suggested as miles.
+  const goalPaceEstimate = isViewingPrimaryMetric
+    ? estimatedYearEnd
+    : estimateYearEndDistance(toChartData(primaryMetric), year);
+
+  const currentValue = chartData.at(-1)?.y ?? 0;
 
   // Capture mutable property accesses into stable locals for the React Compiler.
   // Without this, the compiler sees `userSettings.distanceUnit` and `sportInfo?.hasDistance`
@@ -239,13 +249,11 @@ export function useSportPageData(sport: string, year: number): SportPageData {
   const defaultGoalsForYear: GoalsForYear = useMemo(() => {
     const now = new Date().toISOString();
     const goalMetric = getPrimaryMetric(sport, sportConfig);
-    // generateDefaultGoals now stamps metric/createdAt/updatedAt itself, so the
-    // map below only converts display→storage units.
     const generatedGoals = generateDefaultGoals({
-      estimatedDistance: estimatedYearEnd,
+      paceEstimate: goalPaceEstimate,
       metric: goalMetric,
       granularity: roundingFactor,
-      minValue: defaultGoalValue,
+      startingValue: defaultGoalValue,
       now,
     });
     const ctx: GoalUnitContext = { hasDistance, isTime, distanceUnit };
@@ -256,7 +264,7 @@ export function useSportPageData(sport: string, year: number): SportPageData {
     };
     /* eslint-disable react-hooks/preserve-manual-memoization -- intentional: new Date() is impure, compiler can't auto-memoize */
   }, [
-    estimatedYearEnd,
+    goalPaceEstimate,
     roundingFactor,
     defaultGoalValue,
     hasDistance,
@@ -303,10 +311,8 @@ export function useSportPageData(sport: string, year: number): SportPageData {
     });
   }, [knownGoals, primaryMetric, sport, year]);
 
-  // Convert goals from storage units to display units for UI.
-  // Carries all proto fields through to the display layer so a later write
-  // doesn't need to re-derive metric/createdAt/updatedAt — closes the bolt-on
-  // gap from harden-user-config-goal-data-integrity #2.
+  // Convert goals from storage units to display units for UI. Every proto field comes
+  // along, so a later write has nothing to re-derive.
   const goalCtx: GoalUnitContext = { hasDistance, isTime, distanceUnit };
   const goals: Goals = knownGoals?.goals
     ? knownGoals.goals.map((g) => toDisplayGoal(g, goalCtx))
@@ -314,11 +320,9 @@ export function useSportPageData(sport: string, year: number): SportPageData {
 
   // Handle goals change: pure unit conversion. All proto metadata
   // (metric/createdAt/updatedAt) is already on each Goal — useGoalManager
-  // stamps it on creation and refreshes `updatedAt` on every mutation. This
-  // hook no longer fabricates fields, which means any code path that calls
-  // updateGoals with malformed data will surface the bug here (and via the
-  // write-side schema guard in UserConfigService) instead of silently
-  // persisting partial records.
+  // stamps it on creation and refreshes `updatedAt` on every mutation. Don't
+  // fill in missing fields here: malformed goals should fail the write-side
+  // schema guard, not be saved as partial records.
   const handleGoalsChange = async (newGoals: Goals) => {
     // Untouched goals keep their stored values (see toStoredGoals). Every account section
     // is canonical: the last legacy ones were stamped before the migration was retired.
@@ -355,6 +359,7 @@ export function useSportPageData(sport: string, year: number): SportPageData {
     unit: metricUnit,
     primaryMetric,
     goals,
+    goalPaceEstimate,
     chartGoals: isViewingPrimaryMetric ? goals : [],
     onGoalsChange: handleGoalsChange,
     goalsSuggested: !goalsLoading && goalsError === null && !goalsSaved,

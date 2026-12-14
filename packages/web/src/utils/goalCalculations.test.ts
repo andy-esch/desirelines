@@ -19,7 +19,7 @@ import { testGoals } from "./goalTestFixtures";
 import type { DistanceEntry } from "../types/activity";
 
 const FIXTURE_NOW = "2025-01-01T00:00:00.000Z";
-const defaultOpts = { metric: "distance_meters", now: FIXTURE_NOW };
+const defaultOpts = { metric: "distance_meters", startingValue: 2500, now: FIXTURE_NOW };
 
 describe("calculateDesireLine", () => {
   it("generates straight line from 0 to target", () => {
@@ -123,7 +123,7 @@ describe("estimateYearEndDistance", () => {
 describe("generateDefaultGoals", () => {
   it("generates 3 goals with 100-mile granularity", () => {
     const goals = generateDefaultGoals({
-      estimatedDistance: 2650,
+      paceEstimate: 2650,
       granularity: 100,
       ...defaultOpts,
     });
@@ -139,7 +139,7 @@ describe("generateDefaultGoals", () => {
 
   it("handles exact multiples of 100", () => {
     const goals = generateDefaultGoals({
-      estimatedDistance: 2500,
+      paceEstimate: 2500,
       granularity: 100,
       ...defaultOpts,
     });
@@ -150,7 +150,7 @@ describe("generateDefaultGoals", () => {
 
   it("supports custom granularity", () => {
     const goals = generateDefaultGoals({
-      estimatedDistance: 2650,
+      paceEstimate: 2650,
       granularity: 1000,
       ...defaultOpts,
     });
@@ -161,7 +161,7 @@ describe("generateDefaultGoals", () => {
   });
 
   it("ensures all goals are unique and > 0 for small estimates", () => {
-    const goals = generateDefaultGoals({ estimatedDistance: 50, granularity: 100, ...defaultOpts });
+    const goals = generateDefaultGoals({ paceEstimate: 50, granularity: 100, ...defaultOpts });
     // Rounds up to 100. Instead of 0 for conservative (which is invalid),
     // uses half-granularity (50) to ensure all goals are unique and > 0
     expect(goals[0]?.value).toBe(50);
@@ -177,39 +177,49 @@ describe("generateDefaultGoals", () => {
     expect(new Set(values).size).toBe(values.length);
   });
 
-  it("uses minValue to ensure meaningful goals when no data exists", () => {
-    // Simulates cycling with no data: estimatedDistance=0, granularity=100, minValue=2500
+  it("starts from startingValue when nothing has been logged", () => {
+    // Simulates cycling with no data: paceEstimate=0, granularity=100, startingValue=2500
     const cyclingGoals = generateDefaultGoals({
-      estimatedDistance: 0,
-      granularity: 100,
-      minValue: 2500,
       ...defaultOpts,
+      paceEstimate: 0,
+      granularity: 100,
+      startingValue: 2500,
     });
     expect(cyclingGoals[0]?.value).toBe(2400); // Conservative
     expect(cyclingGoals[1]?.value).toBe(2500); // Target
     expect(cyclingGoals[2]?.value).toBe(2600); // Stretch
 
-    // Simulates yoga with no data: estimatedDistance=0, granularity=10, minValue=100
+    // Simulates yoga with no data: paceEstimate=0, granularity=10, startingValue=100
     const yogaGoals = generateDefaultGoals({
-      estimatedDistance: 0,
-      granularity: 10,
-      minValue: 100,
       ...defaultOpts,
+      paceEstimate: 0,
+      granularity: 10,
+      startingValue: 100,
     });
     expect(yogaGoals[0]?.value).toBe(90); // Conservative
     expect(yogaGoals[1]?.value).toBe(100); // Target
     expect(yogaGoals[2]?.value).toBe(110); // Stretch
 
-    // Simulates running with no data: estimatedDistance=0, granularity=10, minValue=1000
+    // Simulates running with no data: paceEstimate=0, granularity=10, startingValue=1000
     const runningGoals = generateDefaultGoals({
-      estimatedDistance: 0,
-      granularity: 10,
-      minValue: 1000,
       ...defaultOpts,
+      paceEstimate: 0,
+      granularity: 10,
+      startingValue: 1000,
     });
     expect(runningGoals[0]?.value).toBe(990); // Conservative
     expect(runningGoals[1]?.value).toBe(1000); // Target
     expect(runningGoals[2]?.value).toBe(1010); // Stretch
+  });
+
+  it("follows a pace below startingValue, which isn't a minimum", () => {
+    const values = (paceEstimate: number, granularity: number, startingValue: number) =>
+      generateDefaultGoals({ ...defaultOpts, paceEstimate, granularity, startingValue }).map(
+        (g) => g.value
+      );
+    // A runner on pace for 800, and a cyclist on pace for 1,500.
+    expect(values(800, 10, 1000)).toEqual([790, 800, 810]);
+    expect(values(1500, 100, 2500)).toEqual([1400, 1500, 1600]);
   });
 
   it("stamps every required proto field on each goal", () => {
@@ -217,7 +227,7 @@ describe("generateDefaultGoals", () => {
     // GoalControls writes to Firestore. Pin every field so no future code path
     // can sneak a partial goal through this constructor.
     const goals = generateDefaultGoals({
-      estimatedDistance: 1000,
+      paceEstimate: 1000,
       granularity: 100,
       ...defaultOpts,
     });
@@ -233,10 +243,10 @@ describe("generateDefaultGoals", () => {
 
   it("respects the provided metric for sport-specific defaults", () => {
     const goals = generateDefaultGoals({
-      estimatedDistance: 100,
+      ...defaultOpts,
+      paceEstimate: 100,
       granularity: 10,
       metric: "time_minutes",
-      now: FIXTURE_NOW,
     });
     goals.forEach((goal) => {
       expect(goal.metric).toBe("time_minutes");

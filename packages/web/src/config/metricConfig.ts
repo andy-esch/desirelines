@@ -14,9 +14,9 @@
  * - User preferences (units) are applied at runtime
  * - Chart intervals scale based on data ranges
  *
- * @see GoalControls - Uses incrementSize, roundingFactor
+ * @see useGoalManager - Uses goalIncrement, roundingFactor, defaultGoalValue
  * @see CumulativeMetricsChart - Uses chartIntervalThresholds
- * @see SportPage - Uses defaultGoalValue
+ * @see useSportPageData - Uses roundingFactor, defaultGoalValue
  */
 
 import type { MetricUnit, UserSettings } from "../utils/units";
@@ -56,7 +56,7 @@ export interface MetricConfig {
   goalIncrement: number;
   /** Rounding factor for goal values */
   roundingFactor: number;
-  /** Default goal value when no data exists */
+  /** Target goal to suggest with nothing logged; a pace below it is followed instead */
   defaultGoalValue: number;
   /** Thresholds for Y-axis interval calculation */
   chartIntervalThresholds: IntervalThreshold[];

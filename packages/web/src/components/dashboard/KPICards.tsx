@@ -4,7 +4,7 @@ import { LoadingValue } from "../theme/LoadingValue";
 import { MissingValue } from "../theme/MissingValue";
 import { StatRow } from "../theme/Stat";
 import type { MetricUnit } from "../../utils/units";
-import type { YearContext } from "../../utils/yearContext";
+import { formatDays, type YearContext } from "../../utils/yearContext";
 import { getMetricDisplayLabel } from "../../config/metricConfig";
 
 export interface KPICardsProps {
@@ -86,13 +86,13 @@ function KPICards({
     if (!hasData) {
       const yearStatus = yearContext.isPastYear
         ? `${yearContext.year} complete · No data available`
-        : `${yearContext.daysElapsed} days elapsed · No data available`;
+        : `${formatDays(yearContext.daysElapsed)} elapsed · No data available`;
       return <>{yearStatus}</>;
     }
 
     const yearStatus = yearContext.isPastYear
       ? `${yearContext.year} complete`
-      : `${yearContext.daysElapsed} days elapsed`;
+      : `${formatDays(yearContext.daysElapsed)} elapsed`;
 
     return (
       <>
@@ -137,10 +137,10 @@ function KPICards({
     if (yearContext.isFutureYear) return "Future year";
 
     if (paceNeededForNextGoal > 0) {
-      return `${unit} / day · ${yearContext.daysRemaining} days left`;
+      return `${unit} / day · ${formatDays(yearContext.daysRemaining)} left`;
     }
 
-    return `${yearContext.daysRemaining} days remaining`;
+    return `${formatDays(yearContext.daysRemaining)} remaining`;
   };
 
   return (

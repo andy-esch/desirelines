@@ -35,6 +35,7 @@ const stubData = {
   retry: mockRetry,
   unit: "km" as const,
   goals: [],
+  goalPaceEstimate: 1000,
   chartGoals: [],
   onGoalsChange: mockOnGoalsChange,
   isGoalsSaving: false,

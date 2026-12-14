@@ -82,10 +82,6 @@ vi.mock("../utils/sportConfig", () => ({
   isTimeSport: () => false,
 }));
 
-vi.mock("../config/metricConfig", () => ({
-  getMetricConfig: () => ({ defaultGoalValue: 1000 }),
-}));
-
 vi.mock("../utils/units", () => ({
   getUserSettings: () => ({ distanceUnit: "miles", elevationUnit: "feet" }),
   getDisplayUnitForMetric: (metric: string, settings: { distanceUnit: string }) => {

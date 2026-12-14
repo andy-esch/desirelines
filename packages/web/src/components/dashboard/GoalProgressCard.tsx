@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useDashboardGoalData, type SportGoalData } from "../../hooks/useDashboardGoalData";
-import { PACE_THRESHOLDS } from "../../utils/goalCalculations";
+import { getGoalPaceToday, getGoalStatus, GOAL_STATUS_LABELS } from "../../utils/goalStatus";
 import { formatMetricDisplayValue } from "../../utils/units";
 import { getDaysInYear, getYearElapsedShare, type YearContext } from "../../utils/yearContext";
 import Skeleton, { SkeletonRegion } from "../Skeleton";
@@ -86,20 +86,6 @@ function SportProgressRow({ sport, yearContext }: SportProgressRowProps) {
     return <NoGoalRow sport={sport} year={yearContext.year} />;
   }
 
-  const { label: status, delta } = getStatusForDashboard(
-    sport.currentValue,
-    sport.targetGoal,
-    yearContext
-  );
-
-  // Natural phrasing: "43.3 mi ahead" / "On track" / "10.8 mi behind"
-  let statusDisplay: ReactNode = status ?? <MissingValue />;
-  if (delta !== null && status !== "On Track") {
-    const formatted = formatMetricDisplayValue(Math.abs(delta), sport.metricType, sport.metricUnit);
-    const direction = delta >= 0 ? "ahead" : "behind";
-    statusDisplay = `${formatted} ${direction}`;
-  }
-
   const current = formatMetricDisplayValue(sport.currentValue, sport.metricType, sport.metricUnit);
   const target = formatMetricDisplayValue(sport.targetGoal, sport.metricType, sport.metricUnit);
 
@@ -114,7 +100,7 @@ function SportProgressRow({ sport, yearContext }: SportProgressRowProps) {
           {sport.displayName}
         </Link>
         <span className="text-(length:--status-size) tracking-(--status-tracking) [text-transform:var(--status-case)] text-subtle-text">
-          {statusDisplay}
+          {paceText(sport, yearContext)}
         </span>
       </div>
       <Meter
@@ -128,6 +114,19 @@ function SportProgressRow({ sport, yearContext }: SportProgressRowProps) {
       </span>
     </div>
   );
+}
+
+/** "43.3 mi ahead", "On Track" or "10.8 mi behind"; the missing value with no pace to judge. */
+function paceText(sport: SportGoalData, yearContext: YearContext): ReactNode {
+  const status = getGoalStatus(sport.currentValue, sport.targetGoal, yearContext);
+  if (status === null) return <MissingValue />;
+  if (status === "achieved" || status === "on-track" || status === "not-met") {
+    return GOAL_STATUS_LABELS[status];
+  }
+
+  const fromPace = Math.abs(sport.currentValue - getGoalPaceToday(sport.targetGoal, yearContext));
+  const distance = formatMetricDisplayValue(fromPace, sport.metricType, sport.metricUnit);
+  return `${distance} ${status === "ahead" ? "ahead" : "behind"}`;
 }
 
 /**
@@ -174,40 +173,4 @@ function GoalTrackLegend({ showPace }: { showPace: boolean }) {
       )}
     </div>
   );
-}
-
-interface DashboardStatus {
-  /**
-   * Null with nothing logged before any of the year has elapsed, when there's no pace to
-   * judge yet. Not on the year's first day: that day counts as elapsed, so nothing logged by
-   * then is behind.
-   */
-  label: string | null;
-  /** Delta between current value and prorated goal (positive = ahead, negative = behind). null when no delta applies. */
-  delta: number | null;
-}
-
-export function getStatusForDashboard(
-  currentValue: number,
-  targetGoal: number,
-  yearContext: Pick<YearContext, "year" | "daysElapsed" | "isPastYear">
-): DashboardStatus {
-  const progress = targetGoal > 0 ? (currentValue / targetGoal) * 100 : 0;
-
-  if (yearContext.isPastYear) {
-    return { label: progress >= 100 ? "Achieved" : "Not Met", delta: null };
-  }
-
-  if (progress >= 100) return { label: "Achieved", delta: null };
-
-  // Calculate pace ratio: actual vs expected at this point
-  const proratedGoal = targetGoal * getYearElapsedShare(yearContext);
-  if (proratedGoal === 0) return { label: currentValue > 0 ? "Ahead" : null, delta: null };
-  const paceRatio = currentValue / proratedGoal;
-  const delta = currentValue - proratedGoal;
-
-  if (paceRatio >= PACE_THRESHOLDS.AHEAD) return { label: "Ahead", delta };
-  if (paceRatio >= PACE_THRESHOLDS.ON_TRACK) return { label: "On Track", delta };
-  if (paceRatio >= PACE_THRESHOLDS.SLIGHTLY_BEHIND) return { label: "Slightly Behind", delta };
-  return { label: "Behind", delta };
 }

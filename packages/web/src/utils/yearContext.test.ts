@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getDaysInYear, getYearElapsedShare } from "./yearContext";
+import { formatDays, getDaysInYear, getYearElapsedShare } from "./yearContext";
 
 describe("getDaysInYear", () => {
   it.each([
@@ -30,5 +30,15 @@ describe("getYearElapsedShare", () => {
     expect(getYearElapsedShare({ year: 2026, daysElapsed: 365 })).toBe(1);
     // A past year's context reports every day elapsed; the share never exceeds 1.
     expect(getYearElapsedShare({ year: 2026, daysElapsed: 400 })).toBe(1);
+  });
+});
+
+describe("formatDays", () => {
+  it.each([
+    [0, "0 days"],
+    [1, "1 day"],
+    [2, "2 days"],
+  ])("reads %i as %s", (days, expected) => {
+    expect(formatDays(days)).toBe(expected);
   });
 });

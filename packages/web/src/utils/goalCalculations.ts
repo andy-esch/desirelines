@@ -118,19 +118,6 @@ function dayOfYearToDateString(year: number, dayOfYear: number): string {
 }
 
 /**
- * Pace ratio thresholds for determining goal status.
- * paceRatio = currentValue / proratedGoal (where 1.0 = exactly on pace).
- *
- * Used by GoalSummaryTable (sport page) and GoalProgressCard (dashboard).
- */
-export const PACE_THRESHOLDS = {
-  AHEAD: 1.1,
-  ON_TRACK: 0.9,
-  SLIGHTLY_BEHIND: 0.75,
-  BEHIND: 0.5,
-} as const;
-
-/**
  * Extract the target goal value from a list of goal entries.
  * Prefers the goal labeled "Target", falls back to the middle value when sorted.
  * Returns null if the array is empty.
@@ -286,54 +273,48 @@ export function estimateYearEndDistance(
   return (currentDistance / daysElapsed) * daysInYear;
 }
 
-/**
- * Every input to `generateDefaultGoals`: the estimate to build from, the sport
- * context, the rounding knobs, and an injectable clock for tests.
- *
- * One object rather than positional args because the required sport context
- * used to sit behind two optionals, so callers wrote
- * `generateDefaultGoals(estimate, undefined, undefined, { metric })` to reach
- * it — and that shape is how goals once silently reset to cycling-shaped
- * defaults on every sport. Named fields make the sport context impossible to
- * skip past.
- */
-export interface GenerateDefaultGoalsOptions {
-  /** Estimated year-end distance/value, in display units. */
-  estimatedDistance: number;
-  /** Sport metric key (e.g. "distance_meters", "time_minutes"). Required. */
+/** What a suggested goal is built from. All of it is the sport's own, so none has a default. */
+export interface SuggestedGoalOptions {
+  /** Year-end estimate at the current pace, in the goals' display units; 0 with nothing logged. */
+  paceEstimate: number;
+  /** The target with nothing logged, when there's no pace to follow. It isn't a minimum: a
+   *  pace below it is followed. */
+  startingValue: number;
+  /** Rounding increment for the suggested value. */
+  granularity: number;
+}
+
+/** The goal value to suggest: the pace estimate, or else the starting value, rounded up. */
+export function suggestGoalValue({
+  paceEstimate,
+  startingValue,
+  granularity,
+}: SuggestedGoalOptions): number {
+  const base = paceEstimate > 0 ? paceEstimate : startingValue;
+  return Math.ceil(base / granularity) * granularity;
+}
+
+export interface GenerateDefaultGoalsOptions extends SuggestedGoalOptions {
+  /** Sport metric key (e.g. "distance_meters", "time_minutes"). */
   metric: string;
-  /** Rounding increment for the generated goals. */
-  granularity?: number;
-  /** Minimum base value, so a sport with no data still gets meaningful goals
-   *  rather than 0/0/granularity. Defaults to `granularity`. */
-  minValue?: number;
   /** ISO timestamp to stamp on createdAt/updatedAt. Defaults to wall clock; injectable for tests. */
   now?: string;
 }
 
 /**
- * Helper: Generate default goals based on estimated year-end distance.
+ * Generate the three goals suggested while none are saved: the suggested value as the Target,
+ * with a step below it (Conservative) and above it (Stretch).
  *
- * Returns 3 default goals (Conservative, Target, Stretch), all guaranteed to be
- * greater than 0 and unique. Every goal carries full proto metadata (`metric`,
- * `createdAt`, `updatedAt`) so the result can be written to Firestore without
- * further enrichment.
- *
- * See `GenerateDefaultGoalsOptions` for the inputs.
+ * All three are greater than 0 and unique, and carry full proto metadata (`metric`,
+ * `createdAt`, `updatedAt`), so they can be saved as they are.
  */
 export function generateDefaultGoals({
-  estimatedDistance,
   metric,
-  granularity = 100,
-  minValue,
   now,
+  ...suggestion
 }: GenerateDefaultGoalsOptions): Goals {
-  // Ensure we have a meaningful base value for goal generation
-  // minValue prevents meaningless goals (like 0, 0, 100) when there's no data
-  const effectiveMin = minValue ?? granularity;
-  const effectiveDistance = Math.max(estimatedDistance, effectiveMin);
-
-  const rounded = Math.ceil(effectiveDistance / granularity) * granularity;
+  const { granularity } = suggestion;
+  const rounded = suggestGoalValue(suggestion);
 
   // Conservative goal: one step below target
   // Edge case: if rounded equals granularity, use half-granularity to keep goals unique
