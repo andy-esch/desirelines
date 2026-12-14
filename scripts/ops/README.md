@@ -50,6 +50,26 @@ removes its fixture rows. It skips unrelated deliveries and leaves them
 unacknowledged. After an interruption, the printed fixture and job IDs can
 help locate residual rows or deliveries.
 
+## Analytics cutover gate
+
+Drain and detach direct BigQuery subscriptions for the source and copy. Keep
+writers paused. Set `@@max_staleness_override = INTERVAL 7 DAY` in the BigQuery
+script that copies the applied rows with `INSERT ... SELECT`. Then run
+`just bq-guarded-cutover-check evidence.json prod`. The copy must match both
+the applied and fresh source reads. Keep the evidence JSON in a protected local
+file. The check needs permission to list project subscriptions.
+
+| Field | Required evidence |
+| --- | --- |
+| `capture_start`, `capture_end` | Inclusive start and exclusive end in UTC. |
+| `observed_publications` | Independently verified publication count for the window. |
+| `native_delivered_through`, `native_apply_watermark` | UTC delivery upper bound and exact frozen [apply watermark](https://docs.cloud.google.com/bigquery/docs/change-data-capture#monitor-table-upsert-operation-progress) from the past seven days. |
+| `receipts` | Per-message `message_id`, UTC `published_at`, and `disposition` (`applied`, `pending`, `hold`). Include decoded `id`, `subject`, `uid`, `generation`, `seq`, and `op` for applied and pending messages. IDs and subjects are decimal strings. |
+
+Seed the highest reviewed applied sequence per activity, including deletes.
+Keep pending events queued and reconcile holds before rerunning the check.
+Retain the check summary for the handoff.
+
 ## Related
 
 - [Bootstrap Guide](../../docs/guides/bootstrap.md) - Full environment setup walkthrough
