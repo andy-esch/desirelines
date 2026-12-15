@@ -12,8 +12,8 @@ import {
   type Preferences,
 } from "../services/userConfigService";
 
-// The page's goals run for real here, from the year's metrics to the goals and their statuses
-// on screen; SportPage.test.tsx stubs them out.
+// The page's goals and pace chart run for real here, from the year's metrics to what's on
+// screen; SportPage.test.tsx stubs them out.
 
 let metrics: MetricsEntry[] = [];
 /** The goals saved for the sport and year; with none, the page suggests some. */
@@ -260,7 +260,7 @@ describe("SportPage saved goals with another metric on show", () => {
   });
 
   it.each([
-    ["none", (entry: MetricsEntry) => entry],
+    ["no elevation climbed", (entry: MetricsEntry) => entry],
     ["no elevation recorded at all", ({ elevation: _, ...entry }: MetricsEntry) => entry],
   ])("keeps the goals and doesn't claim an empty year with %s", async (_, entry) => {
     saved = savedGoals(goal(1500 * METERS_PER_MILE, "Base", "distance_meters"));

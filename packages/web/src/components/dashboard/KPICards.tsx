@@ -31,7 +31,7 @@ export interface KPICardsProps {
   paceNeededForNextGoal: number;
   /** Optional momentum indicator component */
   momentumIndicator?: React.ReactNode;
-  /** Unit label (e.g., "mi", "km", "sessions") */
+  /** The current value's unit, which follows the metric on show. */
   unit?: MetricUnit;
   /** Active metric ID (e.g., "distance_meters", "time_minutes"). Drives title text. */
   metric?: string | undefined;
@@ -74,9 +74,8 @@ function KPICards({
   const hasData = !isLoading && currentValue > 0;
   const hasGoalData = !isLoading && goalCurrentValue > 0;
 
-  // Helper functions for cleaner rendering — all branch on whether there's data
-  // first to separate loading/empty state from data display logic. Loading keeps
-  // its placeholder; no data is a missing value.
+  // Each card's text branches on its data first: loading keeps a placeholder, and no data is
+  // a missing value.
   const noValue = isLoading ? <LoadingValue /> : <MissingValue />;
   const getCurrentValueDisplay = () => {
     if (!hasData) return noValue;

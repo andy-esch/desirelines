@@ -73,6 +73,7 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
   const estimatedYearEnd = estimateYearEndDistance(chartData, currentYear);
 
   const currentValue = chartData.at(-1)?.y ?? 0;
+  const hasActivities = (metrics?.at(-1)?.activities ?? 0) > 0;
 
   // Goals management: the demo's own, through the config store (`useGoals`), which the
   // account never reads. They're stored *canonical* (meters for distance, minutes for
@@ -178,7 +179,7 @@ export default function DemoSportPage({ sport, year }: DemoSportPageProps) {
         currentYear={currentYear}
         yearContext={yearContext}
         chartData={chartData}
-        hasActivities={(metrics?.at(-1)?.activities ?? 0) > 0}
+        hasActivities={hasActivities}
         currentValue={currentValue}
         estimatedYearEnd={estimatedYearEnd}
         isLoading={isLoading || goalsLoading}

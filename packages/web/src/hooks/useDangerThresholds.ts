@@ -3,8 +3,8 @@
  * user's preferred display units.
  *
  * Source of truth is `sportCategories[sport].dangerPace` in sport_types.json
- * (returned by the public /sports/config endpoint). When not present the hook
- * returns Infinity, which the UI treats as "no ceiling".
+ * (returned by the public /sports/config endpoint). With none, or for a metric
+ * it doesn't measure, the hook returns Infinity, which the UI treats as "no ceiling".
  */
 import type { DangerPace } from "../api/activities";
 import {
@@ -35,8 +35,8 @@ export function useDangerThresholds() {
   const { distanceUnit, elevationUnit } = useUnitSettings();
 
   /**
-   * The sport's ceiling per day. Give the `metric` it's compared with unless that's the
-   * sport's goals: a ceiling in miles says nothing about feet climbed, so there's none.
+   * The sport's ceiling per day, for data in `metric`: a ceiling in miles has nothing to say
+   * about feet climbed. Leave `metric` out for goals, which are in the ceiling's metric.
    */
   const getThreshold = (sport: string, metric?: string): number => {
     const pace = sportConfig?.sportCategories?.[sport]?.dangerPace;

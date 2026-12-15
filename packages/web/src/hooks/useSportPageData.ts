@@ -221,7 +221,7 @@ export function useSportPageData(sport: string, year: number): SportPageData {
   // For goals, always use the sport's primary metric config
   const primaryMetricConfig = getMetricConfig(sport, sportConfig);
 
-  // Check if we're viewing the primary metric (for goal visibility)
+  // The goals' metric is on show: the charts draw the goals, and the goals' figures are the page's.
   const isViewingPrimaryMetric = activeMetric === primaryMetric;
 
   // Calculate current values
@@ -230,7 +230,7 @@ export function useSportPageData(sport: string, year: number): SportPageData {
   const currentValue = chartData.at(-1)?.y ?? 0;
   const hasActivities = (metrics?.at(-1)?.activities ?? 0) > 0;
 
-  // The same for the goals, in their own metric: a year's session count isn't miles.
+  // The goals' figures come from their own metric: a year's session count isn't miles.
   const goalChartData = isViewingPrimaryMetric ? chartData : toChartData(primaryMetric);
   const goalPaceEstimate = estimateYearEndDistance(goalChartData, year);
   const goalCurrentValue = goalChartData.at(-1)?.y ?? 0;
