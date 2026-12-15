@@ -95,6 +95,18 @@ variable "enable_guarded_analytics_staging" {
   nullable    = false
 }
 
+variable "deletion_service_bigquery_access" {
+  description = "Legacy purge IAM scope. Use dataset for existing access, overlap to add grants on the three existing purge tables, then tables after verifying those grants."
+  type        = string
+  default     = "dataset"
+  nullable    = false
+
+  validation {
+    condition     = contains(["dataset", "overlap", "tables"], var.deletion_service_bigquery_access)
+    error_message = "Deletion service BigQuery access must be dataset, overlap, or tables."
+  }
+}
+
 # Deployment version tracking for code provenance and observability
 variable "deployment_version" {
   description = "Desired application version for observability and tag-based Cloud Run image fallback. Hosted releases use a full git commit SHA; image_digests select the deployed bytes. This value alone does not verify image provenance."

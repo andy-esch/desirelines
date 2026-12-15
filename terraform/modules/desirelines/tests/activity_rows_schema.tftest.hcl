@@ -185,6 +185,14 @@ run "prod_preserves_deployed_schema" {
     )
     error_message = "Production must explicitly opt in to guarded analytics staging."
   }
+
+  assert {
+    condition = (
+      length(google_bigquery_dataset_iam_member.deletion_service_data_editor) == 1 &&
+      length(google_bigquery_table_iam_member.deletion_service_data_editor) == 0
+    )
+    error_message = "Retain the legacy grant until the environment opts in to table IAM."
+  }
 }
 
 run "prod_stages_guarded_analytics_without_switching_writers" {
@@ -238,5 +246,53 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
       length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
     )
     error_message = "Production staging needs the scoped writer, with neither of the dev fixture grants."
+  }
+}
+
+run "deletion_iam_overlap_keeps_the_dataset_grant" {
+  command = plan
+  variables {
+    deletion_service_bigquery_access = "overlap"
+  }
+
+  assert {
+    condition = (
+      length(google_bigquery_dataset_iam_member.deletion_service_data_editor) == 1 &&
+      length(google_bigquery_table_iam_member.deletion_service_data_editor) == 3
+    )
+    error_message = "Stage the table grants before revoking dataset-wide access."
+  }
+}
+
+run "deletion_iam_tables_only_excludes_guarded_tables" {
+  command = plan
+  variables {
+    environment                      = "prod"
+    enable_guarded_analytics_staging = true
+    deletion_service_bigquery_access = "tables"
+  }
+
+  override_resource {
+    target          = google_service_account.deletion_service
+    override_during = plan
+    values = {
+      email = "deletion-service@desirelines-test.iam.gserviceaccount.com"
+      name  = "projects/desirelines-test/serviceAccounts/deletion-service@desirelines-test.iam.gserviceaccount.com"
+    }
+  }
+
+  assert {
+    condition = (
+      length(google_bigquery_dataset_iam_member.deletion_service_data_editor) == 0 &&
+      google_project_iam_member.deletion_service_bigquery_job_user.role == "roles/bigquery.jobUser" &&
+      toset([for grant in google_bigquery_table_iam_member.deletion_service_data_editor : grant.table_id]) == toset([
+        "activities", "activities_staging", "activities_live"
+      ]) &&
+      alltrue([for grant in google_bigquery_table_iam_member.deletion_service_data_editor :
+        grant.dataset_id == "desirelines" && grant.role == "roles/bigquery.dataEditor" &&
+        grant.member == "serviceAccount:${google_service_account.deletion_service.email}"
+      ])
+    )
+    error_message = "The deletion service should retain job creation and direct editor grants on exactly its purge tables."
   }
 }

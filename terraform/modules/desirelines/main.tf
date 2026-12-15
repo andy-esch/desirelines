@@ -669,9 +669,30 @@ resource "google_project_iam_member" "deletion_service_firestore" {
   member  = "serviceAccount:${google_service_account.deletion_service.email}"
 }
 
-# Deletion service needs BigQuery dataEditor for DML DELETE operations
+# Keep the current grant during the table IAM rollout. The legacy tables are
+# deliberately unmanaged. See docs/guides/deauthorization-cleanup.md.
 resource "google_bigquery_dataset_iam_member" "deletion_service_data_editor" {
+  count = var.deletion_service_bigquery_access == "tables" ? 0 : 1
+
   dataset_id = google_bigquery_dataset.activities_dataset.dataset_id
+  role       = "roles/bigquery.dataEditor"
+  member     = "serviceAccount:${google_service_account.deletion_service.email}"
+}
+
+moved {
+  from = google_bigquery_dataset_iam_member.deletion_service_data_editor
+  to   = google_bigquery_dataset_iam_member.deletion_service_data_editor[0]
+}
+
+resource "google_bigquery_table_iam_member" "deletion_service_data_editor" {
+  for_each = var.deletion_service_bigquery_access == "dataset" ? {} : {
+    activities         = "activities"
+    activities_staging = "activities_staging"
+    activities_live    = google_bigquery_table.activities_live.table_id
+  }
+
+  dataset_id = google_bigquery_dataset.activities_dataset.dataset_id
+  table_id   = each.value
   role       = "roles/bigquery.dataEditor"
   member     = "serviceAccount:${google_service_account.deletion_service.email}"
 }

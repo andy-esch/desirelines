@@ -49,6 +49,14 @@ V1 remains usable after registry removal, including when a store fails or an
 ACK is lost. Desirelines targets cleanup within 48 hours of revocation. See
 [Strava's API Policy §7.4](https://www.strava.com/legal/api_policy).
 
+### BigQuery purge grants
+
+Set `deletion_service_bigquery_access` to `overlap` and verify the direct
+Data Editor grants on all three [purge targets](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py).
+Then apply `tables` to revoke dataset-wide access. Verify the deletion identity
+can still read and update the purge tables and cannot update the guarded tables
+before loading the production copy. Use IAM checks for this verification.
+
 ### Generation-aware delivery
 
 V2 requires a complete registry pair with the captured generation or a matching
