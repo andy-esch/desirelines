@@ -6,6 +6,7 @@ function itself is exercised indirectly by every test in this suite via the
 shared conftest.
 """
 
+from collections.abc import Mapping
 import logging
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +14,7 @@ import pytest
 
 import stravapipe.shared.logging as logging_module
 from stravapipe.shared.logging import (
+    JsonFieldsAdapter,
     _parse_log_level,
     log_best_effort,
     setup_logging,
@@ -25,6 +27,52 @@ def test_log_best_effort_swallows_observability_failure():
     log_best_effort(callback)
 
     callback.assert_called_once_with()
+
+
+class TestJsonFieldsAdapter:
+    @staticmethod
+    def _json_fields(extra: Mapping[str, object]) -> dict[str, object]:
+        adapter = JsonFieldsAdapter(logging.getLogger("test"), {})
+        _, kwargs = adapter.process("msg", {"extra": extra})
+        return kwargs["extra"]["json_fields"]
+
+    def test_writes_strava_ids_as_strings(self):
+        # 2^53 + 1: the smallest integer a double can't hold, so a JSON number would round it.
+        fields = self._json_fields(
+            {
+                "external_id": 2**53 + 1,
+                "object_id": 7,
+                "owner_id": 8,
+                "athlete_id": 9,
+                "external_owner_id": 10,
+            }
+        )
+        assert fields == {
+            "external_id": "9007199254740993",
+            "object_id": "7",
+            "owner_id": "8",
+            "athlete_id": "9",
+            "external_owner_id": "10",
+        }
+
+    def test_leaves_other_values_alone(self):
+        extra = {
+            "external_id": None,
+            "athlete_id": "12345",
+            "attempt": 3,
+            "has_private_update": True,
+        }
+        assert self._json_fields(extra) == extra
+
+    def test_leaves_the_callers_dict_unchanged(self):
+        extra: dict[str, object] = {"external_id": 2**53 + 1}
+        # CorrelationFilter adds its fields to json_fields in place.
+        self._json_fields(extra)["correlation_id"] = "abc"
+        assert extra == {"external_id": 2**53 + 1}
+
+    def test_passes_kwargs_without_extra_through(self):
+        adapter = JsonFieldsAdapter(logging.getLogger("test"), {})
+        assert adapter.process("msg", {"exc_info": True}) == ("msg", {"exc_info": True})
 
 
 class TestParseLogLevel:

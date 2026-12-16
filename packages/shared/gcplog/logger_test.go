@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 )
 
@@ -89,6 +90,38 @@ func TestGCPSeverityMapping(t *testing.T) {
 				t.Errorf("severity = %v, want %q", output["severity"], tt.expected)
 			}
 		})
+	}
+}
+
+func TestStravaIDsLoggedAsStrings(t *testing.T) {
+	// 2^53 + 1: the smallest integer a double can't hold, so a JSON number would round it.
+	const id int64 = 9007199254740993
+
+	var buf bytes.Buffer
+	logger := NewWithOptions(Options{Writer: &buf}).With("owner_id", id)
+	logger.Info("webhook",
+		"external_id", id,
+		"object_id", uint64(id),
+		"athlete_id", "12345",
+		"attempt", 3,
+		"source", "strava",
+		slog.Group("athlete", "external_owner_id", id),
+	)
+
+	// Check the raw text: decoding into `any` would round the number back.
+	out := buf.String()
+	for _, want := range []string{
+		`"owner_id":"9007199254740993"`,
+		`"external_id":"9007199254740993"`,
+		`"object_id":"9007199254740993"`,
+		`"athlete_id":"12345"`,
+		`"attempt":3`,
+		`"source":"strava"`,
+		`"athlete":{"external_owner_id":"9007199254740993"}`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log output lacks %s:\n%s", want, out)
+		}
 	}
 }
 
