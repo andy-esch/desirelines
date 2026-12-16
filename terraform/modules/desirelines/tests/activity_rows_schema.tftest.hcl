@@ -187,8 +187,11 @@ run "prod_preserves_deployed_schema" {
   }
 
   assert {
-    condition     = length(google_bigquery_table_iam_member.deletion_service_data_editor) == 0
-    error_message = "Direct grants require an explicit opt-in."
+    condition = (
+      length(google_bigquery_table_iam_member.deletion_service_data_editor) == 0 &&
+      one(google_bigquery_dataset_iam_member.deletion_service_data_editor).role == "roles/bigquery.dataEditor"
+    )
+    error_message = "The default keeps dataset access for the legacy purge."
   }
 }
 
@@ -246,7 +249,7 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
   }
 }
 
-run "stage_deletion_table_grants_alongside_dataset_grant" {
+run "scope_deletion_service_to_purge_tables" {
   command = plan
   variables {
     environment                                  = "prod"
@@ -265,7 +268,7 @@ run "stage_deletion_table_grants_alongside_dataset_grant" {
 
   assert {
     condition = (
-      google_bigquery_dataset_iam_member.deletion_service_data_editor.role == "roles/bigquery.dataEditor" &&
+      length(google_bigquery_dataset_iam_member.deletion_service_data_editor) == 0 &&
       google_project_iam_member.deletion_service_bigquery_job_user.role == "roles/bigquery.jobUser" &&
       toset([for grant in google_bigquery_table_iam_member.deletion_service_data_editor : grant.table_id]) == toset([
         "activities", "activities_staging", "activities_live"
@@ -275,6 +278,6 @@ run "stage_deletion_table_grants_alongside_dataset_grant" {
         grant.member == "serviceAccount:${google_service_account.deletion_service.email}"
       ])
     )
-    error_message = "Stage direct grants on exactly the purge tables and preserve the deletion service's existing access."
+    error_message = "Keep job submission and direct grants on exactly the three purge tables."
   }
 }

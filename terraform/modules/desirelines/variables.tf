@@ -96,7 +96,7 @@ variable "enable_guarded_analytics_staging" {
 }
 
 variable "stage_deletion_service_bigquery_table_grants" {
-  description = "Add direct Data Editor grants after confirming all three legacy purge tables exist."
+  description = "Limit deletion service Data Editor access to the three existing purge tables. Stage the direct grants before revoking dataset access."
   type        = bool
   default     = false
   nullable    = false
