@@ -9,7 +9,12 @@ import { SectionLabel } from "../theme/SectionLabel";
 import { useHeadingLevel } from "../theme/useHeadingLevel";
 import { type RouteFilterState, yearRange } from "../../utils/routeFilters";
 import type { RegionSummary } from "../../api/map";
-import { convertDistance, getDistanceLabel, type DistanceUnit } from "../../utils/units";
+import {
+  formatNumber,
+  convertDistance,
+  getDistanceLabel,
+  type DistanceUnit,
+} from "../../utils/units";
 import SportVisibilityHint from "../SportVisibilityHint";
 import { sportChipClass, sportChipStyle, SportChipDot } from "../sportChip";
 
@@ -241,7 +246,7 @@ export default function MapFilterControls({
                 {(value) => {
                   if (value == null || value === ALL_REGIONS) return "All regions";
                   const r = regionsSorted.find((x) => String(x.regionId) === String(value));
-                  return r ? `${r.name} (${r.activityCount.toLocaleString()})` : "All regions";
+                  return r ? `${r.name} (${formatNumber(r.activityCount)})` : "All regions";
                 }}
               </SelectValue>
             </SelectTrigger>
@@ -252,7 +257,7 @@ export default function MapFilterControls({
               <SelectItem value={ALL_REGIONS}>All regions</SelectItem>
               {regionsSorted.map((r) => (
                 <SelectItem key={r.regionId} value={String(r.regionId)}>
-                  {r.name} ({r.activityCount.toLocaleString()})
+                  {r.name} ({formatNumber(r.activityCount)})
                 </SelectItem>
               ))}
             </SelectContent>

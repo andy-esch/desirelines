@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { MapActivity } from "../../api/map";
-import { formatDistance, type DistanceUnit } from "../../utils/units";
+import { formatNumber, formatDistance, type DistanceUnit } from "../../utils/units";
 import { regionBreakdown } from "../../utils/mapInsights";
 import { BreakdownBarRow, breakdownBarPct } from "./BreakdownBarRow";
 import { InsightSection } from "./InsightSection";
@@ -77,7 +77,7 @@ export default function RegionBreakdownChart({
               value={
                 metric === "distance"
                   ? formatDistance(row.distanceMeters, distanceUnit)
-                  : row.count.toLocaleString()
+                  : formatNumber(row.count)
               }
               pct={breakdownBarPct(value, max)}
               isSelected={isSelected}

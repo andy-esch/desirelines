@@ -9,6 +9,7 @@ import { NextHeadingLevel } from "../theme/NextHeadingLevel";
 import { SectionLabel } from "../theme/SectionLabel";
 import { MAP_CHROME_STYLE } from "./mapChrome";
 import {
+  formatNumber,
   convertDistance,
   getDistanceLabel,
   formatMetricDisplayValue,
@@ -214,7 +215,7 @@ export default function MapFilterDrawer({
 
   const distanceLabel = getDistanceLabel(distanceUnit);
   const stats = {
-    count: totals.count.toLocaleString(),
+    count: formatNumber(totals.count),
     distance: formatMetricDisplayValue(
       convertDistance(totals.distanceMeters, distanceUnit),
       "distance",
@@ -433,7 +434,7 @@ export default function MapFilterDrawer({
                   {isLoading
                     ? "Loading your routes…"
                     : filteredOut
-                      ? `of ${totalCount.toLocaleString()} · filtered`
+                      ? `of ${formatNumber(totalCount)} · filtered`
                       : activeFilterCount > 0
                         ? "filtered"
                         : "this year"}

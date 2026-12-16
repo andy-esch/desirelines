@@ -278,7 +278,7 @@ function CumulativeChartPresenter({
   const goals = goalLines.map((gl, index) => goalLine(gl.goal, index));
   const average: ChartLine = {
     dataKey: "average",
-    name: `Average · est ${Math.round(estimatedYearEnd).toLocaleString()}`,
+    name: `Average · est ${formatNumber(estimatedYearEnd)}`,
     stroke: CHART_COLORS.AVERAGE_LINE,
     width: CHART_CONFIG.strokeWidth.goal,
     dash: averageDash,
@@ -437,7 +437,7 @@ function CumulativeChartPresenter({
                     cx={props.viewBox.x}
                     cy={props.viewBox.y}
                     color={achievement.goalColor}
-                    tooltip={`${achievement.goalLabel} achieved! (${achievement.goalValue.toLocaleString()} ${unitLabel})`}
+                    tooltip={`${achievement.goalLabel} achieved! (${formatNumber(achievement.goalValue)} ${unitLabel})`}
                   />
                 )}
               />

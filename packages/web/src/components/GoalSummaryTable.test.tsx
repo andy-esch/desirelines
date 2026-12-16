@@ -492,11 +492,11 @@ describe("GoalSummaryTable", () => {
         />
       );
 
+      // 887,655 feet to go over the 200 days left from 15 June.
       const row = container.querySelector("tbody tr");
       expect(row).toHaveTextContent("900,000 feet");
       expect(row).toHaveTextContent("887,655 feet");
-      expect(row).toHaveTextContent(/[\d,]+\.\d feet\/day/);
-      expect(row?.textContent).toMatch(/\d,\d{3}\.\d feet\/day/);
+      expect(row).toHaveTextContent("4,438.3 feet/day");
     });
   });
 

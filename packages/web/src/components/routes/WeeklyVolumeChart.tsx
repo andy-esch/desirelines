@@ -1,7 +1,12 @@
 import { useMemo, useState } from "react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
 import type { MapActivity } from "../../api/map";
-import { convertDistance, getDistanceLabel, type DistanceUnit } from "../../utils/units";
+import {
+  formatNumber,
+  convertDistance,
+  getDistanceLabel,
+  type DistanceUnit,
+} from "../../utils/units";
 import { weeklyVolume } from "../../utils/mapInsights";
 import { chartLabelToString } from "../../utils/chartUtils";
 import { useThemeDateFormat } from "../theme/useThemeDateFormat";
@@ -74,7 +79,7 @@ export default function WeeklyVolumeChart({ activities, distanceUnit }: WeeklyVo
               tick={{ fontSize: 9, fill: "var(--color-chart-tick)" }}
               axisLine={false}
               tickLine={false}
-              tickFormatter={(v: number) => String(Math.round(v))}
+              tickFormatter={(v: number) => formatNumber(v)}
             />
             <Tooltip
               cursor={{ fill: "var(--chart-hover-column)" }}
@@ -84,7 +89,7 @@ export default function WeeklyVolumeChart({ activities, distanceUnit }: WeeklyVo
                   formatLabel={(d) =>
                     `Week of ${formatActivityDate(chartLabelToString(d), { year: true })}`
                   }
-                  formatValue={(v) => `${Math.round(v)} ${unit}`}
+                  formatValue={(v) => `${formatNumber(v)} ${unit}`}
                 />
               }
             />
@@ -110,7 +115,7 @@ export default function WeeklyVolumeChart({ activities, distanceUnit }: WeeklyVo
           {data.map((d) => (
             <tr key={d.week}>
               <td>{formatActivityDate(d.week, { year: true })}</td>
-              <td>{d.value.toLocaleString(undefined, { maximumFractionDigits: 1 })}</td>
+              <td>{formatNumber(d.value, 1, { trimZeros: true })}</td>
             </tr>
           ))}
         </tbody>

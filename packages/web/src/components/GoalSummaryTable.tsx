@@ -2,7 +2,7 @@ import React from "react";
 import type { Goals } from "../utils/goalCalculations";
 import { getGoalStatus, GOAL_STATUS_LABELS } from "../utils/goalStatus";
 import { GOAL_COLORS } from "../constants/chartColors";
-import { formatNumber, type MetricUnit } from "../utils/units";
+import { formatPercent, formatNumber, type MetricUnit } from "../utils/units";
 import { useDangerThresholds } from "../hooks/useDangerThresholds";
 import { WarningIcon } from "./icons";
 import { StatusSymbol } from "./theme/StatusSymbol";
@@ -118,7 +118,7 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
                     <strong>{goal.label || "Unnamed"}</strong>
                   </td>
                   <td>
-                    {goal.value.toLocaleString()} {unit}
+                    {formatNumber(goal.value)} {unit}
                   </td>
                   <td>
                     <div className="flex min-w-[140px] items-center gap-3">
@@ -130,7 +130,7 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
                         className="grow"
                       />
                       <span className="w-10 shrink-0 text-right tabular-nums">
-                        {isLoading ? <LoadingValue /> : `${progress.toFixed(0)}%`}
+                        {isLoading ? <LoadingValue /> : formatPercent(progress)}
                       </span>
                     </div>
                   </td>

@@ -1,5 +1,10 @@
 import { useWeeklySummary } from "../../hooks/useWeeklySummary";
-import { formatMetricDisplayValue, formatHoursMinutes } from "../../utils/units";
+import {
+  formatNumber,
+  formatPercent,
+  formatMetricDisplayValue,
+  formatHoursMinutes,
+} from "../../utils/units";
 import Skeleton, { SkeletonRegion } from "../Skeleton";
 import { ErrorState } from "../ErrorState";
 import { StatusSymbol, type GoalStatus } from "../theme/StatusSymbol";
@@ -105,7 +110,7 @@ export default function WeeklySummaryCard() {
                 {sport.weeklyTotal > 0 && sport.hasGoal && (
                   <StatusSymbol
                     status={getAchievementStatus(sport.achievementPct)}
-                    label={`${Math.round(sport.achievementPct)}% of goal`}
+                    label={`${formatPercent(sport.achievementPct)} of goal`}
                   />
                 )}
               </div>
@@ -124,7 +129,7 @@ export default function WeeklySummaryCard() {
               {totalTime > 0 && totalSessions > 0 && ", "}
               {totalSessions > 0 && (
                 <span>
-                  {Math.round(totalSessions)} session{Math.round(totalSessions) !== 1 ? "s" : ""}
+                  {formatNumber(totalSessions)} session{Math.round(totalSessions) !== 1 ? "s" : ""}
                 </span>
               )}
             </small>

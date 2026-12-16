@@ -9,7 +9,12 @@ import {
   CartesianGrid,
 } from "recharts";
 import type { MapActivity } from "../../api/map";
-import { convertDistance, getDistanceLabel, type DistanceUnit } from "../../utils/units";
+import {
+  formatNumber,
+  convertDistance,
+  getDistanceLabel,
+  type DistanceUnit,
+} from "../../utils/units";
 import { cumulativeDistance } from "../../utils/mapInsights";
 import { chartLabelToString } from "../../utils/chartUtils";
 import { useThemeDateFormat } from "../theme/useThemeDateFormat";
@@ -64,14 +69,14 @@ export default function CumulativeDistanceChart({
               tick={{ fontSize: 9, fill: "var(--color-chart-tick)" }}
               axisLine={false}
               tickLine={false}
-              tickFormatter={(v: number) => String(Math.round(v))}
+              tickFormatter={(v: number) => formatNumber(v)}
             />
             <Tooltip
               content={
                 <RouteChartTooltip
                   name="Total"
                   formatLabel={(d) => formatActivityDate(chartLabelToString(d), { year: true })}
-                  formatValue={(v) => `${Math.round(v).toLocaleString()} ${unit}`}
+                  formatValue={(v) => `${formatNumber(v)} ${unit}`}
                 />
               }
             />
@@ -99,7 +104,7 @@ export default function CumulativeDistanceChart({
           {data.map((d) => (
             <tr key={d.date}>
               <td>{formatActivityDate(d.date, { year: true })}</td>
-              <td>{Math.round(d.total).toLocaleString()}</td>
+              <td>{formatNumber(d.total)}</td>
             </tr>
           ))}
         </tbody>

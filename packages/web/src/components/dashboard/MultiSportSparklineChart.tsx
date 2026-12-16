@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { LineChart, Line, ResponsiveContainer, XAxis, YAxis, Tooltip } from "recharts";
 import { parseLocalDateStrict } from "../../utils/dateUtils";
 import {
+  formatNumber,
   convertDistance,
   getDistanceLabel,
   formatHoursMinutes,
@@ -118,7 +119,7 @@ function formatMetricValue(
     const label = getDistanceLabel(distanceUnit);
     // Show 1 decimal for values >= 10, otherwise show more precision
     const decimals = converted >= 10 ? 1 : 2;
-    return `${converted.toFixed(decimals)} ${label}`;
+    return `${formatNumber(converted, decimals)} ${label}`;
   }
 
   if (isTime) {
@@ -129,7 +130,7 @@ function formatMetricValue(
 
   // Session-based: a whole count
   const sessions = Math.round(rawValue);
-  return `${sessions} session${sessions === 1 ? "" : "s"}`;
+  return `${formatNumber(sessions)} session${sessions === 1 ? "" : "s"}`;
 }
 
 /**

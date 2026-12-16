@@ -3,7 +3,7 @@ import KPICard from "./KPICard";
 import { LoadingValue } from "../theme/LoadingValue";
 import { MissingValue } from "../theme/MissingValue";
 import { StatRow } from "../theme/Stat";
-import { formatNumber, type MetricUnit } from "../../utils/units";
+import { formatPercent, formatNumber, type MetricUnit } from "../../utils/units";
 import { formatDays, type YearContext } from "../../utils/yearContext";
 import { getMetricDisplayLabel } from "../../config/metricConfig";
 
@@ -111,19 +111,19 @@ function KPICards({
 
   const getNextGoalValue = () => {
     if (!hasGoalData) return noValue;
-    return `${nextGoalProgress.toFixed(0)}%`;
+    return formatPercent(nextGoalProgress);
   };
 
   const getNextGoalSubtitle = () => {
     if (isLoading) return "Loading…";
     if (!hasGoalData) return "No data available";
 
-    if (nextGoalGap > 0) {
-      return `${formatNumber(nextGoalGap)} ${goalUnit} to ${nextGoal?.value.toLocaleString()}`;
+    if (nextGoal && nextGoalGap > 0) {
+      return `${formatNumber(nextGoalGap)} ${goalUnit} to ${formatNumber(nextGoal.value)}`;
     }
 
     if (nextGoal) {
-      return `${nextGoal.value.toLocaleString()} ${goalUnit} reached!`;
+      return `${formatNumber(nextGoal.value)} ${goalUnit} reached!`;
     }
 
     return "No goal set";

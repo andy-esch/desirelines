@@ -1,6 +1,7 @@
 import React from "react";
 import type { ActivitySummary } from "../api/activities";
 import {
+  formatNumber,
   convertDistance,
   formatDistance,
   formatElevation,
@@ -93,7 +94,7 @@ function formatPaceOrSpeed(
     // Speed in <unit>/hour
     const hours = timeSeconds / 3600;
     const speed = distanceInUnits / hours;
-    return `${speed.toFixed(1)} ${SPEED_LABEL[distanceUnit]}`;
+    return `${formatNumber(speed, 1)} ${SPEED_LABEL[distanceUnit]}`;
   }
 
   // Other sports (yoga, etc.) - no pace/speed

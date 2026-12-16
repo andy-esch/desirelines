@@ -196,9 +196,9 @@ describe("KPICards", () => {
         />
       );
 
-      expect(screen.getByText("Current Elevation").closest("[data-frame]")).toHaveTextContent(
-        "52,346 feet1,234.6 feet / day avg"
-      );
+      const current = screen.getByText("Current Elevation").closest("[data-frame]");
+      expect(current).toHaveTextContent("52,346 feet");
+      expect(current).toHaveTextContent("1,234.6 feet / day avg");
       expect(screen.getByText("47,654 feet to 100,000")).toBeInTheDocument();
       expect(screen.getByText("Pace to Climb").closest("[data-frame]")).toHaveTextContent(
         "1,234.6"

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import MapActivityList, { type MapActivityListProps } from "./MapActivityList";
 import type { MapActivity } from "../../api/map";
@@ -102,6 +102,17 @@ describe("MapActivityList", () => {
     expect(screen.getByText(/6–10 of 20/)).toBeInTheDocument();
     expect(screen.getByText("Activity 6")).toBeInTheDocument();
     expect(screen.queryByText("Activity 1")).not.toBeInTheDocument();
+  });
+
+  it("groups thousands in its counts", () => {
+    const many = Array.from({ length: 1234 }, (_, i) => act_({ activityId: i + 1 }));
+    renderList({ activities: many });
+    expect(screen.getByRole("button", { name: /Activities \(1,234\)/ })).toBeInTheDocument();
+    expect(screen.getByText(/1–5 of 1,234/)).toBeInTheDocument();
+
+    const next = screen.getByRole("button", { name: /next page/i });
+    for (let page = 1; page <= 200; page++) fireEvent.click(next);
+    expect(screen.getByText(/1,001–1,005 of 1,234/)).toBeInTheDocument();
   });
 
   it("collapses and expands the list", async () => {

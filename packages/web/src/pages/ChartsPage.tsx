@@ -31,7 +31,12 @@ import {
   coerceTimeRange,
   calculateDateRange,
 } from "../utils/timeRange";
-import { convertDistance, getDistanceLabel, formatHoursMinutes } from "../utils/units";
+import {
+  formatNumber,
+  convertDistance,
+  getDistanceLabel,
+  formatHoursMinutes,
+} from "../utils/units";
 import { normalizeSports } from "../utils/sportConfig";
 
 // Charts opens on year-to-date (more history than the table's 4w). Single source so the
@@ -152,7 +157,7 @@ export default function ChartsPage() {
   // Memoised because it is passed down as a prop: a fresh closure each render
   // defeats any memoisation on the chart child.
   const formatAxisValue = useCallback(
-    (v: number): string => v.toLocaleString(undefined, { maximumFractionDigits: 1 }),
+    (v: number): string => formatNumber(v, 1, { trimZeros: true }),
     []
   );
 
@@ -161,7 +166,7 @@ export default function ChartsPage() {
     (v: number): string => {
       switch (metric) {
         case "distanceMeters":
-          return `${v.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${getDistanceLabel(userSettings.distanceUnit)}`;
+          return `${formatNumber(v, 1, { trimZeros: true })} ${getDistanceLabel(userSettings.distanceUnit)}`;
         case "movingTimeSeconds":
           return formatHoursMinutes(v);
         case "count":
@@ -298,7 +303,7 @@ export default function ChartsPage() {
           />
           <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs text-muted-text">
             <p className="m-0">
-              {geoCount.toLocaleString()} outdoor · {indoorCount.toLocaleString()} indoor / virtual
+              {formatNumber(geoCount)} outdoor · {formatNumber(indoorCount)} indoor / virtual
               {typeFilter !== "all" && chartData.series.length === 0 && (
                 <span>
                   {" "}

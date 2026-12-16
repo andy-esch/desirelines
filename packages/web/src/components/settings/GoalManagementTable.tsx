@@ -13,7 +13,7 @@ import {
   legacyGoalToDisplay,
   type GoalUnitContext,
 } from "../../utils/goalCalculations";
-import { getMetricUnitLabel, type MetricUnit } from "../../utils/units";
+import { formatNumber, getMetricUnitLabel, type MetricUnit } from "../../utils/units";
 import { isTimeSport } from "../../utils/sportConfig";
 
 /** Flattened goal row for display */
@@ -148,7 +148,7 @@ export function GoalManagementTable() {
                   <td>{row.sportLabel}</td>
                   <td>{row.label}</td>
                   <td style={{ textAlign: "right" }}>
-                    {row.value.toLocaleString()}
+                    {formatNumber(row.value)}
                     {row.unit && ` ${row.unit}`}
                   </td>
                 </tr>

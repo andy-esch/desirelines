@@ -4,7 +4,7 @@ import { LABEL_TEXT_CLASS } from "../theme/SectionLabel";
 import { Button } from "../ui/button";
 import { ExternalLinkIcon } from "../ui/ExternalLinkIcon";
 import type { MapActivity } from "../../api/map";
-import { formatDistance, type DistanceUnit } from "../../utils/units";
+import { formatNumber, formatDistance, type DistanceUnit } from "../../utils/units";
 import { useThemeDateFormat } from "../theme/useThemeDateFormat";
 import { DEFAULT_SPORT_COLOR } from "../../utils/sportConfig";
 import { sourceHref, viewOnSourceLabel } from "../../utils/activitySource";
@@ -109,12 +109,13 @@ export default function MapActivityList({
           >
             ▸
           </span>
-          Activities ({total.toLocaleString()})
+          Activities ({formatNumber(total)})
         </button>
         {!collapsed && totalPages > 1 && (
           <div className="flex items-center gap-1 text-xs text-muted-text">
             <span className="tabular-nums">
-              {start + 1}–{Math.min(start + PAGE_SIZE, total)} of {total.toLocaleString()}
+              {formatNumber(start + 1)}–{formatNumber(Math.min(start + PAGE_SIZE, total))} of{" "}
+              {formatNumber(total)}
             </span>
             <Button
               variant="ghost"

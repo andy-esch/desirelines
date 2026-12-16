@@ -21,6 +21,7 @@ import {
   calculateDateRange,
 } from "../utils/timeRange";
 import { normalizeSports } from "../utils/sportConfig";
+import { formatNumber } from "../utils/units";
 
 // List opens on the last 4 weeks. Single source so the URL fallback and the pill's
 // "is a filter active?" logic can't drift apart.
@@ -179,8 +180,8 @@ const ActivitiesPage = () => {
                 // empty, so the parenthetical is dropped rather than rendered
                 // as "3,000 mi () goal".
                 goalLabel: goalData.impactGoalLabel
-                  ? `${Math.round(goalData.impactGoal).toLocaleString()} ${goalData.metricUnit} (${goalData.impactGoalLabel})`
-                  : `${Math.round(goalData.impactGoal).toLocaleString()} ${goalData.metricUnit}`,
+                  ? `${formatNumber(goalData.impactGoal)} ${goalData.metricUnit} (${goalData.impactGoalLabel})`
+                  : `${formatNumber(goalData.impactGoal)} ${goalData.metricUnit}`,
               }
             : {})}
         />

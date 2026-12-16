@@ -75,6 +75,7 @@ export function convertElevation(meters: number, unit: ElevationUnit): number {
  * many with `trimZeros`, for a figure that's usually whole: "20", but "32.2".
  */
 export function formatNumber(value: number, decimals = 0, { trimZeros = false } = {}): string {
+  // eslint-disable-next-line no-restricted-properties -- the one place numbers are formatted
   return value.toLocaleString(undefined, {
     minimumFractionDigits: trimZeros ? 0 : decimals,
     maximumFractionDigits: decimals,
@@ -85,11 +86,16 @@ export function formatDistance(meters: number, unit: DistanceUnit, decimals = 1)
   return `${formatNumber(convertDistance(meters, unit), decimals)} ${getDistanceLabel(unit)}`;
 }
 
+/** A percentage, grouped as formatNumber groups: "83%", "1,234.5%". */
+export function formatPercent(value: number, decimals = 0): string {
+  return `${formatNumber(value, decimals)}%`;
+}
+
 /** A share of the goal as a percent, or null where there is none (render `MissingValue`). */
 export function formatImpactPct(pct: number | null): string | null {
   if (pct == null) return null;
   if (pct < 0.1) return "<0.1%";
-  return `${pct.toFixed(1)}%`;
+  return formatPercent(pct, 1);
 }
 
 export function formatElevation(meters: number, unit: ElevationUnit, decimals = 0): string {
@@ -205,7 +211,7 @@ export function formatHoursMinutes(hours: number): string {
 
 /**
  * Format a metric value for compact display, including the unit label.
- * Distance: 1 decimal for < 100, locale-formatted integer for >= 100, with unit.
+ * Distance: 1 decimal below 100, a whole number from 100, with unit.
  * Time: human-friendly duration (e.g., "1 hr 13 min") — unit is baked into the format.
  * Sessions: rounded integer with unit.
  */
@@ -216,11 +222,11 @@ export function formatMetricDisplayValue(
 ): string {
   switch (metricType) {
     case "distance":
-      return `${value >= 100 ? Math.round(value).toLocaleString() : value.toFixed(1)} ${unitLabel}`;
+      return `${formatNumber(value, value >= 100 ? 0 : 1)} ${unitLabel}`;
     case "time":
       return formatHoursMinutes(value);
     case "sessions":
-      return `${Math.round(value)} ${unitLabel}`;
+      return `${formatNumber(value)} ${unitLabel}`;
   }
 }
 

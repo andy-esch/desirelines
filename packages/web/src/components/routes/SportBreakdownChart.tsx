@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
 import type { MapActivity } from "../../api/map";
-import { formatDistance, formatHoursMinutes, type DistanceUnit } from "../../utils/units";
+import {
+  formatNumber,
+  formatDistance,
+  formatHoursMinutes,
+  type DistanceUnit,
+} from "../../utils/units";
 import {
   rankedSportBreakdown,
   breakdownValue,
@@ -33,7 +38,7 @@ function formatRowValue(
 ): string {
   if (metric === "distance") return formatDistance(row.distanceMeters, unit);
   if (metric === "time") return formatHoursMinutes(row.movingTimeSeconds / 3600);
-  return row.count.toLocaleString();
+  return formatNumber(row.count);
 }
 
 const SPORT_METRICS: readonly MetricOption<BreakdownMetric>[] = [

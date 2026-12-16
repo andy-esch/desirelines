@@ -9,7 +9,7 @@ import { ErrorState } from "../ErrorState";
 import { MapPinIcon } from "../ui/MapPinIcon";
 import { sourceHref } from "../../utils/activitySource";
 import type { DashboardTimeRange } from "../../utils/timeRange";
-import { convertDistance, formatDistance, formatImpactPct } from "../../utils/units";
+import { formatNumber, convertDistance, formatDistance, formatImpactPct } from "../../utils/units";
 import { MissingValue } from "../theme/MissingValue";
 
 import { getDateRangeFromTimeRange } from "../../utils/chartUtils";
@@ -332,7 +332,7 @@ export default function RecentActivitiesList({
                   impactPct = (1 / goal.impactGoal) * 100;
                 }
                 const goalLabel = goal.impactGoalLabel ? `${goal.impactGoalLabel} goal` : "goal";
-                impactTooltip = `vs. ${Math.round(goal.impactGoal).toLocaleString()} ${goal.metricUnit} ${goalLabel}`;
+                impactTooltip = `vs. ${formatNumber(goal.impactGoal)} ${goal.metricUnit} ${goalLabel}`;
               } else if (goal && !goal.hasGoal && !goalsLoading) {
                 // No goal, so no share: say where one is set. Not while the goals load,
                 // when every sport briefly has none.

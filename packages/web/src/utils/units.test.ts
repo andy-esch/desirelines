@@ -12,7 +12,9 @@ import {
   MILES_TO_METERS,
   KM_TO_METERS,
   formatHoursMinutes,
+  formatImpactPct,
   formatNumber,
+  formatPercent,
   splitSexagesimal,
 } from "./units";
 
@@ -239,6 +241,19 @@ describe("units", () => {
       expect(formatNumber(20, 1, { trimZeros: true })).toBe("20");
       expect(formatNumber(32.1869, 1, { trimZeros: true })).toBe("32.2");
       expect(formatNumber(1609.344, 1, { trimZeros: true })).toBe("1,609.3");
+    });
+  });
+
+  describe("formatPercent", () => {
+    it("formats as formatNumber does, with a percent sign", () => {
+      expect(formatPercent(82.6)).toBe("83%");
+      expect(formatPercent(1234.56, 1)).toBe("1,234.6%");
+    });
+
+    it("keeps the impact share's floor", () => {
+      expect(formatImpactPct(0.05)).toBe("<0.1%");
+      expect(formatImpactPct(12.34)).toBe("12.3%");
+      expect(formatImpactPct(null)).toBeNull();
     });
   });
 
