@@ -59,9 +59,15 @@ In an environment with an existing dataset grant, stage the table grants on
 `roles/bigquery.dataEditor` grant for the deletion service on each purge table.
 
 Keep the flag enabled when upgrading to the module that revokes the dataset
-grant. The rollout plan should remove only that grant. Before loading the
-production copy, verify that the deletion identity's effective
-`bigquery.tables.updateData` access in the dataset covers only the purge tables.
+grant. The rollout plan should remove only that grant. Keep the scoped module
+pin and flag during application rollbacks. Pinning `tf-220` again restores
+dataset-wide access.
+
+After apply, confirm the dataset grant is gone and the direct grants remain.
+Before loading the production copy, check as the deletion identity that
+`bigquery.tables.updateData` is granted on the purge tables and absent on the
+guarded tables.
+[BigQuery table permission check](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/tables/testIamPermissions)
 
 ### Generation-aware delivery
 
