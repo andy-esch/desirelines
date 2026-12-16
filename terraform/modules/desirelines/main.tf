@@ -669,14 +669,21 @@ resource "google_project_iam_member" "deletion_service_firestore" {
   member  = "serviceAccount:${google_service_account.deletion_service.email}"
 }
 
-# Deletion service needs BigQuery dataEditor for DML DELETE operations
+# Keep dataset access for environments that have yet to stage the table grants.
 resource "google_bigquery_dataset_iam_member" "deletion_service_data_editor" {
+  count = var.stage_deletion_service_bigquery_table_grants ? 0 : 1
+
   dataset_id = google_bigquery_dataset.activities_dataset.dataset_id
   role       = "roles/bigquery.dataEditor"
   member     = "serviceAccount:${google_service_account.deletion_service.email}"
 }
 
-# Stage direct grants on the existing purge tables before removing dataset IAM.
+moved {
+  from = google_bigquery_dataset_iam_member.deletion_service_data_editor
+  to   = google_bigquery_dataset_iam_member.deletion_service_data_editor[0]
+}
+
+# Scope subject deletes to the three tables used by the legacy purge.
 resource "google_bigquery_table_iam_member" "deletion_service_data_editor" {
   for_each = var.stage_deletion_service_bigquery_table_grants ? {
     activities         = "activities"

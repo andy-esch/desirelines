@@ -52,14 +52,16 @@ ACK is lost. Desirelines targets cleanup within 48 hours of revocation. See
 
 ### BigQuery purge grants
 
-Confirm the three purge tables exist, then enable
-`stage_deletion_service_bigquery_table_grants`. Check each table with
-`bq get-iam-policy --table PROJECT:desirelines.TABLE` for a direct
-`roles/bigquery.dataEditor` grant to the deletion service.
+In an environment with an existing dataset grant, stage the table grants on
+[`tf-220`](https://github.com/andy-esch/desirelines/tree/tf-220) with
+`stage_deletion_service_bigquery_table_grants = true`. Use
+`bq get-iam-policy --table PROJECT:desirelines.TABLE` to confirm a direct
+`roles/bigquery.dataEditor` grant for the deletion service on each purge table.
 
-Revoke the dataset grant in a later apply. Before loading the production
-copy, verify that the deletion identity's effective `bigquery.tables.updateData`
-access covers the purge tables and excludes the guarded tables.
+Keep the flag enabled when upgrading to the module that revokes the dataset
+grant. The rollout plan should remove only that grant. Before loading the
+production copy, verify that the deletion identity's effective
+`bigquery.tables.updateData` access in the dataset covers only the purge tables.
 
 ### Generation-aware delivery
 
