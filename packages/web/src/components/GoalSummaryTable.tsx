@@ -2,7 +2,7 @@ import React from "react";
 import type { Goals } from "../utils/goalCalculations";
 import { getGoalStatus, GOAL_STATUS_LABELS } from "../utils/goalStatus";
 import { GOAL_COLORS } from "../constants/chartColors";
-import type { MetricUnit } from "../utils/units";
+import { formatNumber, type MetricUnit } from "../utils/units";
 import { useDangerThresholds } from "../hooks/useDangerThresholds";
 import { WarningIcon } from "./icons";
 import { StatusSymbol } from "./theme/StatusSymbol";
@@ -134,14 +134,14 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
                       </span>
                     </div>
                   </td>
-                  <td>{isLoading ? <LoadingValue /> : `${remaining.toFixed(0)} ${unit}`}</td>
+                  <td>{isLoading ? <LoadingValue /> : `${formatNumber(remaining)} ${unit}`}</td>
                   {yearContext.shouldShowPacing && (
                     <td>
                       {isLoading ? (
                         <LoadingValue />
                       ) : (
                         <span className={isDangerous ? "font-bold text-danger" : ""}>
-                          {paceNeeded.toFixed(1)} {unit}/day
+                          {formatNumber(paceNeeded, 1)} {unit}/day
                           {isDangerous && (
                             <span
                               className="ml-2 inline-flex items-center text-danger"
@@ -181,7 +181,7 @@ const GoalSummaryTable: React.FC<GoalSummaryTableProps> = ({
             />{" "}
             require a pace exceeding{" "}
             <strong>
-              {dangerThreshold} {unit}/day
+              {formatNumber(dangerThreshold, 1, { trimZeros: true })} {unit}/day
             </strong>
             , which may be unsustainable. Consider adjusting your targets.
           </small>

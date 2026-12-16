@@ -3,7 +3,7 @@ import KPICard from "./KPICard";
 import { LoadingValue } from "../theme/LoadingValue";
 import { MissingValue } from "../theme/MissingValue";
 import { StatRow } from "../theme/Stat";
-import type { MetricUnit } from "../../utils/units";
+import { formatNumber, type MetricUnit } from "../../utils/units";
 import { formatDays, type YearContext } from "../../utils/yearContext";
 import { getMetricDisplayLabel } from "../../config/metricConfig";
 
@@ -81,7 +81,7 @@ function KPICards({
     if (!hasData) return noValue;
     return (
       <>
-        {currentValue.toFixed(0)} <span className="text-lg">{unit}</span>
+        {formatNumber(currentValue)} <span className="text-lg">{unit}</span>
       </>
     );
   };
@@ -102,7 +102,7 @@ function KPICards({
 
     return (
       <>
-        {averagePace.toFixed(1)} {unit} / day avg ·{" "}
+        {formatNumber(averagePace, 1)} {unit} / day avg ·{" "}
         {momentumIndicator && <>{momentumIndicator} · </>}
         {yearStatus}
       </>
@@ -119,7 +119,7 @@ function KPICards({
     if (!hasGoalData) return "No data available";
 
     if (nextGoalGap > 0) {
-      return `${nextGoalGap.toFixed(0)} ${goalUnit} to ${nextGoal?.value.toLocaleString()}`;
+      return `${formatNumber(nextGoalGap)} ${goalUnit} to ${nextGoal?.value.toLocaleString()}`;
     }
 
     if (nextGoal) {
@@ -132,7 +132,7 @@ function KPICards({
   const getPaceToGoalValue = () => {
     if (!hasGoalData) return noValue;
     if (yearContext.shouldShowPacing && paceNeededForNextGoal > 0) {
-      return paceNeededForNextGoal.toFixed(1);
+      return formatNumber(paceNeededForNextGoal, 1);
     }
     return <MissingValue />;
   };

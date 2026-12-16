@@ -46,7 +46,7 @@ describe("KPICards", () => {
 
     // Value and unit are in separate elements for visual styling
     const currentCard = screen.getByText("Current Distance").closest("[data-frame]");
-    expect(currentCard?.textContent).toContain("2450");
+    expect(currentCard?.textContent).toContain("2,450");
     expect(currentCard?.textContent).toContain("miles");
     expect(screen.getByText(/8.3 miles \/ day avg/)).toBeInTheDocument();
     expect(screen.getByText(/295 days elapsed/)).toBeInTheDocument();
@@ -176,6 +176,33 @@ describe("KPICards", () => {
       render(<KPICards {...getDefaultProps()} yearContext={futureYearContext} />);
 
       expect(screen.getByText("Future year")).toBeInTheDocument();
+    });
+  });
+
+  describe("large numbers", () => {
+    it("groups thousands in every card", () => {
+      render(
+        <KPICards
+          {...getDefaultProps()}
+          unit="feet"
+          metric="elevation_meters"
+          currentValue={52345.6}
+          averagePace={1234.56}
+          goalUnit="feet"
+          goalCurrentValue={52345.6}
+          nextGoal={{ label: "Climb", value: 100000 }}
+          nextGoalGap={47654.4}
+          paceNeededForNextGoal={1234.56}
+        />
+      );
+
+      expect(screen.getByText("Current Elevation").closest("[data-frame]")).toHaveTextContent(
+        "52,346 feet1,234.6 feet / day avg"
+      );
+      expect(screen.getByText("47,654 feet to 100,000")).toBeInTheDocument();
+      expect(screen.getByText("Pace to Climb").closest("[data-frame]")).toHaveTextContent(
+        "1,234.6"
+      );
     });
   });
 

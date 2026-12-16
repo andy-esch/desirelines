@@ -1,6 +1,7 @@
 import { useThemeDateFormat } from "../theme/useThemeDateFormat";
 import { MissingValue } from "../theme/MissingValue";
 import ChartTooltipFrame from "./ChartTooltipFrame";
+import { formatNumber } from "../../utils/units";
 
 export interface ChartTooltipProps {
   /** Whether the tooltip is active (hovered) */
@@ -115,7 +116,7 @@ const ChartTooltip = ({
               fontSize: "14px",
             }}
           >
-            {hasActualData ? `${actualValue.toFixed(decimals)} ${unit}` : <MissingValue />}
+            {hasActualData ? `${formatNumber(actualValue, decimals)} ${unit}` : <MissingValue />}
           </span>
           {hasActualData && targetGoal && (
             <span
@@ -125,7 +126,7 @@ const ChartTooltip = ({
               }}
             >
               {isAhead ? "+" : "−"}
-              {deltaAbs.toFixed(decimals)} vs {goalLabel}
+              {formatNumber(deltaAbs, decimals)} vs {goalLabel}
             </span>
           )}
         </div>
@@ -155,7 +156,7 @@ const ChartTooltip = ({
               >
                 <span style={{ color: "var(--color-chart-tooltip-label)" }}>{entry.name}</span>
                 <span style={{ color: "var(--color-chart-tooltip-muted)" }}>
-                  {entry.value.toFixed(decimals)} {unit}
+                  {formatNumber(entry.value, decimals)} {unit}
                 </span>
               </div>
             ))}
@@ -172,7 +173,9 @@ const ChartTooltip = ({
         {payload.map((entry, index) => {
           const color = entry.stroke || entry.color || "var(--color-chart-neutral)";
           const value =
-            typeof entry.value === "number" ? entry.value.toFixed(decimals) : (entry.value ?? "");
+            typeof entry.value === "number"
+              ? formatNumber(entry.value, decimals)
+              : (entry.value ?? "");
 
           return (
             <div

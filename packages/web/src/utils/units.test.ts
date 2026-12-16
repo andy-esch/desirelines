@@ -12,6 +12,7 @@ import {
   MILES_TO_METERS,
   KM_TO_METERS,
   formatHoursMinutes,
+  formatNumber,
   splitSexagesimal,
 } from "./units";
 
@@ -223,6 +224,21 @@ describe("units", () => {
     it("should return meters unchanged when unit is meters", () => {
       const meters = 1000;
       expect(convertElevation(meters, "meters")).toBe(1000);
+    });
+  });
+
+  describe("formatNumber", () => {
+    it("groups thousands, to a fixed number of decimals", () => {
+      expect(formatNumber(12345.67)).toBe("12,346");
+      expect(formatNumber(1234.5, 1)).toBe("1,234.5");
+      expect(formatNumber(20, 1)).toBe("20.0");
+      expect(formatNumber(999.04, 1)).toBe("999.0");
+    });
+
+    it("drops trailing zeros on request", () => {
+      expect(formatNumber(20, 1, { trimZeros: true })).toBe("20");
+      expect(formatNumber(32.1869, 1, { trimZeros: true })).toBe("32.2");
+      expect(formatNumber(1609.344, 1, { trimZeros: true })).toBe("1,609.3");
     });
   });
 

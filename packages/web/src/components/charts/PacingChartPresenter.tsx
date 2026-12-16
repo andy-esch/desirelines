@@ -34,6 +34,7 @@ import { CHART_CONFIG, DANGER_ZONE_CONFIG } from "../../constants/chartConfig";
 import ChartLegend, { type LegendItem } from "./ChartLegend";
 import { ACTUAL_LINE, goalLine, legendItem, lineProps } from "./chartLines";
 import ChartTooltip from "./ChartTooltip";
+import { formatNumber } from "../../utils/units";
 import { DangerHatch, useDangerHatchId } from "./DangerHatch";
 import YAxisMarker from "./YAxisMarker";
 import { useThemeDateFormat } from "../theme/useThemeDateFormat";
@@ -134,7 +135,7 @@ function DangerZoneOverlay({
         strokeWidth={line.strokeWidth}
         strokeDasharray={line.strokeDasharray}
         label={{
-          value: `Zone of Unachievability (${threshold.toFixed(1)} ${unitLabel}/day)`,
+          value: `Zone of Unachievability (${formatNumber(threshold, 1, { trimZeros: true })} ${unitLabel}/day)`,
           position: label.position,
           fill: label.fill,
           fontSize: label.fontSize,
@@ -236,7 +237,7 @@ function PacingChartPresenter({
             allowDataOverflow={true}
             stroke={CHART_CONFIG.axis.stroke}
             tick={CHART_CONFIG.tick}
-            tickFormatter={(value: number) => value.toFixed(1)}
+            tickFormatter={(value: number) => formatNumber(value, 1)}
           />
 
           {/* Tooltip */}

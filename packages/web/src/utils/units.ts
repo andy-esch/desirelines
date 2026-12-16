@@ -70,15 +70,19 @@ export function convertElevation(meters: number, unit: ElevationUnit): number {
   }
 }
 
-export function formatDistance(meters: number, unit: DistanceUnit, decimals = 1): string {
-  const value = convertDistance(meters, unit);
-  const label = getDistanceLabel(unit);
-  // Group thousands (e.g. "1,234.5 mi"), as formatElevation does.
-  const formatted = value.toLocaleString(undefined, {
-    minimumFractionDigits: decimals,
+/**
+ * A number with its thousands grouped: "1,234.5". It has `decimals` places, or up to that
+ * many with `trimZeros`, for a figure that's usually whole: "20", but "32.2".
+ */
+export function formatNumber(value: number, decimals = 0, { trimZeros = false } = {}): string {
+  return value.toLocaleString(undefined, {
+    minimumFractionDigits: trimZeros ? 0 : decimals,
     maximumFractionDigits: decimals,
   });
-  return `${formatted} ${label}`;
+}
+
+export function formatDistance(meters: number, unit: DistanceUnit, decimals = 1): string {
+  return `${formatNumber(convertDistance(meters, unit), decimals)} ${getDistanceLabel(unit)}`;
 }
 
 /** A share of the goal as a percent, or null where there is none (render `MissingValue`). */
@@ -89,14 +93,7 @@ export function formatImpactPct(pct: number | null): string | null {
 }
 
 export function formatElevation(meters: number, unit: ElevationUnit, decimals = 0): string {
-  const value = convertElevation(meters, unit);
-  const label = getElevationLabel(unit);
-  // Group thousands (e.g. "16,158 ft") for readability on large gains.
-  const formatted = value.toLocaleString(undefined, {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  });
-  return `${formatted} ${label}`;
+  return `${formatNumber(convertElevation(meters, unit), decimals)} ${getElevationLabel(unit)}`;
 }
 
 export function getDistanceLabel(unit: DistanceUnit): string {
