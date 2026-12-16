@@ -115,6 +115,8 @@ src/
 
 **Protobuf Types:** API response types are generated from `schemas/proto/`. Run `just proto-gen-web` to regenerate.
 
+**Numbers on screen** go through `formatNumber` or `formatPercent` in `src/utils/units.ts`, or the distance, elevation and duration formatters built on them, so every page groups thousands and rounds alike. oxlint rejects `toFixed` and `toLocaleString` elsewhere.
+
 ## Troubleshooting
 
 | Issue                  | Solution                                                                      |

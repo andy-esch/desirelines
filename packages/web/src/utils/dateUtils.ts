@@ -313,6 +313,7 @@ export function formatMonthLabel(month: string, showYear: boolean, style: DateSt
   if (style === "dotted") {
     return showYear ? `${year}.${pad2(monthNumber)}` : pad2(monthNumber);
   }
+  // eslint-disable-next-line no-restricted-properties -- a month's name, not a number
   const name = new Date(Number(year), monthNumber - 1, 1).toLocaleString("en-US", {
     month: "short",
   });

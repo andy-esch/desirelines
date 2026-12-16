@@ -36,6 +36,7 @@ import { CHART_COLORS } from "../../constants/chartColors";
 import type { PriorYearLine } from "../../hooks/useCumulativeChartData";
 import { CHART_CONFIG, DANGER_ZONE_CONFIG } from "../../constants/chartConfig";
 import { calculateCumulativeYAxisMax } from "../../utils/chartScaling";
+import { formatNumber } from "../../utils/units";
 import ChartLegend from "./ChartLegend";
 import {
   ACTUAL_LINE,
@@ -277,7 +278,7 @@ function CumulativeChartPresenter({
   const goals = goalLines.map((gl, index) => goalLine(gl.goal, index));
   const average: ChartLine = {
     dataKey: "average",
-    name: `Average · est ${Math.round(estimatedYearEnd).toLocaleString()}`,
+    name: `Average · est ${formatNumber(estimatedYearEnd)}`,
     stroke: CHART_COLORS.AVERAGE_LINE,
     width: CHART_CONFIG.strokeWidth.goal,
     dash: averageDash,
@@ -285,7 +286,7 @@ function CumulativeChartPresenter({
   const maxPace: ChartLine | undefined = dangerZone?.show
     ? {
         dataKey: "dangerBoundary",
-        name: `Max at ${dangerZone.threshold.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${unitLabel}/day`,
+        name: `Max at ${formatNumber(dangerZone.threshold, 1, { trimZeros: true })} ${unitLabel}/day`,
         stroke: DANGER_ZONE_CONFIG.line.stroke,
         width: DANGER_ZONE_CONFIG.line.strokeWidth,
         dash: DANGER_ZONE_CONFIG.line.strokeDasharray,
@@ -348,6 +349,8 @@ function CumulativeChartPresenter({
             }}
             stroke={CHART_CONFIG.axis.stroke}
             tick={CHART_CONFIG.tick}
+            // Zoomed in, the ticks can fall between whole numbers.
+            tickFormatter={(value: number) => formatNumber(value, 1, { trimZeros: true })}
             allowDataOverflow
             domain={isZoomed ? [0, "auto"] : [0, calculateCumulativeYAxisMax]}
             {...(isZoomed ? {} : { ticks: yAxisTicks })}
@@ -434,7 +437,7 @@ function CumulativeChartPresenter({
                     cx={props.viewBox.x}
                     cy={props.viewBox.y}
                     color={achievement.goalColor}
-                    tooltip={`${achievement.goalLabel} achieved! (${achievement.goalValue.toLocaleString()} ${unitLabel})`}
+                    tooltip={`${achievement.goalLabel} achieved! (${formatNumber(achievement.goalValue)} ${unitLabel})`}
                   />
                 )}
               />

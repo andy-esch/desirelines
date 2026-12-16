@@ -70,33 +70,43 @@ export function convertElevation(meters: number, unit: ElevationUnit): number {
   }
 }
 
-export function formatDistance(meters: number, unit: DistanceUnit, decimals = 1): string {
-  const value = convertDistance(meters, unit);
-  const label = getDistanceLabel(unit);
-  // Group thousands (e.g. "1,234.5 mi"), as formatElevation does.
-  const formatted = value.toLocaleString(undefined, {
-    minimumFractionDigits: decimals,
+/**
+ * A number with its thousands grouped: "1,234.5". It has `decimals` places, or up to that
+ * many with `trimZeros`, for a figure that's usually whole: "20", but "32.2".
+ */
+export function formatNumber(value: number, decimals = 0, { trimZeros = false } = {}): string {
+  // eslint-disable-next-line no-restricted-properties -- the one place numbers are formatted
+  return value.toLocaleString(undefined, {
+    minimumFractionDigits: trimZeros ? 0 : decimals,
     maximumFractionDigits: decimals,
   });
-  return `${formatted} ${label}`;
+}
+
+export function formatDistance(meters: number, unit: DistanceUnit, decimals = 1): string {
+  return `${formatNumber(convertDistance(meters, unit), decimals)} ${getDistanceLabel(unit)}`;
+}
+
+/** A percentage, grouped as formatNumber groups: "83%", "1,234.5%". */
+export function formatPercent(value: number, decimals = 0): string {
+  return `${formatNumber(value, decimals)}%`;
+}
+
+/**
+ * A count with its noun, which agrees with the number shown: "1 activity", "1,234 activities".
+ */
+export function formatCount(count: number, singular: string, plural = `${singular}s`): string {
+  return `${formatNumber(count)} ${Math.round(count) === 1 ? singular : plural}`;
 }
 
 /** A share of the goal as a percent, or null where there is none (render `MissingValue`). */
 export function formatImpactPct(pct: number | null): string | null {
   if (pct == null) return null;
   if (pct < 0.1) return "<0.1%";
-  return `${pct.toFixed(1)}%`;
+  return formatPercent(pct, 1);
 }
 
 export function formatElevation(meters: number, unit: ElevationUnit, decimals = 0): string {
-  const value = convertElevation(meters, unit);
-  const label = getElevationLabel(unit);
-  // Group thousands (e.g. "16,158 ft") for readability on large gains.
-  const formatted = value.toLocaleString(undefined, {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  });
-  return `${formatted} ${label}`;
+  return `${formatNumber(convertElevation(meters, unit), decimals)} ${getElevationLabel(unit)}`;
 }
 
 export function getDistanceLabel(unit: DistanceUnit): string {
@@ -208,8 +218,8 @@ export function formatHoursMinutes(hours: number): string {
 
 /**
  * Format a metric value for compact display, including the unit label.
- * Distance: 1 decimal for < 100, locale-formatted integer for >= 100, with unit.
- * Time: human-friendly duration (e.g., "1 hr 13 min") — unit is baked into the format.
+ * Distance: 1 decimal below 100, a whole number from 100, with unit.
+ * Time: a duration such as "1 hr 13 min", which carries its own units.
  * Sessions: rounded integer with unit.
  */
 export function formatMetricDisplayValue(
@@ -219,11 +229,11 @@ export function formatMetricDisplayValue(
 ): string {
   switch (metricType) {
     case "distance":
-      return `${value >= 100 ? Math.round(value).toLocaleString() : value.toFixed(1)} ${unitLabel}`;
+      return `${formatNumber(value, value >= 100 ? 0 : 1)} ${unitLabel}`;
     case "time":
       return formatHoursMinutes(value);
     case "sessions":
-      return `${Math.round(value)} ${unitLabel}`;
+      return `${formatNumber(value)} ${unitLabel}`;
   }
 }
 

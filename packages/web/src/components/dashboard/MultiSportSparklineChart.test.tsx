@@ -229,9 +229,9 @@ describe("MultiSportSparklineChart", () => {
       hover.date = today;
       await renderWithRouter(<MultiSportSparklineChart timeRange="2w" />);
 
-      // 20 km is 12.4 mi: one decimal from ten up, two below.
+      // 20 km is 12.4 mi, and 5 km 3.1 mi: one decimal, as the activity list shows them.
       expect(valueFor("Cycling")).toHaveTextContent("12.4 mi");
-      expect(valueFor("Running")).toHaveTextContent("3.11 mi");
+      expect(valueFor("Running")).toHaveTextContent("3.1 mi");
       expect(valueFor("Yoga")).toHaveTextContent("1 hr 30 min");
     });
 
@@ -243,7 +243,7 @@ describe("MultiSportSparklineChart", () => {
       await renderWithRouter(<MultiSportSparklineChart timeRange="2w" />);
 
       expect(valueFor("Cycling")).toHaveTextContent("20.0 km");
-      expect(valueFor("Running")).toHaveTextContent("5.00 km");
+      expect(valueFor("Running")).toHaveTextContent("5.0 km");
     });
 
     it("counts a sessions sport's sessions, not its minutes", async () => {

@@ -2,10 +2,10 @@ import { Link } from "@tanstack/react-router";
 import { LineChart, Line, ResponsiveContainer, XAxis, YAxis, Tooltip } from "recharts";
 import { parseLocalDateStrict } from "../../utils/dateUtils";
 import {
-  convertDistance,
-  getDistanceLabel,
   formatHoursMinutes,
   type DistanceUnit,
+  formatCount,
+  formatDistance,
 } from "../../utils/units";
 import { SkeletonRegion, SparklineSkeleton } from "../Skeleton";
 import { ErrorState } from "../ErrorState";
@@ -113,23 +113,10 @@ function formatMetricValue(
 ): string | null {
   if (rawValue === 0) return null;
 
-  if (isDistance) {
-    const converted = convertDistance(rawValue, distanceUnit);
-    const label = getDistanceLabel(distanceUnit);
-    // Show 1 decimal for values >= 10, otherwise show more precision
-    const decimals = converted >= 10 ? 1 : 2;
-    return `${converted.toFixed(decimals)} ${label}`;
-  }
-
-  if (isTime) {
-    // Time-based: convert minutes from API to hours for display
-    const hours = rawValue / 60;
-    return formatHoursMinutes(hours);
-  }
-
-  // Session-based: a whole count
-  const sessions = Math.round(rawValue);
-  return `${sessions} session${sessions === 1 ? "" : "s"}`;
+  if (isDistance) return formatDistance(rawValue, distanceUnit);
+  // The API gives minutes.
+  if (isTime) return formatHoursMinutes(rawValue / 60);
+  return formatCount(rawValue, "session");
 }
 
 /**

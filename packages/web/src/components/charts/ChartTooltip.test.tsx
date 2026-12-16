@@ -39,10 +39,10 @@ describe("ChartTooltip", () => {
 
     // Check data entries render correctly (labels without colon, values without unit)
     expect(screen.getByText("Actual")).toBeInTheDocument();
-    expect(screen.getByText("2450.0")).toBeInTheDocument();
+    expect(screen.getByText("2,450.0")).toBeInTheDocument();
 
     expect(screen.getByText("Goal Line")).toBeInTheDocument();
-    expect(screen.getByText("2800.0")).toBeInTheDocument();
+    expect(screen.getByText("2,800.0")).toBeInTheDocument();
   });
 
   it("titles a point with its date, as the chart's hooks hand it over", () => {
@@ -95,7 +95,7 @@ describe("ChartTooltip", () => {
         />
       );
 
-      expect(screen.getByText("1500.0 mi")).toBeInTheDocument();
+      expect(screen.getByText("1,500.0 mi")).toBeInTheDocument();
       expect(delta()).toBe("−300.0 vs Data 2026");
     });
 
@@ -148,7 +148,7 @@ describe("ChartTooltip", () => {
         />
       );
 
-      expect(screen.getByText("1500.0 mi")).toBeInTheDocument();
+      expect(screen.getByText("1,500.0 mi")).toBeInTheDocument();
       expect(screen.queryByText(/ vs /)).not.toBeInTheDocument();
       expect(screen.queryByText("Average · est 3,101")).not.toBeInTheDocument();
     });
@@ -210,7 +210,7 @@ describe("ChartTooltip", () => {
       />
     );
 
-    expect(screen.getByText("2450.57")).toBeInTheDocument();
+    expect(screen.getByText("2,450.57")).toBeInTheDocument();
   });
 
   it("handles string values", () => {

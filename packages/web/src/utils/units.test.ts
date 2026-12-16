@@ -12,6 +12,10 @@ import {
   MILES_TO_METERS,
   KM_TO_METERS,
   formatHoursMinutes,
+  formatCount,
+  formatImpactPct,
+  formatNumber,
+  formatPercent,
   splitSexagesimal,
 } from "./units";
 
@@ -223,6 +227,48 @@ describe("units", () => {
     it("should return meters unchanged when unit is meters", () => {
       const meters = 1000;
       expect(convertElevation(meters, "meters")).toBe(1000);
+    });
+  });
+
+  describe("formatNumber", () => {
+    it("groups thousands, to a fixed number of decimals", () => {
+      expect(formatNumber(12345.67)).toBe("12,346");
+      expect(formatNumber(1234.5, 1)).toBe("1,234.5");
+      expect(formatNumber(20, 1)).toBe("20.0");
+      expect(formatNumber(999.04, 1)).toBe("999.0");
+    });
+
+    it("drops trailing zeros on request", () => {
+      expect(formatNumber(20, 1, { trimZeros: true })).toBe("20");
+      expect(formatNumber(32.1869, 1, { trimZeros: true })).toBe("32.2");
+      expect(formatNumber(1609.344, 1, { trimZeros: true })).toBe("1,609.3");
+    });
+  });
+
+  describe("formatCount", () => {
+    it("groups the count and agrees the noun with it", () => {
+      expect(formatCount(1, "activity", "activities")).toBe("1 activity");
+      expect(formatCount(0, "activity", "activities")).toBe("0 activities");
+      expect(formatCount(1234, "activity", "activities")).toBe("1,234 activities");
+      expect(formatCount(2, "session")).toBe("2 sessions");
+    });
+
+    it("goes by the number it shows", () => {
+      expect(formatCount(1.2, "session")).toBe("1 session");
+      expect(formatCount(1.6, "session")).toBe("2 sessions");
+    });
+  });
+
+  describe("formatPercent", () => {
+    it("formats as formatNumber does, with a percent sign", () => {
+      expect(formatPercent(82.6)).toBe("83%");
+      expect(formatPercent(1234.56, 1)).toBe("1,234.6%");
+    });
+
+    it("keeps the impact share's floor", () => {
+      expect(formatImpactPct(0.05)).toBe("<0.1%");
+      expect(formatImpactPct(12.34)).toBe("12.3%");
+      expect(formatImpactPct(null)).toBeNull();
     });
   });
 

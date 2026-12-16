@@ -18,12 +18,7 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import type { FitRequest } from "../../hooks/useCameraController";
 import { ExternalLinkIcon } from "../ui/ExternalLinkIcon";
 import MapLoadingState from "./MapLoadingState";
-import {
-  convertDistance,
-  getDistanceLabel,
-  formatHoursMinutes,
-  type DistanceUnit,
-} from "../../utils/units";
+import { formatDistance, formatHoursMinutes, type DistanceUnit } from "../../utils/units";
 import { useThemeDateFormat } from "../theme/useThemeDateFormat";
 import { Panel } from "../theme/Panel";
 import { ErrorState } from "../ErrorState";
@@ -903,10 +898,7 @@ function RoutePopupCard({
   const movingTime = activity?.movingTime;
   const href = sourceHref(activity?.sourceUrl);
   const { formatActivityDate } = useThemeDateFormat();
-  const distance = `${convertDistance(selected.distanceMeters, distanceUnit).toLocaleString(
-    undefined,
-    { maximumFractionDigits: 1 }
-  )} ${getDistanceLabel(distanceUnit)}`;
+  const distance = formatDistance(selected.distanceMeters, distanceUnit);
   return (
     <div className="min-w-44 max-w-64 rounded-(--popup-radius) [border:var(--popup-border)] bg-card p-3 text-body-text [box-shadow:var(--popup-shadow)]">
       <div className="flex items-start justify-between gap-2">

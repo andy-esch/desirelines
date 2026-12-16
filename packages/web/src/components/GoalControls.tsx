@@ -1,7 +1,7 @@
 import React from "react";
 import { type Goals, validateGoals } from "../utils/goalCalculations";
 import { GOAL_COLORS } from "../constants/chartColors";
-import type { MetricUnit } from "../utils/units";
+import { formatNumber, type MetricUnit } from "../utils/units";
 import type { SportConfig } from "../api/activities";
 import { useGoalManager } from "../hooks/useGoalManager";
 import { InlineAlert } from "./InlineAlert";
@@ -176,7 +176,7 @@ const GoalControls: React.FC<GoalControlsProps> = ({
           // Names each control for its goal, so a screen reader can tell one goal's apart
           // from another's; the saved label, not the one being typed, so it holds still.
           const name = goal.label || `Goal ${index + 1}`;
-          const step = `${incrementSize.toLocaleString()} ${unit}`;
+          const step = `${formatNumber(incrementSize)} ${unit}`;
           return (
             <div
               key={goal.id}
@@ -254,9 +254,7 @@ const GoalControls: React.FC<GoalControlsProps> = ({
                   enterKeyHint="done"
                   aria-label={`${name} value`}
                   className={stepperField}
-                  value={
-                    editingId === goal.id ? editValue : `${goal.value.toLocaleString()} ${unit}`
-                  }
+                  value={editingId === goal.id ? editValue : `${formatNumber(goal.value)} ${unit}`}
                   onFocus={() => {
                     if (editingId !== goal.id) handleStartEdit(goal.id, goal.value);
                   }}

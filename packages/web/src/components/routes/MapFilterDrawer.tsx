@@ -9,6 +9,7 @@ import { NextHeadingLevel } from "../theme/NextHeadingLevel";
 import { SectionLabel } from "../theme/SectionLabel";
 import { MAP_CHROME_STYLE } from "./mapChrome";
 import {
+  formatNumber,
   convertDistance,
   getDistanceLabel,
   formatMetricDisplayValue,
@@ -16,6 +17,7 @@ import {
   formatElevation,
   type DistanceUnit,
   type ElevationUnit,
+  formatCount,
 } from "../../utils/units";
 
 const DRAWER_ID = "map-filter-drawer";
@@ -214,7 +216,7 @@ export default function MapFilterDrawer({
 
   const distanceLabel = getDistanceLabel(distanceUnit);
   const stats = {
-    count: totals.count.toLocaleString(),
+    count: formatNumber(totals.count),
     distance: formatMetricDisplayValue(
       convertDistance(totals.distanceMeters, distanceUnit),
       "distance",
@@ -251,7 +253,7 @@ export default function MapFilterDrawer({
   const liveSummary = isLoading
     ? ""
     : (statusMessage ??
-      `${stats.count} ${totals.count === 1 ? "activity" : "activities"}` +
+      formatCount(totals.count, "activity", "activities") +
         `${activeFilterCount > 0 ? " filtered" : ""} · ${stats.distance} · ` +
         `${stats.time} · ${stats.elevation}`);
   // Debounced so a slider drag doesn't flood the `aria-live` region with every
@@ -433,7 +435,7 @@ export default function MapFilterDrawer({
                   {isLoading
                     ? "Loading your routes…"
                     : filteredOut
-                      ? `of ${totalCount.toLocaleString()} · filtered`
+                      ? `of ${formatNumber(totalCount)} · filtered`
                       : activeFilterCount > 0
                         ? "filtered"
                         : "this year"}

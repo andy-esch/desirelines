@@ -80,6 +80,7 @@ export function toMapboxColor(color: string): string {
     number,
     number,
   ];
+  // eslint-disable-next-line no-restricted-properties -- a CSS value, not a number to show
   return `rgba(${r}, ${g}, ${b}, ${Number((a / 255).toFixed(3))})`;
 }
 

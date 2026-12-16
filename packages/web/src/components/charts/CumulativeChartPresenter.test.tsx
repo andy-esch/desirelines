@@ -45,10 +45,19 @@ function draw(overrides?: PropOverrides, extra?: Partial<CumulativeChartPresente
 const yAxisLabel = (container: HTMLElement) =>
   container.querySelector(".recharts-label")?.textContent;
 
+/** The y axis's tick labels, bottom to top. */
+const yTicksIn = (container: HTMLElement) =>
+  [...container.querySelectorAll(".recharts-yAxis-tick-labels text")].map((t) => t.textContent);
+
 const ACTUAL = "var(--color-chart-actual-line)";
 const AVERAGE = "var(--color-chart-average-line)";
 
 describe("CumulativeChartPresenter", () => {
+  it("groups thousands in the y axis's tick labels", () => {
+    const { container } = draw(undefined, { yAxisTicks: [0, 16000, 32000, 48000] });
+    expect(yTicksIn(container).at(-1)).toBe("48,000");
+  });
+
   describe("rendering", () => {
     it("draws the year, each goal and the average as lines", () => {
       const { container } = draw();

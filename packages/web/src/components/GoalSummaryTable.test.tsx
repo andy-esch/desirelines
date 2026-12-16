@@ -15,6 +15,8 @@ vi.mock("../hooks/useDangerThresholds", () => ({
         cycling: 20,
         running: 10,
         yoga: 2,
+        // Running's 20 miles a day, for an athlete in kilometers.
+        "running-km": 32.1869,
       };
       return defaults[sport] ?? Infinity;
     },
@@ -386,6 +388,20 @@ describe("GoalSummaryTable", () => {
       expect(banner).toHaveTextContent(/may be unsustainable/);
     });
 
+    it("rounds the limit in the warning", () => {
+      render(
+        <GoalSummaryTable
+          goals={testGoals([{ id: "1", value: 15000, label: "Dangerous Goal" }])}
+          currentValue={0}
+          yearContext={createYearContext(2025)}
+          unit="kilometers"
+          sport="running-km"
+        />
+      );
+
+      expect(screen.getByRole("alert")).toHaveTextContent(/exceeding 32\.2 kilometers\/day/);
+    });
+
     it("does not show warning banner when all goals are safe", () => {
       render(
         <GoalSummaryTable
@@ -461,6 +477,26 @@ describe("GoalSummaryTable", () => {
 
       const tbody = container.querySelector("tbody");
       expect(tbody).toHaveTextContent("0.0 miles/day");
+    });
+  });
+
+  describe("large numbers", () => {
+    it("groups thousands in the remaining and pace columns", () => {
+      const { container } = render(
+        <GoalSummaryTable
+          goals={testGoals([{ id: "1", value: 900000, label: "Climb" }])}
+          currentValue={12345}
+          yearContext={createYearContext(2025)}
+          unit="feet"
+          sport="hiking"
+        />
+      );
+
+      // 887,655 feet to go over the 200 days left from 15 June.
+      const row = container.querySelector("tbody tr");
+      expect(row).toHaveTextContent("900,000 feet");
+      expect(row).toHaveTextContent("887,655 feet");
+      expect(row).toHaveTextContent("4,438.3 feet/day");
     });
   });
 

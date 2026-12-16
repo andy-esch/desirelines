@@ -1,4 +1,5 @@
 import type { MomentumLevel } from "../utils/trainingMomentum";
+import { formatPercent } from "../utils/units";
 
 interface MomentumIndicatorProps {
   momentumLevel: MomentumLevel;
@@ -20,7 +21,7 @@ function getDescription(level: MomentumLevel, momentum: number | null): string {
   if (momentum === null) return "";
 
   const sign = momentum >= 0 ? "+" : "";
-  const percentage = `${sign}${momentum.toFixed(1)}%`;
+  const percentage = `${sign}${formatPercent(momentum, 1)}`;
 
   const trendMap: Record<string, string> = {
     "significantly-up": "Significantly ramping up",

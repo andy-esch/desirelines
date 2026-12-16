@@ -10,6 +10,7 @@
 import { CHART_COLORS, GOAL_COLORS, priorYearStroke } from "../../constants/chartColors";
 import { CHART_CONFIG } from "../../constants/chartConfig";
 import type { LegendItem } from "./ChartLegend";
+import { formatNumber } from "../../utils/units";
 
 export interface ChartLine {
   dataKey: string;
@@ -32,7 +33,7 @@ export const ACTUAL_LINE: ChartLine = {
 export function goalLine(goal: { label: string; value: number }, index: number): ChartLine {
   return {
     dataKey: `goal${index}`,
-    name: `${goal.label || "Goal"} ${Math.round(goal.value).toLocaleString()}`,
+    name: `${goal.label || "Goal"} ${formatNumber(goal.value)}`,
     stroke: GOAL_COLORS[index % GOAL_COLORS.length]!,
     width: CHART_CONFIG.strokeWidth.goal,
   };

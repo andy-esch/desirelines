@@ -111,7 +111,7 @@ describe("PacingChartPresenter", () => {
       const { container } = draw({ unitLabel });
       expect(labelsIn(container)).toEqual([
         axisTitle,
-        `Zone of Unachievability (25.0 ${unitLabel}/day)`,
+        `Zone of Unachievability (25 ${unitLabel}/day)`,
       ]);
     });
 
@@ -125,7 +125,7 @@ describe("PacingChartPresenter", () => {
     it("draws the threshold as a dashed line, labeled with the pace", () => {
       const { container } = draw({ dangerZone: { show: true, threshold: 25, yMax: 33 } });
       expect(thresholdIn(container)).toHaveAttribute("stroke-dasharray", "5 5");
-      expect(labelsIn(container)).toContain("Zone of Unachievability (25.0 mi/day)");
+      expect(labelsIn(container)).toContain("Zone of Unachievability (25 mi/day)");
     });
 
     it("hatches the zone with stripes of the danger color, in a pattern of its own", () => {
@@ -271,6 +271,14 @@ describe("PacingChartPresenter", () => {
       const ticks = yTicksIn(container);
       expect(ticks[0]).toBe("0.0");
       expect(ticks.at(-1)).toBe(naturalYMax.toFixed(1));
+    });
+
+    it("groups thousands in the tick labels", () => {
+      const { container } = draw({
+        naturalYMax: 2500,
+        dangerZone: { show: false, threshold: 25, yMax: 2500 },
+      });
+      expect(yTicksIn(container).at(-1)).toBe("2,500.0");
     });
 
     it("draws the same pace lower on a taller axis", () => {

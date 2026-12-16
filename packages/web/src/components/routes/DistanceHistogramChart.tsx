@@ -1,7 +1,13 @@
 import { useMemo } from "react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
 import type { MapActivity } from "../../api/map";
-import { convertDistance, getDistanceLabel, type DistanceUnit } from "../../utils/units";
+import {
+  formatNumber,
+  convertDistance,
+  getDistanceLabel,
+  type DistanceUnit,
+  formatCount,
+} from "../../utils/units";
 import { distanceHistogram } from "../../utils/mapInsights";
 import { chartLabelToString } from "../../utils/chartUtils";
 import RouteChartTooltip from "./RouteChartTooltip";
@@ -28,7 +34,7 @@ export default function DistanceHistogramChart({
   const data = useMemo(
     () =>
       distanceHistogram(activities).map((b) => ({
-        label: `${Math.round(convertDistance(b.start, distanceUnit))}`,
+        label: formatNumber(convertDistance(b.start, distanceUnit)),
         count: b.count,
         start: b.start,
         end: b.end,
@@ -67,7 +73,7 @@ export default function DistanceHistogramChart({
                 <RouteChartTooltip
                   name="Count"
                   formatLabel={(l) => `${chartLabelToString(l)}+ ${unit}`}
-                  formatValue={(v) => `${v} activities`}
+                  formatValue={(v) => formatCount(v, "activity", "activities")}
                 />
               }
             />

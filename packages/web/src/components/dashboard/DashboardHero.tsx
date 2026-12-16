@@ -13,6 +13,7 @@ import { Meter } from "../theme/Meter";
 import { LoadingValue } from "../theme/LoadingValue";
 import { MissingValue } from "../theme/MissingValue";
 import { useThemeStructure } from "../theme/useThemeStructure";
+import { formatNumber } from "../../utils/units";
 
 const ON_PACE: ReadonlySet<GoalPaceStatus> = new Set(["achieved", "ahead", "on-track"]);
 
@@ -134,7 +135,7 @@ export default function DashboardHero({
           <HeroNumber
             label="This week"
             card={card}
-            value={weekLoading ? pending : Math.round(weekDistance).toLocaleString()}
+            value={weekLoading ? pending : formatNumber(weekDistance)}
             suffix={
               weekLoading ? undefined : (
                 <span className="ms-1 text-[0.42em] text-[color:var(--hero-number-unit-color,currentColor)] [text-transform:var(--label-case)]">
@@ -147,7 +148,7 @@ export default function DashboardHero({
           <HeroNumber
             label="Activities · 12 mo"
             card={card}
-            value={countLoading ? pending : count.toLocaleString()}
+            value={countLoading ? pending : formatNumber(count)}
             className="text-(color:--hero-title-color)"
           />
           {/* With no goals to judge, the missing value rather than 0/0. */}
