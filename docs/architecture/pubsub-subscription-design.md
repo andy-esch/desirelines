@@ -23,7 +23,7 @@ Strava Webhook → Dispatcher (Cloud Run)
                         → deauth_events topic
                             └── Push → deletion-service (Cloud Run)
                                     ├── PostgreSQL (DELETE, CASCADE)
-                                    ├── BigQuery (archive + DELETE)
+                                    ├── BigQuery (subject-scoped deletes)
                                     └── Firestore (tokens, profile, config, allowlist)
 ```
 

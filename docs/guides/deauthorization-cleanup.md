@@ -39,10 +39,11 @@ PostgreSQL and Firestore use the UID. BigQuery uses the Strava subject. Every
 store gets a cleanup attempt. Conflicts, invalid bindings and store failures
 retry and can reach the DLQ.
 
-The BigQuery cleanup currently attempts a subject-scoped `DELETE` on
-`activities_live`. BigQuery blocks that DML while the table receives CDC streams
-or has unapplied changes. A successful delete also needs protection from
-delayed or replayed upserts before it can serve as a reconnect checkpoint.
+The [BigQuery purge](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py)
+attempts subject-scoped deletes on `activities`, `activities_staging`, and
+`activities_live`. BigQuery blocks the delete on `activities_live` while CDC
+streams or unapplied changes remain. Reconnect also requires a fence against
+delayed or replayed upserts.
 [BigQuery CDC limitations](https://docs.cloud.google.com/bigquery/docs/change-data-capture#limitations)
 
 V1 remains usable after registry removal, including when a store fails or an
@@ -51,11 +52,14 @@ ACK is lost. Desirelines targets cleanup within 48 hours of revocation. See
 
 ### BigQuery purge grants
 
-Confirm all three [purge tables](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py)
-exist, enable `stage_deletion_service_bigquery_table_grants`, and verify the
-direct grants. Revoke the dataset grant in a later apply. Before loading the
-production copy, use IAM checks to confirm the deletion identity has write
-access to the purge tables and that the guarded tables are outside its scope.
+Confirm the three purge tables exist, then enable
+`stage_deletion_service_bigquery_table_grants`. Check each table with
+`bq get-iam-policy --table PROJECT:desirelines.TABLE` for a direct
+`roles/bigquery.dataEditor` grant to the deletion service.
+
+Revoke the dataset grant in a later apply. Before loading the production
+copy, verify that the deletion identity's effective `bigquery.tables.updateData`
+access covers the purge tables and excludes the guarded tables.
 
 ### Generation-aware delivery
 
