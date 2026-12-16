@@ -16,10 +16,10 @@ import { Table } from "./ui/table";
 
 interface GoalSummaryTableProps {
   goals: Goals;
-  /** Current cumulative value in display units (distance, time, sessions, or elevation). */
+  /** Current cumulative value in the goals' unit. */
   currentValue: number;
   yearContext: YearContext;
-  /** Display unit label (e.g., "mi", "km", "sessions", "hours"). */
+  /** The goals' display unit, which needn't be the one the page's charts show. */
   unit: MetricUnit;
   /** Sport key (e.g., "cycling", "yoga") — drives the danger zone threshold lookup. */
   sport: string;

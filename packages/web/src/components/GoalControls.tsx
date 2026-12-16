@@ -20,7 +20,7 @@ interface GoalControlsProps {
    * logged. Added and reset goals start from it, and the suggestions' note goes by it.
    */
   paceEstimate: number;
-  /** Display unit label (e.g., "mi", "km", "sessions", "hours"). */
+  /** The goals' display unit, which needn't be the one the page's charts show. */
   unit: MetricUnit;
   /** Sport key (e.g., "cycling", "running", "yoga") — drives metric config lookup. */
   sport: string;

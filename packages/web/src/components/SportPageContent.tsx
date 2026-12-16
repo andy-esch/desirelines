@@ -29,6 +29,8 @@ export interface SportPageContentProps {
 
   // Data
   chartData: DistanceEntry[];
+  /** Anything logged this year, though the metric on show can still total 0. */
+  hasActivities: boolean;
   currentValue: number;
   estimatedYearEnd: number;
   isLoading: boolean;
@@ -43,9 +45,12 @@ export interface SportPageContentProps {
    * carry the right `metric` from creation. */
   primaryMetric: string;
 
-  // Goals
+  // Goals, with their unit, total so far and year-end estimate: all in the primary metric,
+  // whichever metric `unit` and `currentValue` are in.
   goals: Goals;
-  /** Year-end estimate at the current pace in the goals' own metric; 0 with nothing logged. */
+  goalUnit: MetricUnit;
+  goalCurrentValue: number;
+  /** Year-end estimate at the current pace; 0 with nothing logged. */
   goalPaceEstimate: number;
   /** Goals to pass to charts (pre-filtered: empty when not viewing primary metric) */
   chartGoals: Goals;
@@ -103,6 +108,7 @@ export default function SportPageContent({
   currentYear,
   yearContext,
   chartData,
+  hasActivities,
   currentValue,
   estimatedYearEnd,
   isLoading,
@@ -111,6 +117,8 @@ export default function SportPageContent({
   unit,
   primaryMetric,
   goals,
+  goalUnit,
+  goalCurrentValue,
   goalPaceEstimate,
   chartGoals,
   onGoalsChange,
@@ -177,7 +185,7 @@ export default function SportPageContent({
               goals={goals}
               onGoalsChange={onGoalsChange}
               paceEstimate={goalPaceEstimate}
-              unit={unit}
+              unit={goalUnit}
               sport={sport}
               primaryMetric={primaryMetric}
               sportConfig={sportConfig}
@@ -207,7 +215,7 @@ export default function SportPageContent({
           </div>
 
           {/* No data banner - show when viewing current year with no activities */}
-          {!isLoading && currentValue === 0 && isCurrentYear && (
+          {!isLoading && !hasActivities && isCurrentYear && (
             <Alert
               className="mb-6 flex items-center"
               role="alert"
@@ -242,6 +250,8 @@ export default function SportPageContent({
 
           <KPICards
             currentValue={currentValue}
+            goalUnit={goalUnit}
+            goalCurrentValue={goalCurrentValue}
             nextGoal={nextGoal}
             nextGoalProgress={nextGoalProgress}
             nextGoalGap={nextGoalGap}
@@ -254,7 +264,7 @@ export default function SportPageContent({
             isLoading={isLoading}
           />
 
-          {!isLoading && !error && chartData.length === 0 ? (
+          {!isLoading && !error && chartData.length === 0 && !hasActivities ? (
             <EmptyState
               sport={sport}
               year={currentYear}
@@ -265,9 +275,9 @@ export default function SportPageContent({
           ) : (
             <GoalSummaryTable
               goals={goals}
-              currentValue={currentValue}
+              currentValue={goalCurrentValue}
               yearContext={yearContext}
-              unit={unit}
+              unit={goalUnit}
               sport={sport}
               isLoading={isLoading}
             />

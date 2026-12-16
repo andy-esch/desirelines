@@ -133,6 +133,7 @@ const PacingMetricsChart = (props: PacingMetricsChartProps) => {
     distanceData,
     showFullYear,
     sport,
+    metric,
   });
 
   return (

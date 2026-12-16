@@ -15,6 +15,8 @@ interface UsePacingChartDataProps {
   distanceData: DistanceEntry[];
   showFullYear: boolean;
   sport?: string;
+  /** The metric `distanceData` is in; the sport's danger pace only applies to its own. */
+  metric?: string | undefined;
 }
 
 /**
@@ -35,6 +37,7 @@ export function usePacingChartData({
   distanceData,
   showFullYear,
   sport = "cycling",
+  metric,
 }: UsePacingChartDataProps) {
   const { getThreshold, getWarnAtFraction } = useDangerThresholds();
 
@@ -101,7 +104,7 @@ export function usePacingChartData({
   };
 
   // 6. Danger zone calculations
-  const dangerThreshold = getThreshold(sport);
+  const dangerThreshold = getThreshold(sport, metric);
   const warnAtFraction = getWarnAtFraction(sport);
 
   const maxActualPace = Math.max(...actualPacing.map((p) => p.y), currentValues.actual, 0);

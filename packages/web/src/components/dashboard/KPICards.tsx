@@ -14,6 +14,10 @@ export interface KPICardsProps {
   averagePace: number;
   /** Year context (current/past/future year state) */
   yearContext: YearContext;
+  /** The goals' display unit, which needn't be the current value's. */
+  goalUnit: MetricUnit;
+  /** Current cumulative value in the goals' unit. */
+  goalCurrentValue: number;
   /** Next goal information */
   nextGoal: {
     label?: string;
@@ -27,7 +31,7 @@ export interface KPICardsProps {
   paceNeededForNextGoal: number;
   /** Optional momentum indicator component */
   momentumIndicator?: React.ReactNode;
-  /** Unit label (e.g., "mi", "km", "sessions") */
+  /** The current value's unit, which follows the metric on show. */
   unit?: MetricUnit;
   /** Active metric ID (e.g., "distance_meters", "time_minutes"). Drives title text. */
   metric?: string | undefined;
@@ -55,6 +59,8 @@ function KPICards({
   currentValue,
   averagePace,
   yearContext,
+  goalUnit,
+  goalCurrentValue,
   nextGoal,
   nextGoalProgress,
   nextGoalGap,
@@ -66,10 +72,10 @@ function KPICards({
 }: KPICardsProps) {
   const metricTitle = getCurrentMetricTitle(metric, unit);
   const hasData = !isLoading && currentValue > 0;
+  const hasGoalData = !isLoading && goalCurrentValue > 0;
 
-  // Helper functions for cleaner rendering — all branch on `hasData` first
-  // to separate loading/empty state from data display logic. Loading keeps its
-  // placeholder; no data is a missing value.
+  // Each card's text branches on its data first: loading keeps a placeholder, and no data is
+  // a missing value.
   const noValue = isLoading ? <LoadingValue /> : <MissingValue />;
   const getCurrentValueDisplay = () => {
     if (!hasData) return noValue;
@@ -104,27 +110,27 @@ function KPICards({
   };
 
   const getNextGoalValue = () => {
-    if (!hasData) return noValue;
+    if (!hasGoalData) return noValue;
     return `${nextGoalProgress.toFixed(0)}%`;
   };
 
   const getNextGoalSubtitle = () => {
     if (isLoading) return "Loading…";
-    if (!hasData) return "No data available";
+    if (!hasGoalData) return "No data available";
 
     if (nextGoalGap > 0) {
-      return `${nextGoalGap.toFixed(0)} ${unit} to ${nextGoal?.value.toLocaleString()}`;
+      return `${nextGoalGap.toFixed(0)} ${goalUnit} to ${nextGoal?.value.toLocaleString()}`;
     }
 
     if (nextGoal) {
-      return `${nextGoal.value.toLocaleString()} ${unit} reached!`;
+      return `${nextGoal.value.toLocaleString()} ${goalUnit} reached!`;
     }
 
     return "No goal set";
   };
 
   const getPaceToGoalValue = () => {
-    if (!hasData) return noValue;
+    if (!hasGoalData) return noValue;
     if (yearContext.shouldShowPacing && paceNeededForNextGoal > 0) {
       return paceNeededForNextGoal.toFixed(1);
     }
@@ -137,7 +143,7 @@ function KPICards({
     if (yearContext.isFutureYear) return "Future year";
 
     if (paceNeededForNextGoal > 0) {
-      return `${unit} / day · ${formatDays(yearContext.daysRemaining)} left`;
+      return `${goalUnit} / day · ${formatDays(yearContext.daysRemaining)} left`;
     }
 
     return `${formatDays(yearContext.daysRemaining)} remaining`;

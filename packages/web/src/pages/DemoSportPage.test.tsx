@@ -3,6 +3,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import DemoSportPage from "./DemoSportPage";
 import type * as GoalCalcModule from "../utils/goalCalculations";
+import type { MetricsEntry } from "../api/activities";
 import { renderWithRouter } from "../test/renderWithRouter";
 import { DemoStore } from "../test/fixtures/demoStore";
 import { goalToDisplay } from "../utils/goalCalculations";
@@ -23,9 +24,10 @@ vi.mock("../hooks/useUserProfile", () => ({
   useUserProfile: () => ({ displayName: "Athlete", loading: false }),
 }));
 
+let demoMetrics: MetricsEntry[] | null = null;
 vi.mock("../hooks/useDemoData", () => ({
   useDemoData: () => ({
-    metrics: null,
+    metrics: demoMetrics,
     sportConfig: null,
     isLoading: false,
     error: null,
@@ -118,6 +120,7 @@ vi.mock("../components/SportPageContent", () => ({
     sport: string;
     currentYear: number;
     showAuthButton: boolean;
+    hasActivities: boolean;
     goals: { value: number }[];
     onGoalsChange: (
       goals: { id: string; value: number; label: string; metric: string }[]
@@ -140,6 +143,7 @@ vi.mock("../components/SportPageContent", () => ({
       <span data-testid="current-year">{props.currentYear}</span>
       <span data-testid="show-auth">{String(props.showAuthButton)}</span>
       <span data-testid="route-prefix">{props.routePrefix}</span>
+      <span data-testid="has-activities">{String(props.hasActivities)}</span>
       <button data-testid="change-sport" onClick={() => props.onSportChange("cycling")}>
         Change Sport
       </button>
@@ -158,6 +162,7 @@ describe("DemoSportPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    demoMetrics = null;
   });
 
   describe("demo banner", () => {
@@ -228,6 +233,16 @@ describe("DemoSportPage", () => {
       await renderWithRouter(<DemoSportPage sport="running" year="2025" />, { wrapper: DemoStore });
 
       expect(screen.getByTestId("route-prefix")).toHaveTextContent("/demo");
+    });
+
+    it.each([
+      ["nothing logged", [], "false"],
+      ["activities logged", [{ date: "2025-01-01", activities: 1 }], "true"],
+    ])("says whether there are activities with %s", async (_, metrics, expected) => {
+      demoMetrics = metrics;
+      await renderWithRouter(<DemoSportPage sport="running" year="2025" />, { wrapper: DemoStore });
+
+      expect(screen.getByTestId("has-activities")).toHaveTextContent(expected);
     });
   });
 
