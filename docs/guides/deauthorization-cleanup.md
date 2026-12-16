@@ -51,11 +51,11 @@ ACK is lost. Desirelines targets cleanup within 48 hours of revocation. See
 
 ### BigQuery purge grants
 
-Set `deletion_service_bigquery_access` to `overlap` and verify the direct
-Data Editor grants on all three [purge targets](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py).
-Then apply `tables` to revoke dataset-wide access. Verify the deletion identity
-can still read and update the purge tables and cannot update the guarded tables
-before loading the production copy. Use IAM checks for this verification.
+Confirm all three [purge tables](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py)
+exist, enable `stage_deletion_service_bigquery_table_grants`, and verify the
+direct grants. Revoke the dataset grant in a later apply. Before loading the
+production copy, use IAM checks to confirm the deletion identity has write
+access to the purge tables and that the guarded tables are outside its scope.
 
 ### Generation-aware delivery
 

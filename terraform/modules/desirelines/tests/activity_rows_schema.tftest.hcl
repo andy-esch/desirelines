@@ -187,11 +187,8 @@ run "prod_preserves_deployed_schema" {
   }
 
   assert {
-    condition = (
-      length(google_bigquery_dataset_iam_member.deletion_service_data_editor) == 1 &&
-      length(google_bigquery_table_iam_member.deletion_service_data_editor) == 0
-    )
-    error_message = "Retain the legacy grant until the environment opts in to table IAM."
+    condition     = length(google_bigquery_table_iam_member.deletion_service_data_editor) == 0
+    error_message = "Direct grants require an explicit opt-in."
   }
 }
 
@@ -249,27 +246,12 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
   }
 }
 
-run "deletion_iam_overlap_keeps_the_dataset_grant" {
+run "stage_deletion_table_grants_alongside_dataset_grant" {
   command = plan
   variables {
-    deletion_service_bigquery_access = "overlap"
-  }
-
-  assert {
-    condition = (
-      length(google_bigquery_dataset_iam_member.deletion_service_data_editor) == 1 &&
-      length(google_bigquery_table_iam_member.deletion_service_data_editor) == 3
-    )
-    error_message = "Stage the table grants before revoking dataset-wide access."
-  }
-}
-
-run "deletion_iam_tables_only_excludes_guarded_tables" {
-  command = plan
-  variables {
-    environment                      = "prod"
-    enable_guarded_analytics_staging = true
-    deletion_service_bigquery_access = "tables"
+    environment                                  = "prod"
+    enable_guarded_analytics_staging             = true
+    stage_deletion_service_bigquery_table_grants = true
   }
 
   override_resource {
@@ -283,7 +265,7 @@ run "deletion_iam_tables_only_excludes_guarded_tables" {
 
   assert {
     condition = (
-      length(google_bigquery_dataset_iam_member.deletion_service_data_editor) == 0 &&
+      google_bigquery_dataset_iam_member.deletion_service_data_editor.role == "roles/bigquery.dataEditor" &&
       google_project_iam_member.deletion_service_bigquery_job_user.role == "roles/bigquery.jobUser" &&
       toset([for grant in google_bigquery_table_iam_member.deletion_service_data_editor : grant.table_id]) == toset([
         "activities", "activities_staging", "activities_live"
@@ -293,6 +275,6 @@ run "deletion_iam_tables_only_excludes_guarded_tables" {
         grant.member == "serviceAccount:${google_service_account.deletion_service.email}"
       ])
     )
-    error_message = "The deletion service should retain job creation and direct editor grants on exactly its purge tables."
+    error_message = "Stage direct grants on exactly the purge tables and preserve the deletion service's existing access."
   }
 }

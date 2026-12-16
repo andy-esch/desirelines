@@ -95,16 +95,11 @@ variable "enable_guarded_analytics_staging" {
   nullable    = false
 }
 
-variable "deletion_service_bigquery_access" {
-  description = "Legacy purge IAM scope. Use dataset for existing access, overlap to add grants on the three existing purge tables, then tables after verifying those grants."
-  type        = string
-  default     = "dataset"
+variable "stage_deletion_service_bigquery_table_grants" {
+  description = "Add direct Data Editor grants after confirming all three legacy purge tables exist."
+  type        = bool
+  default     = false
   nullable    = false
-
-  validation {
-    condition     = contains(["dataset", "overlap", "tables"], var.deletion_service_bigquery_access)
-    error_message = "Deletion service BigQuery access must be dataset, overlap, or tables."
-  }
 }
 
 # Deployment version tracking for code provenance and observability
