@@ -659,7 +659,7 @@ resource "google_secret_manager_secret_iam_member" "postgres_writer_postgres_acc
 # Deletion Service IAM
 # ==============================================================================
 # Deletion service needs: Firestore (delete user docs), PostgreSQL (delete activities),
-# and BigQuery (archive + delete). It does NOT delete Firebase Auth users — no
+# and BigQuery (subject-scoped deletes). It does NOT delete Firebase Auth users — no
 # identitytoolkit grant exists and deletion_service_app deletes only those stores.
 
 # Deletion service needs Firestore access to delete user documents
@@ -672,6 +672,20 @@ resource "google_project_iam_member" "deletion_service_firestore" {
 # Deletion service needs BigQuery dataEditor for DML DELETE operations
 resource "google_bigquery_dataset_iam_member" "deletion_service_data_editor" {
   dataset_id = google_bigquery_dataset.activities_dataset.dataset_id
+  role       = "roles/bigquery.dataEditor"
+  member     = "serviceAccount:${google_service_account.deletion_service.email}"
+}
+
+# Stage direct grants on the existing purge tables before removing dataset IAM.
+resource "google_bigquery_table_iam_member" "deletion_service_data_editor" {
+  for_each = var.stage_deletion_service_bigquery_table_grants ? {
+    activities         = "activities"
+    activities_staging = "activities_staging"
+    activities_live    = google_bigquery_table.activities_live.table_id
+  } : {}
+
+  dataset_id = google_bigquery_dataset.activities_dataset.dataset_id
+  table_id   = each.value
   role       = "roles/bigquery.dataEditor"
   member     = "serviceAccount:${google_service_account.deletion_service.email}"
 }

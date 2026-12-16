@@ -185,6 +185,11 @@ run "prod_preserves_deployed_schema" {
     )
     error_message = "Production must explicitly opt in to guarded analytics staging."
   }
+
+  assert {
+    condition     = length(google_bigquery_table_iam_member.deletion_service_data_editor) == 0
+    error_message = "Direct grants require an explicit opt-in."
+  }
 }
 
 run "prod_stages_guarded_analytics_without_switching_writers" {
@@ -238,5 +243,38 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
       length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
     )
     error_message = "Production staging needs the scoped writer, with neither of the dev fixture grants."
+  }
+}
+
+run "stage_deletion_table_grants_alongside_dataset_grant" {
+  command = plan
+  variables {
+    environment                                  = "prod"
+    enable_guarded_analytics_staging             = true
+    stage_deletion_service_bigquery_table_grants = true
+  }
+
+  override_resource {
+    target          = google_service_account.deletion_service
+    override_during = plan
+    values = {
+      email = "deletion-service@desirelines-test.iam.gserviceaccount.com"
+      name  = "projects/desirelines-test/serviceAccounts/deletion-service@desirelines-test.iam.gserviceaccount.com"
+    }
+  }
+
+  assert {
+    condition = (
+      google_bigquery_dataset_iam_member.deletion_service_data_editor.role == "roles/bigquery.dataEditor" &&
+      google_project_iam_member.deletion_service_bigquery_job_user.role == "roles/bigquery.jobUser" &&
+      toset([for grant in google_bigquery_table_iam_member.deletion_service_data_editor : grant.table_id]) == toset([
+        "activities", "activities_staging", "activities_live"
+      ]) &&
+      alltrue([for grant in google_bigquery_table_iam_member.deletion_service_data_editor :
+        grant.dataset_id == "desirelines" && grant.role == "roles/bigquery.dataEditor" &&
+        grant.member == "serviceAccount:${google_service_account.deletion_service.email}"
+      ])
+    )
+    error_message = "Stage direct grants on exactly the purge tables and preserve the deletion service's existing access."
   }
 }

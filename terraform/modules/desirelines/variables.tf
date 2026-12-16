@@ -95,6 +95,13 @@ variable "enable_guarded_analytics_staging" {
   nullable    = false
 }
 
+variable "stage_deletion_service_bigquery_table_grants" {
+  description = "Add direct Data Editor grants after confirming all three legacy purge tables exist."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 # Deployment version tracking for code provenance and observability
 variable "deployment_version" {
   description = "Desired application version for observability and tag-based Cloud Run image fallback. Hosted releases use a full git commit SHA; image_digests select the deployed bytes. This value alone does not verify image provenance."
