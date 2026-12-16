@@ -1,6 +1,6 @@
 """Logging setup for Cloud Run services."""
 
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 import logging
 import os
 from typing import Any
@@ -19,11 +19,33 @@ def log_best_effort(callback: Callable[[], None]) -> None:
         return
 
 
+# Log keys that hold a Strava ID. Cloud Logging stores a JSON number as a double, which
+# rounds above 2^53, and Strava IDs can be larger, so these are written as strings.
+_STRAVA_ID_KEYS = frozenset(
+    {"external_id", "object_id", "owner_id", "athlete_id", "external_owner_id"}
+)
+
+
+def _json_fields(extra: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of ``extra`` with its Strava IDs as strings.
+
+    A copy, because ``CorrelationFilter`` adds its fields to ``json_fields`` in place.
+    """
+    fields = dict(extra)
+    for key in _STRAVA_ID_KEYS & fields.keys():
+        value = fields[key]
+        # bool is a subclass of int, and never an ID.
+        if isinstance(value, int) and not isinstance(value, bool):
+            fields[key] = str(value)
+    return fields
+
+
 class JsonFieldsAdapter(logging.LoggerAdapter[logging.Logger]):
     """LoggerAdapter that wraps extra fields in json_fields for GCP structured logging
 
     This adapter automatically transforms extra={...} into extra={"json_fields": {...}}
-    which is required by Google Cloud Logging to populate jsonPayload fields.
+    which is required by Google Cloud Logging to populate jsonPayload fields. Strava IDs
+    in it are written as strings.
     """
 
     def process(
@@ -31,8 +53,7 @@ class JsonFieldsAdapter(logging.LoggerAdapter[logging.Logger]):
     ) -> tuple[Any, MutableMapping[str, Any]]:
         """Wrap extra fields in json_fields for structured logging"""
         if kwargs.get("extra"):
-            # Wrap existing extra dict in json_fields
-            kwargs["extra"] = {"json_fields": kwargs["extra"]}
+            kwargs["extra"] = {"json_fields": _json_fields(kwargs["extra"])}
         return msg, kwargs
 
 

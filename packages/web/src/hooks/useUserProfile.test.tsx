@@ -78,7 +78,6 @@ describe("useUserProfile", () => {
   it("should format displayName correctly with first and last name", async () => {
     mockAuthState = { user: { uid: "123" }, loading: false };
     const mockProfile = {
-      strava_athlete_id: 123,
       first_name: "Andy",
       last_name: "Esch",
     };
@@ -98,7 +97,6 @@ describe("useUserProfile", () => {
   it("should format displayName correctly with only first name", async () => {
     mockAuthState = { user: { uid: "123" }, loading: false };
     const mockProfile = {
-      strava_athlete_id: 123,
       first_name: "Andy",
       last_name: null,
     };

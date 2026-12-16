@@ -247,6 +247,10 @@ backfill job initialize the tracer **before** constructing adapters that need it
 - Prefer **identifiers** over **content** — `external_id=12345` is useful in a trace search; `activity_name="Morning Run"` is PII.
 - Keep them small. Cloud Trace truncates large attribute values.
 
+## Log fields
+
+Strava IDs (`external_id`, `object_id`, `owner_id`, `athlete_id`, `external_owner_id`) are written as strings: Cloud Logging stores a JSON number as a double, which rounds above 2^53, and Strava IDs can be larger. The Go logger (`gcplog`) and stravapipe's `JsonFieldsAdapter` convert them, so log the integer as usual and quote the ID in a Logs Explorer search.
+
 ## Logs ↔ Trace correlation
 
 Both Go and Python emit structured JSON logs that Cloud Logging links to traces automatically:

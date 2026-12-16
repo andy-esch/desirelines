@@ -140,7 +140,7 @@ describe("SettingsPage", () => {
     mockUseUserProfile.mockReturnValue({
       displayName: "Jane Doe",
       loading: false,
-      profile: { strava_athlete_id: 123, first_name: "Jane", last_name: "Doe" },
+      profile: { first_name: "Jane", last_name: "Doe" },
       error: null,
     });
     mockUsePreferences.mockReturnValue({

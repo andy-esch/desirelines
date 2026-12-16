@@ -4,7 +4,19 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 )
+
+// stravaIDKeys are the log keys that hold a Strava ID. Cloud Logging stores a JSON number
+// as a double, which rounds above 2^53, and Strava IDs can be larger, so these are written
+// as strings.
+var stravaIDKeys = map[string]bool{
+	"external_id":       true,
+	"object_id":         true,
+	"owner_id":          true,
+	"athlete_id":        true,
+	"external_owner_id": true,
+}
 
 // LevelCritical is a custom log level for critical errors (system crashes, etc.).
 // This maps to GCP's CRITICAL severity, which is higher than ERROR.
@@ -41,7 +53,14 @@ func NewWithOptions(opts Options) *slog.Logger {
 		Level:     opts.Level,
 		AddSource: opts.AddSource,
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			// Don't modify attributes in nested groups
+			if stravaIDKeys[a.Key] {
+				a.Value = idAsString(a.Value)
+				return a
+			}
+
+			// slog passes its own attributes (time, level, msg, source) with groups == nil,
+			// and the caller's with a non-nil groups slice, empty at the top level. Only
+			// slog's are renamed, so a caller's "source" key keeps its name.
 			if groups != nil {
 				return a
 			}
@@ -80,4 +99,16 @@ func NewWithOptions(opts Options) *slog.Logger {
 	})
 
 	return slog.New(handler)
+}
+
+// idAsString writes an integer as its decimal string and leaves any other value as it is.
+func idAsString(v slog.Value) slog.Value {
+	switch v.Kind() {
+	case slog.KindInt64:
+		return slog.StringValue(strconv.FormatInt(v.Int64(), 10))
+	case slog.KindUint64:
+		return slog.StringValue(strconv.FormatUint(v.Uint64(), 10))
+	default:
+		return v
+	}
 }

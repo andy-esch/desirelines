@@ -18,7 +18,6 @@ const FirestoreTimestampSchema = z.object({
  * Athlete Profile schema matching Firestore 'private/profile' document
  */
 export const AthleteProfileSchema = z.object({
-  strava_athlete_id: z.number(),
   first_name: z.string().optional().nullable(),
   last_name: z.string().optional().nullable(),
   profile_url: z.string().optional().nullable(),
