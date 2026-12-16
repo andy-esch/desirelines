@@ -12,6 +12,7 @@ import StyledSelect from "../StyledSelect";
 import type { TuningParams } from "../../utils/demoDataGenerator";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { Panel } from "../theme/Panel";
+import { formatCount } from "../../utils/units";
 
 interface ActivityCalendarHeatmapProps {
   className?: string | undefined;
@@ -429,7 +430,7 @@ export default function ActivityCalendarHeatmap({
                   const color = getIntensityColor(count);
                   // Color alone can't convey the count to AT; expose the same text the
                   // hover `title` shows as an image label (the cell is a data point).
-                  const cellLabel = `${dateStr}: ${count} ${count === 1 ? "activity" : "activities"}`;
+                  const cellLabel = `${dateStr}: ${formatCount(count, "activity", "activities")}`;
 
                   return (
                     <div

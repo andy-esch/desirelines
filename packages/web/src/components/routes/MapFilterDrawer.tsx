@@ -17,6 +17,7 @@ import {
   formatElevation,
   type DistanceUnit,
   type ElevationUnit,
+  formatCount,
 } from "../../utils/units";
 
 const DRAWER_ID = "map-filter-drawer";
@@ -252,7 +253,7 @@ export default function MapFilterDrawer({
   const liveSummary = isLoading
     ? ""
     : (statusMessage ??
-      `${stats.count} ${totals.count === 1 ? "activity" : "activities"}` +
+      formatCount(totals.count, "activity", "activities") +
         `${activeFilterCount > 0 ? " filtered" : ""} · ${stats.distance} · ` +
         `${stats.time} · ${stats.elevation}`);
   // Debounced so a slider drag doesn't flood the `aria-live` region with every

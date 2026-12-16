@@ -36,6 +36,7 @@ import {
   convertDistance,
   getDistanceLabel,
   formatHoursMinutes,
+  formatCount,
 } from "../utils/units";
 import { normalizeSports } from "../utils/sportConfig";
 
@@ -170,7 +171,7 @@ export default function ChartsPage() {
         case "movingTimeSeconds":
           return formatHoursMinutes(v);
         case "count":
-          return v === 1 ? "1 activity" : `${v} activities`;
+          return formatCount(v, "activity", "activities");
       }
     },
     [metric, userSettings.distanceUnit]

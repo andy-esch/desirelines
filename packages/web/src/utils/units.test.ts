@@ -12,6 +12,7 @@ import {
   MILES_TO_METERS,
   KM_TO_METERS,
   formatHoursMinutes,
+  formatCount,
   formatImpactPct,
   formatNumber,
   formatPercent,
@@ -241,6 +242,20 @@ describe("units", () => {
       expect(formatNumber(20, 1, { trimZeros: true })).toBe("20");
       expect(formatNumber(32.1869, 1, { trimZeros: true })).toBe("32.2");
       expect(formatNumber(1609.344, 1, { trimZeros: true })).toBe("1,609.3");
+    });
+  });
+
+  describe("formatCount", () => {
+    it("groups the count and agrees the noun with it", () => {
+      expect(formatCount(1, "activity", "activities")).toBe("1 activity");
+      expect(formatCount(0, "activity", "activities")).toBe("0 activities");
+      expect(formatCount(1234, "activity", "activities")).toBe("1,234 activities");
+      expect(formatCount(2, "session")).toBe("2 sessions");
+    });
+
+    it("goes by the number it shows", () => {
+      expect(formatCount(1.2, "session")).toBe("1 session");
+      expect(formatCount(1.6, "session")).toBe("2 sessions");
     });
   });
 

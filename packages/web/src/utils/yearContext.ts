@@ -48,6 +48,7 @@ export interface YearContext {
 }
 
 import { getTodayUtcAnchored } from "./dateUtils";
+import { formatCount } from "./units";
 
 /**
  * Create a YearContext for the given year
@@ -124,7 +125,7 @@ export function getDaysInYear(year: number): number {
 
 /** "1 day", "2 days": the first and last days of the year count one elapsed or remaining. */
 export function formatDays(days: number): string {
-  return `${days} ${days === 1 ? "day" : "days"}`;
+  return formatCount(days, "day");
 }
 
 /**

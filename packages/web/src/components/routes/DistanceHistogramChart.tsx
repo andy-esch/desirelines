@@ -6,6 +6,7 @@ import {
   convertDistance,
   getDistanceLabel,
   type DistanceUnit,
+  formatCount,
 } from "../../utils/units";
 import { distanceHistogram } from "../../utils/mapInsights";
 import { chartLabelToString } from "../../utils/chartUtils";
@@ -72,7 +73,7 @@ export default function DistanceHistogramChart({
                 <RouteChartTooltip
                   name="Count"
                   formatLabel={(l) => `${chartLabelToString(l)}+ ${unit}`}
-                  formatValue={(v) => `${formatNumber(v)} activities`}
+                  formatValue={(v) => formatCount(v, "activity", "activities")}
                 />
               }
             />

@@ -91,6 +91,13 @@ export function formatPercent(value: number, decimals = 0): string {
   return `${formatNumber(value, decimals)}%`;
 }
 
+/**
+ * A count with its noun, which agrees with the number shown: "1 activity", "1,234 activities".
+ */
+export function formatCount(count: number, singular: string, plural = `${singular}s`): string {
+  return `${formatNumber(count)} ${Math.round(count) === 1 ? singular : plural}`;
+}
+
 /** A share of the goal as a percent, or null where there is none (render `MissingValue`). */
 export function formatImpactPct(pct: number | null): string | null {
   if (pct == null) return null;
@@ -212,7 +219,7 @@ export function formatHoursMinutes(hours: number): string {
 /**
  * Format a metric value for compact display, including the unit label.
  * Distance: 1 decimal below 100, a whole number from 100, with unit.
- * Time: human-friendly duration (e.g., "1 hr 13 min") — unit is baked into the format.
+ * Time: a duration such as "1 hr 13 min", which carries its own units.
  * Sessions: rounded integer with unit.
  */
 export function formatMetricDisplayValue(

@@ -1,9 +1,9 @@
 import { useWeeklySummary } from "../../hooks/useWeeklySummary";
 import {
-  formatNumber,
   formatPercent,
   formatMetricDisplayValue,
   formatHoursMinutes,
+  formatCount,
 } from "../../utils/units";
 import Skeleton, { SkeletonRegion } from "../Skeleton";
 import { ErrorState } from "../ErrorState";
@@ -127,11 +127,7 @@ export default function WeeklySummaryCard() {
               {totalDistance > 0 && (totalTime > 0 || totalSessions > 0) && ", "}
               {totalTime > 0 && <span>{formatHoursMinutes(totalTime)}</span>}
               {totalTime > 0 && totalSessions > 0 && ", "}
-              {totalSessions > 0 && (
-                <span>
-                  {formatNumber(totalSessions)} session{Math.round(totalSessions) !== 1 ? "s" : ""}
-                </span>
-              )}
+              {totalSessions > 0 && <span>{formatCount(totalSessions, "session")}</span>}
             </small>
           </div>
         </>

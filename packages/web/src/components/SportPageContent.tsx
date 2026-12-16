@@ -11,7 +11,7 @@ import GoalSummaryTable from "./GoalSummaryTable";
 import EmptyState from "./EmptyState";
 import type { Goals } from "../utils/goalCalculations";
 import type { Goal } from "../utils/goalCalculations";
-import { formatNumber, type MetricUnit } from "../utils/units";
+import { type MetricUnit, formatCount } from "../utils/units";
 import type { YearContext } from "../utils/yearContext";
 import type { DistanceEntry } from "../types/activity";
 import { useSportConfig } from "../hooks/useSportConfig";
@@ -100,7 +100,7 @@ export interface SportPageContentProps {
 /** The sport page kicker, e.g. `Sport · 84 activities in 2026`, once the count has loaded. */
 function sportKicker(count: number | undefined, year: number): string {
   if (count == null) return "Sport";
-  return `Sport · ${formatNumber(count)} ${count === 1 ? "activity" : "activities"} in ${year}`;
+  return `Sport · ${formatCount(count, "activity", "activities")} in ${year}`;
 }
 
 export default function SportPageContent({
