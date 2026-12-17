@@ -10,10 +10,10 @@ from typing import Any
 from urllib.parse import urlencode
 
 from google.cloud import bigquery
-from ops.analytics_shadow.worker import SEQUENCE
 from ops.dlq_replay import PubSub, ReplayError
 
 from stravapipe.adapters.firestore.activity_connection import validate_generation
+from stravapipe.adapters.gcp.guarded_analytics import SEQUENCE
 from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 
 MAX_RECEIPTS = 1_000

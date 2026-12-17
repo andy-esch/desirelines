@@ -7,7 +7,7 @@
 | [**web**](web/) | TypeScript | Vite + React | Frontend — goal visualization, Strava OAuth, multi-sport dashboards |
 | [**apigateway**](apigateway/) | Go | Cloud Run | REST API — serves activity data from PostgreSQL to the frontend |
 | [**dispatcher**](dispatcher/) | Go | Cloud Run | Webhook receiver — enriches Strava events via API, publishes to Pub/Sub |
-| [**stravapipe**](stravapipe/) | Python | Cloud Run (×2) + Job | Event processors — postgres-writer, deletion-service, backfill |
+| [**stravapipe**](stravapipe/) | Python | Cloud Run | Data pipeline services and batch jobs |
 | [**shared**](shared/) | Go | Library | Shared utilities — structured logging, OTel, rate limiting, Firestore token store |
 
 ## Data Flow
@@ -74,13 +74,8 @@ Go webhook receiver — the only service that calls the Strava API. Enriches act
 
 ### stravapipe
 
-Python mono-image with multiple Cloud Run entrypoints:
-
-- **postgres-writer** — syncs activities to PostgreSQL via SQLAlchemy
-- **deletion-service** — deletes all user data on Strava deauthorization ([API Agreement §5.4](https://www.strava.com/legal/api))
-- **backfill** — batch job for historical activity import
-
-Hexagonal architecture: `domain/` → `ports/` → `adapters/` → `application/` → `cloudrun/`.
+The [Stravapipe runtime inventory](stravapipe/README.md#services-and-jobs) lists
+entrypoints and triggers. All use the same Python image.
 
 ### shared
 

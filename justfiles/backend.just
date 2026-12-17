@@ -301,10 +301,11 @@ proto-gen-backend: generate-bq-proto
     @rm -rf dist/codegen
     pants export-codegen schemas/proto::
     @echo "📋 Syncing generated code to source tree..."
-    # Python: Copy sports_metrics and webhook protos to stravapipe
+    # Python: Copy stravapipe's generated protos into its runtime package
     @mkdir -p packages/stravapipe/src/stravapipe/types/generated
     @find dist/codegen/schemas/proto -name "sports_metrics_pb2.py*" -exec cp {} packages/stravapipe/src/stravapipe/types/generated/ \;
     @find dist/codegen/schemas/proto -name "webhook_pb2.py*" -exec cp {} packages/stravapipe/src/stravapipe/types/generated/ \;
+    @find dist/codegen/schemas/proto -name "bq_activity_rows_pb2.py*" -exec cp {} packages/stravapipe/src/stravapipe/types/generated/ \;
     @touch packages/stravapipe/src/stravapipe/types/generated/__init__.py
     # Go: Copy .pb.go files to apigateway and dispatcher
     @mkdir -p packages/apigateway/types/generated packages/apigateway/types/generated/activitiesv1 packages/dispatcher/types/generated
@@ -360,8 +361,6 @@ _bq-rehearse target:
     set -euo pipefail
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
-    protoc -I schemas/proto --descriptor_set_out="$scratch/row.pb" \
-        schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto
     go build -o "$scratch/publish-rows" ./scripts/ops/analytics_shadow/publish.go
     PYTHONPATH="$PWD/scripts" uv run --directory packages/stravapipe --frozen \
         python -m ops.analytics_shadow.rehearse "$scratch" {{quote(target)}}

@@ -203,11 +203,12 @@ The service template must reference the reviewed parent index; Cloud Run's
 revision digest can resolve to its platform child. Check that latest-created
 equals latest-ready, readiness is true, and the expected revision receives
 100% traffic. Repeat for API gateway, dispatcher, writer and deletion services;
-writer and deletion use `stravapipe`. Check the backfill job's configured
-`stravapipe` index and readiness too:
+writer and deletion use `stravapipe`. Verify the configured `stravapipe` index
+and readiness for the backfill job and the guarded analytics job when present in dev.
 
 ```bash
-gcloud run jobs describe desirelines-backfill --project="$PROJECT" --region=us-central1 \
+JOB=desirelines-backfill # or desirelines-guarded-analytics in dev
+gcloud run jobs describe "$JOB" --project="$PROJECT" --region=us-central1 \
   --format='yaml(spec.template.spec.template.spec.containers[0].image,status.conditions)'
 ```
 

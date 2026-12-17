@@ -1,40 +1,24 @@
-"""Commit and acknowledge a batch against guarded dev tables."""
+"""Commit and acknowledge a batch against the guarded analytics tables."""
 
 import base64
+from collections.abc import Callable, Sequence
 import json
-from pathlib import Path
 import re
 from typing import Any
 
 from google.cloud import bigquery
-from google.protobuf import (
-    descriptor_pb2,
-    descriptor_pool,
-    json_format,
-    message_factory,
-)
-from google.protobuf.message import Message
-from ops.dlq_replay import PubSub
+from google.protobuf import json_format
 
 from stravapipe.adapters.firestore.activity_connection import validate_generation
 from stravapipe.domain.ownership import ActivityOwner
+from stravapipe.types.generated.bq_activity_rows_pb2 import ActivityRow
 
 PROJECT = "desirelines-dev"
-LABELS = {"purpose": "synthetic-shadow-writer"}
+ACTIVITY_TABLE = f"{PROJECT}.desirelines.activities_guarded"
 SEQUENCE = re.compile(r"[0-9A-F]{16}/[0-9A-F]{16}")
 
 
-def row_message(descriptor: Path) -> type[Message]:
-    files = descriptor_pb2.FileDescriptorSet.FromString(descriptor.read_bytes())
-    pool = descriptor_pool.DescriptorPool()
-    for file in files.file:
-        pool.Add(file)
-    return message_factory.GetMessageClass(
-        pool.FindMessageTypeByName("desirelines.bigquery.cdc.v1.ActivityRow")
-    )
-
-
-def decode(message: dict[str, Any], row_type: type[Message]) -> dict[str, Any]:
+def decode(message: dict[str, Any]) -> dict[str, Any]:
     attrs = message.get("attributes", {})
     if (attrs.get("activity_owner_version"), attrs.get("activity_owner_provider")) != (
         "1",
@@ -48,7 +32,7 @@ def decode(message: dict[str, Any], row_type: type[Message]) -> dict[str, Any]:
     validate_generation(generation)
 
     row = json_format.MessageToDict(
-        row_type.FromString(base64.b64decode(message["data"], validate=True)),
+        ActivityRow.FromString(base64.b64decode(message["data"], validate=True)),
         preserving_proto_field_name=True,
     )
     operation = row.pop("_CHANGE_TYPE")
@@ -74,13 +58,33 @@ def decode(message: dict[str, Any], row_type: type[Message]) -> dict[str, Any]:
     }
 
 
+def _validate_schema(schema: Sequence[bigquery.SchemaField]) -> None:
+    pending = [(schema, ActivityRow.DESCRIPTOR)]
+    while pending:
+        fields, descriptor = pending.pop()
+        for field in fields:
+            wire = descriptor.fields_by_name.get(field.name)
+            if (
+                wire is None
+                or wire.is_repeated != (field.mode == "REPEATED")
+                or (wire.message_type is not None) != (field.field_type == "RECORD")
+            ):
+                raise ValueError(
+                    f"ActivityRow cannot project guarded table field {field.name}"
+                )
+            if wire.message_type is not None:
+                pending.append((field.fields, wire.message_type))
+
+
 def project(field: bigquery.SchemaField, node: str, depth: int = 0) -> str:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", field.name):
+        raise ValueError("Unsupported guarded table field name")
     if field.mode == "REPEATED":
         item = f"item{depth}"
         offset = f"offset{depth}"
         scalar = bigquery.SchemaField(field.name, field.field_type, fields=field.fields)
         return (
-            f"ARRAY(SELECT {project(scalar, item, depth + 1)} "  # noqa: S608 -- checked-in schema
+            f"ARRAY(SELECT {project(scalar, item, depth + 1)} "  # noqa: S608 -- validated schema
             f"FROM UNNEST(JSON_QUERY_ARRAY({node})) {item} "
             f"WITH OFFSET {offset} ORDER BY {offset})"
         )
@@ -98,21 +102,20 @@ def project(field: bigquery.SchemaField, node: str, depth: int = 0) -> str:
     return f"CAST(JSON_VALUE({node}) AS {kind})"
 
 
-class ShadowWriter:
+class GuardedWriter:
     def __init__(
         self,
         db: bigquery.Client,
-        pubsub: PubSub,
+        acknowledge: Callable[[str, list[str]], None],
         schema: list[bigquery.SchemaField],
-        row_type: type[Message],
         *,
-        scratch_suffix: str | None,
+        scratch_suffix: str | None = None,
     ) -> None:
         if db.project != PROJECT:
-            raise ValueError("expected a dev shadow writer")
+            raise ValueError("expected a dev guarded analytics writer")
+        _validate_schema(schema)
         self.db = db
-        self.pubsub = pubsub
-        self.row_type = row_type
+        self.acknowledge = acknowledge
         if scratch_suffix is None:
             self.dataset = f"{PROJECT}.desirelines"
             subscription = "desirelines-activity-rows-guarded-writer-dev"
@@ -145,7 +148,7 @@ class ShadowWriter:
             f"{col} = s.snapshot.{col}" for col in columns if col != "`id`"
         )
         values = ", ".join(f"s.snapshot.{col}" for col in columns)
-        # SQL interpolates only generated table names and the checked-in schema.
+        # Table names are fixed and the projection validates each schema field.
         self.write_sql = f"""
 BEGIN TRANSACTION;
 CREATE TEMP TABLE incoming AS SELECT
@@ -155,6 +158,17 @@ CREATE TEMP TABLE incoming AS SELECT
   JSON_VALUE(p, '$.seq') AS seq, JSON_VALUE(p, '$.op') AS op,
   JSON_VALUE(p, '$.message_id') AS message_id, PARSE_JSON(JSON_QUERY(p, '$.row')) AS row_json
 FROM UNNEST(@batch) AS p;
+
+-- Preserve deliveries for unknown owners, ambiguous bindings or unseeded generations.
+-- Strip Z so canonical UTC timestamps sort by time, including fractional seconds.
+ASSERT NOT EXISTS (
+  SELECT 1 FROM (SELECT DISTINCT subject, uid, generation FROM incoming) i
+  LEFT JOIN {self.connections} g ON g.provider = 'strava' AND g.subject = i.subject
+  GROUP BY i.subject, i.uid, i.generation
+  HAVING COUNT(g.subject) != 1 OR COUNTIF(
+    g.uid = i.uid AND RTRIM(g.generation, 'Z') >= RTRIM(i.generation, 'Z')
+  ) != 1
+) AS 'each delivery needs a unique current or newer connection';
 
 -- Mutate the same table as purge to serialize the binding check with the write.
 UPDATE {self.connections} g SET revision = revision + 1
@@ -204,7 +218,7 @@ COMMIT TRANSACTION;
             job_config=bigquery.QueryJobConfig(
                 maximum_bytes_billed=256 * 1024**2,
                 query_parameters=list(params),
-                labels=LABELS,
+                labels={"purpose": "guarded-analytics-writer"},
             ),
         )
         try:
@@ -215,9 +229,7 @@ COMMIT TRANSACTION;
         return job
 
     def commit_batch(self, received: list[dict[str, Any]]) -> bigquery.QueryJob:
-        batch = [
-            json.dumps(decode(item["message"], self.row_type)) for item in received
-        ]
+        batch = [json.dumps(decode(item["message"])) for item in received]
         return self.query(
             self.write_sql, (bigquery.ArrayQueryParameter("batch", "STRING", batch),)
         )
@@ -226,24 +238,14 @@ COMMIT TRANSACTION;
         if not received:
             return None
         ack_ids = [item["ackId"] for item in received]
+        if any(not isinstance(ack_id, str) or not ack_id for ack_id in ack_ids):
+            raise ValueError("Guarded delivery is missing an acknowledgement ID")
         job = self.commit_batch(received)
-        self.pubsub.ack(self.subscription, ack_ids)
+        try:
+            self.acknowledge(self.subscription, ack_ids)
+        except Exception as error:
+            error.add_note(
+                f"BigQuery job {job.job_id} committed before acknowledgement failed."
+            )
+            raise
         return job
-
-    def purge(self, owner: ActivityOwner) -> bigquery.QueryJob:
-        return self.query(
-            f"""
-BEGIN TRANSACTION;
-UPDATE {self.connections} SET active = FALSE, revision = revision + 1
-WHERE provider = 'strava' AND subject = @subject AND uid = @uid AND generation = @generation;
-ASSERT @@row_count = 1 AS 'purge requires the exact connection';
-DELETE FROM {self.activity} WHERE athlete.id = @subject;
-DELETE FROM {self.order} WHERE subject = @subject;
-COMMIT TRANSACTION;
-""",  # noqa: S608
-            (
-                bigquery.ScalarQueryParameter("subject", "INT64", int(owner.subject)),
-                bigquery.ScalarQueryParameter("uid", "STRING", owner.uid),
-                bigquery.ScalarQueryParameter("generation", "STRING", owner.generation),
-            ),
-        )

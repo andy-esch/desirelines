@@ -31,8 +31,8 @@ protobuf_sources(
     go_mod_address="packages/dispatcher:mod",
 )
 
-# BigQuery activity row proto (Go only: the dispatcher publishes it to the CDC
-# topic under use_topic_schema). GENERATED FILE: regenerate via
+# BigQuery activity row proto (Go publisher and Python guarded writer).
+# GENERATED FILE: regenerate via
 # `just generate-bq-proto`. CI's `verify-schemas` recipe catches drift.
 #
 # go_mod_address is required, not optional: the proto declares `option
@@ -41,6 +41,7 @@ protobuf_sources(
 protobuf_sources(
     name="bq_activity_rows",
     sources=["desirelines/bigquery/cdc/v1/bq_activity_rows.proto"],
+    python_resolve="stravapipe",
     go_mod_address="packages/dispatcher:mod",
 )
 

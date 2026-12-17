@@ -62,7 +62,7 @@ packages/
 ├── web/           # React frontend
 ├── apigateway/    # Go REST API
 ├── dispatcher/    # Go webhook receiver
-├── stravapipe/    # Python event processors (postgres-writer, deletion-service, backfill)
+├── stravapipe/    # Python data pipeline
 └── shared/        # Go shared library (logging, OTel, rate limiting)
 
 schemas/

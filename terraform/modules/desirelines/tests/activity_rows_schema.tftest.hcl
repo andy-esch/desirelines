@@ -134,6 +134,17 @@ run "dev_preserves_deployed_schema" {
 
   assert {
     condition = (
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].task_count == 1 &&
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].template[0].max_retries == 0 &&
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].template[0].service_account == google_service_account.guarded_analytics_writer[0].email &&
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].template[0].containers[0].image == google_cloud_run_v2_job.backfill.template[0].template[0].containers[0].image &&
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].template[0].containers[0].args == tolist(["-m", "stravapipe.cloudrun.guarded_analytics_job"])
+    )
+    error_message = "The on-demand job must run one task using the pinned pipeline image and scoped writer identity."
+  }
+
+  assert {
+    condition = (
       google_service_account_iam_member.guarded_analytics_impersonation[0].role == "roles/iam.serviceAccountTokenCreator" &&
       google_service_account_iam_member.guarded_analytics_impersonation[0].service_account_id == google_service_account.guarded_analytics_writer[0].name &&
       google_service_account_iam_member.guarded_analytics_impersonation[0].member == "user:${var.developer_email}" &&
@@ -242,10 +253,11 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
       length(google_service_account.guarded_analytics_writer) == 1 &&
       length(google_bigquery_table_iam_member.guarded_analytics_rows) == 3 &&
       google_pubsub_subscription_iam_member.guarded_analytics_subscriber[0].subscription == google_pubsub_subscription.activity_rows_guarded[0].name &&
+      length(google_cloud_run_v2_job.guarded_analytics) == 0 &&
       length(google_service_account_iam_member.guarded_analytics_impersonation) == 0 &&
       length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
     )
-    error_message = "Production staging needs the scoped writer, with neither of the dev fixture grants."
+    error_message = "Production stages the writer identity. Execution and fixture grants are dev-only."
   }
 }
 

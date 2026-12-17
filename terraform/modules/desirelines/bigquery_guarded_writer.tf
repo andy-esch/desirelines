@@ -113,6 +113,38 @@ resource "google_pubsub_subscription_iam_member" "guarded_analytics_subscriber" 
   member       = "serviceAccount:${google_service_account.guarded_analytics_writer[0].email}"
 }
 
+resource "google_cloud_run_v2_job" "guarded_analytics" {
+  count = var.environment == "dev" ? 1 : 0
+
+  name                = "${var.project_name}-guarded-analytics"
+  location            = var.gcp_region
+  deletion_protection = false
+  labels              = local.common_labels
+
+  template {
+    task_count = 1
+
+    template {
+      service_account = google_service_account.guarded_analytics_writer[0].email
+      max_retries     = 0
+      timeout         = "180s"
+
+      containers {
+        image   = local.image_ref.stravapipe
+        command = ["python"]
+        args    = ["-m", "stravapipe.cloudrun.guarded_analytics_job"]
+
+        resources {
+          limits = {
+            cpu    = "1"
+            memory = "512Mi"
+          }
+        }
+      }
+    }
+  }
+}
+
 resource "google_service_account_iam_member" "guarded_analytics_impersonation" {
   count = local.guarded_dev_fixtures ? 1 : 0
 

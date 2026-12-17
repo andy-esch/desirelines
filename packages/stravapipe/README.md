@@ -2,15 +2,14 @@
 
 Strava data pipeline: writes activities to PostgreSQL, backfills history, and deletes user data on deauthorization.
 
-## Services
-
-This package provides two Cloud Run services and one Cloud Run job:
+## Services and jobs
 
 | Service | Type | Description | Trigger |
 |---------|------|-------------|---------|
 | `postgres-writer` | Service | Syncs activities to PostgreSQL | Pub/Sub push (`activity_events`) |
-| `deletion-service` | Service | Deletes all user data on Strava deauthorization | Pub/Sub push (`deauth_events`) |
+| `deletion-service` | Service | Processes Strava deauthorization cleanup | Pub/Sub push (`deauth_events`) |
 | `backfill` | Job | Backfills historical activities to PG | Manual (`gcloud run jobs execute`) |
+| `guarded-analytics` | Dev job | Writes queued batches to the guarded BigQuery table | [Manual](../../scripts/ops/README.md#on-demand-dev-job) |
 
 See the [deauthorization handoff](../../docs/guides/deauthorization-cleanup.md)
 for ownership validation, cleanup and rollback.
@@ -20,11 +19,7 @@ for ownership validation, cleanup and rollback.
 ```
 packages/stravapipe/
 ├── src/stravapipe/
-│   ├── cloudrun/               # Cloud Run entrypoints
-│   │   ├── postgres_writer_app.py  # FastAPI service
-│   │   ├── deletion_service_app.py # FastAPI service (user data deletion)
-│   │   ├── backfill_job.py     # Batch job (runs to completion)
-│   │   └── pubsub.py           # CloudEvent parsing
+│   ├── cloudrun/               # Cloud Run entrypoints and request handling
 │   ├── application/            # Business logic
 │   │   ├── backfill/           # Historical activity backfill
 │   │   ├── deletion/           # User data deletion (deauthorization)
@@ -32,7 +27,7 @@ packages/stravapipe/
 │   ├── adapters/               # External service clients
 │   │   ├── strava/             # Strava API
 │   │   ├── firestore/          # Per-user token storage
-│   │   ├── gcp/                # BigQuery client (deauthorization deletes)
+│   │   ├── gcp/                # BigQuery adapters
 │   │   ├── postgres/           # Activity repository
 │   │   └── proto/              # Protobuf adapters (webhook)
 │   ├── domain/                 # Domain models
@@ -44,10 +39,10 @@ packages/stravapipe/
 │   ├── exceptions.py
 │   └── retry.py                # HTTP retry policy
 ├── tests/
-└── Dockerfile                 # Mono-image for all services (CMD overridden per-service)
+└── Dockerfile                 # Shared image for services and jobs
 ```
 
-**Type Definitions:** Webhook and sports metrics types are defined in `schemas/proto/` and shared with Go services. Generated code lives in `types/generated/`. See `just proto-gen-backend`.
+`just proto-gen-backend` generates the shared Python and Go types from `schemas/proto/`.
 
 ## Development
 
@@ -110,7 +105,7 @@ See [Docker Guide](../../docs/guides/docker.md) and [Deployment Guide](../../doc
 
 ## Configuration
 
-Each service has its own config class in `config/`:
+Pipeline configuration lives in `config/`.
 
 - `PostgresWriterConfig` - GCP project, PostgreSQL connection string, Firestore database
 - `DeletionServiceConfig` - GCP project, PG connection, BigQuery dataset, Firestore database

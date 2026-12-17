@@ -21,23 +21,24 @@ import google.auth  # pants: no-infer-dep
 from google.auth import impersonated_credentials  # pants: no-infer-dep
 from google.auth.transport.requests import Request  # pants: no-infer-dep
 from google.cloud import bigquery
-from ops.analytics_shadow.worker import (
-    LABELS,
-    PROJECT,
-    ShadowWriter,
-    decode,
-    row_message,
-)
 from ops.dlq_replay import PubSub
 
+from stravapipe.adapters.gcp.guarded_analytics import (
+    PROJECT,
+    GuardedWriter,
+    decode,
+)
 from stravapipe.domain.ownership import ActivityOwner
 
 ROOT = Path(__file__).resolve().parents[3]
 PROTO = ROOT / "schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto"
 SCHEMA = ROOT / "schemas/bigquery/activities_live.json"
 GUARDED_TOPIC = "desirelines-activity-rows-guarded-dev"
+LABELS = {"purpose": "synthetic-shadow-writer"}
 OLD, NEW = "2026-12-01T00:00:00.123456781Z", "2026-12-01T00:00:00.123456782Z"
+FUTURE = "2026-12-01T00:00:00.123456783Z"
 A, B = 922000041, 922000042
+UNKNOWN = 922000043
 FIRST, KEEP, DELETE, UNSEEN = range(9007199254741001, 9007199254741005)
 
 
@@ -60,9 +61,12 @@ def sample(field: bigquery.SchemaField, path: str) -> Any:
 
 
 def provision(
-    worker: ShadowWriter, schema: list[bigquery.SchemaField], cleanup: ExitStack
+    worker: GuardedWriter,
+    pubsub: PubSub,
+    schema: list[bigquery.SchemaField],
+    cleanup: ExitStack,
 ) -> None:
-    db, pubsub = worker.db, worker.pubsub
+    db = worker.db
     name = worker.subscription.rsplit("/", 1)[1]
     root = f"projects/{PROJECT}"
     schema_path, topic = f"{root}/schemas/{name}", f"{root}/topics/{name}"
@@ -140,7 +144,8 @@ def report(
 
 @dataclass(frozen=True)
 class Fixture:
-    worker: ShadowWriter
+    worker: GuardedWriter
+    pubsub: PubSub
     publisher: Path
     topic: str
     schema: list[bigquery.SchemaField]
@@ -196,7 +201,7 @@ class Fixture:
         prefix = None if event_second is None else f"{event_second:016X}/"
         messages = []
         for _ in range(3):
-            for item in self.worker.pubsub.pull(self.worker.subscription):
+            for item in self.pubsub.pull(self.worker.subscription):
                 if scope is not None:
                     message = item["message"]
                     if (
@@ -204,7 +209,7 @@ class Fixture:
                         not in uids
                     ):
                         continue
-                    row = decode(message, self.worker.row_type)
+                    row = decode(message)
                     subject = scope.get(int(row["id"]))
                     check(
                         subject is not None
@@ -247,7 +252,7 @@ def verify_redelivery(fixture: Fixture, rows: dict[int, dict[str, Any]]) -> None
     first_job = worker.commit_batch(original)
     report("write before ACK", first_job, original)
     check(fixture.read() == rows, "all fixture columns queryable before ACK")
-    worker.pubsub.release(worker.subscription, [item["ackId"] for item in original])
+    fixture.pubsub.release(worker.subscription, [item["ackId"] for item in original])
 
     replay = fixture.pull(len(rows))
     check(
@@ -265,9 +270,28 @@ def verify_redelivery(fixture: Fixture, rows: dict[int, dict[str, Any]]) -> None
     check(fixture.read() == rows, "replay preserves the committed rows")
 
 
+def purge_fixture(worker: GuardedWriter, owner: ActivityOwner) -> bigquery.QueryJob:
+    return worker.query(
+        f"""
+BEGIN TRANSACTION;
+UPDATE {worker.connections} SET active = FALSE, revision = revision + 1
+WHERE provider = 'strava' AND subject = @subject AND uid = @uid AND generation = @generation;
+ASSERT @@row_count = 1 AS 'purge requires the exact connection';
+DELETE FROM {worker.activity} WHERE athlete.id = @subject;
+DELETE FROM {worker.order} WHERE subject = @subject;
+COMMIT TRANSACTION;
+""",  # noqa: S608 -- fixed dev tables, bound fixture owner
+        (
+            bigquery.ScalarQueryParameter("subject", "INT64", int(owner.subject)),
+            bigquery.ScalarQueryParameter("uid", "STRING", owner.uid),
+            bigquery.ScalarQueryParameter("generation", "STRING", owner.generation),
+        ),
+    )
+
+
 def verify_reconnect(fixture: Fixture, other: dict[str, Any]) -> None:
     worker = fixture.worker
-    purge = worker.purge(ActivityOwner(f"fixture-{A}", str(A), OLD))
+    purge = purge_fixture(worker, ActivityOwner(f"fixture-{A}", str(A), OLD))
     print(f"generation purge: {purge.job_id}", flush=True)
     check(fixture.read() == {KEEP: other}, "purge preserves the other owner")
     worker.query(f"""
@@ -317,24 +341,37 @@ def exercise(fixture: Fixture) -> None:
 
     verify_reconnect(fixture, edited)
 
+    # Run these last. The disposable queue keeps the unacknowledged deliveries.
+    for label, subject, generation in [
+        ("unknown owner", UNKNOWN, OLD),
+        ("newer generation", A, FUTURE),
+    ]:
+        fixture.send(subject, FIRST, 130, generation=generation)
+        fixture.send(B, KEEP, 130, rich=True)
+        try:
+            fixture.apply(label, fixture.pull(2))
+        except BadRequest as exc:
+            if "each delivery needs a unique current or newer connection" not in str(
+                exc
+            ):
+                raise
+        else:
+            raise RuntimeError(f"Batch with {label} was accepted")
+        check(fixture.read()[KEEP] == edited, f"{label} leaves the batch uncommitted")
+
 
 def rehearse(scratch: Path) -> None:
     suffix = uuid4().hex[:12]
     name = f"scratch-shadow-{suffix}"
     schema = activity_schema()
     db = bigquery.Client(project=PROJECT, location="US")
-    worker = ShadowWriter(
-        db,
-        PubSub(),
-        schema,
-        row_message(scratch / "row.pb"),
-        scratch_suffix=suffix,
-    )
+    pubsub = PubSub()
+    worker = GuardedWriter(db, pubsub.ack, schema, scratch_suffix=suffix)
 
     print(f"Creating disposable resources {name} in {PROJECT}", flush=True)
     with ExitStack() as cleanup:
-        provision(worker, schema, cleanup)
-        exercise(Fixture(worker, scratch / "publish-rows", name, schema))
+        provision(worker, pubsub, schema, cleanup)
+        exercise(Fixture(worker, pubsub, scratch / "publish-rows", name, schema))
     print(
         f"PASS: verified {len(schema)} columns, replay, ordering and purge. Scratch resources removed.",
         flush=True,
@@ -349,7 +386,8 @@ def activity_schema() -> list[bigquery.SchemaField]:
 
 
 def exercise_staged(
-    worker: ShadowWriter,
+    worker: GuardedWriter,
+    pubsub: PubSub,
     publisher: Path,
     topic: str,
     schema: list[bigquery.SchemaField],
@@ -358,7 +396,7 @@ def exercise_staged(
     start = (1 << 59) + (randbits(56) << 3)
     a, b, first, keep = range(start, start + 4)
     print(f"Synthetic subjects {a}, {b}; activity IDs {first}, {keep}", flush=True)
-    fixture = Fixture(worker, publisher, topic, schema, {first: a, keep: b})
+    fixture = Fixture(worker, pubsub, publisher, topic, schema, {first: a, keep: b})
     params = (
         bigquery.ArrayQueryParameter("subjects", "INT64", [a, b]),
         bigquery.ArrayQueryParameter("ids", "INT64", [first, keep]),
@@ -385,7 +423,7 @@ COMMIT TRANSACTION;
         other = fixture.send(b, keep, 100)
         verify_redelivery(fixture, {first: initial, keep: other})
 
-        purge = worker.purge(ActivityOwner(f"fixture-{a}", str(a), OLD))
+        purge = purge_fixture(worker, ActivityOwner(f"fixture-{a}", str(a), OLD))
         print(f"Fixture purge: {purge.job_id}", flush=True)
         check(
             fixture.read() == {keep: other}, "purge preserves the other fixture owner"
@@ -430,10 +468,8 @@ def rehearse_staged(scratch: Path) -> None:
     )
     schema = activity_schema()
     with bigquery.Client(project=PROJECT, location="US", credentials=credentials) as db:
-        worker = ShadowWriter(
-            db, pubsub, schema, row_message(scratch / "row.pb"), scratch_suffix=None
-        )
-        exercise_staged(worker, scratch / "publish-rows", GUARDED_TOPIC, schema)
+        worker = GuardedWriter(db, pubsub.ack, schema)
+        exercise_staged(worker, pubsub, scratch / "publish-rows", GUARDED_TOPIC, schema)
     print(
         "PASS: staged dev replay and purge verified; fixture rows removed.", flush=True
     )
