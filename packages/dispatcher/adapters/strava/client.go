@@ -69,6 +69,10 @@ const (
 	defaultTokenURL = "https://www.strava.com/oauth/token"
 	defaultAPIBase  = "https://www.strava.com/api/v3"
 
+	// activitySource is the `desirelines.source` span attribute that goes with
+	// a Strava activity ID stamped as `desirelines.external_id`.
+	activitySource = "strava"
+
 	// Retry settings for token refresh.
 	tokenRetryAttempts = 2
 	tokenRetryBackoff  = 500 * time.Millisecond
@@ -353,6 +357,7 @@ func (c *Client) FetchActivity(ctx context.Context, owner ports.CredentialOwner,
 	ctx, spanDone := otel.StartSpan(ctx, c.tracer, "strava.fetch_activity",
 		attribute.Int64("desirelines.athlete_id", ownerID),
 		attribute.Int64("desirelines.external_id", activityID),
+		attribute.String("desirelines.source", activitySource),
 	)
 	defer func() { spanDone(err) }()
 
@@ -647,8 +652,9 @@ func (c *Client) refreshAndPersist(ctx context.Context, owner ports.CredentialOw
 	if shared {
 		// Mirrors desirelines.strava.token_conflict: makes a collapsed refresh
 		// filterable in Cloud Trace, so the rate of real concurrency is
-		// observable rather than assumed. Set for every participant, winner included — the attribute
-		// means "this refresh was shared", not "this caller lost".
+		// observable rather than assumed. Set for every participant, winner
+		// included — the attribute means "this refresh was shared", not "this
+		// caller lost".
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.refresh_singleflight_shared", true))
 	}
 	if err != nil {
@@ -769,8 +775,8 @@ func (c *Client) refreshAndPersistOnce(ctx context.Context, owner ports.Credenti
 		// rejected; retrying with the same token cannot recover. Surface
 		// immediately rather than burning a backoff and a second call.
 		// desirelines.strava.refresh_rejected makes this branch filterable in
-		// Cloud Trace without log-mining, like desirelines.strava.token_conflict
-		// and desirelines.strava.rate_limited.
+		// Cloud Trace without log-mining, as desirelines.strava.token_conflict
+		// and desirelines.strava.rate_limited do for theirs.
 		if errors.Is(err, errRefreshTokenRejected) {
 			trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.refresh_rejected", true))
 			// The tokens we read are known-bad: Strava rejected the refresh token.

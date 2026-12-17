@@ -127,11 +127,11 @@ func TraceIDResponseHeader(next http.Handler) http.Handler {
 	})
 }
 
-// StampRequestID is middleware that copies the chi-generated request ID (already
-// bridged into the request context by gcplog.BridgeRequestID) onto the active
-// OpenTelemetry server span as `desirelines.request_id`. gcplog's request
-// logger writes the same value as the `request_id` log field, so a Cloud Trace
-// filter `desirelines.request_id=<id>` and a Cloud Logging filter
+// StampRequestID is middleware that copies the chi-generated request ID
+// (already bridged into the request context by gcplog.BridgeRequestID) onto the
+// active OpenTelemetry server span as `desirelines.request_id`. gcplog's
+// request logger writes the same value as the `request_id` log field, so a
+// Cloud Trace filter `desirelines.request_id=<id>` and a Cloud Logging filter
 // `jsonPayload.request_id=<id>` find the same request.
 //
 // Place this middleware AFTER chi middleware.RequestID + gcplog.BridgeRequestID

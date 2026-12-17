@@ -208,6 +208,41 @@ func TestFetchActivity_Success(t *testing.T) {
 	}
 }
 
+// TestFetchActivity_SpanCarriesIDs pins the fetch span's ID attributes to the
+// names the dispatcher's webhook span and the postgres writer use, so one
+// Trace explorer filter finds all of them.
+func TestFetchActivity_SpanCarriesIDs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write([]byte(`{"id":12345}`)); err != nil {
+			t.Errorf("failed to write response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	tokenStore := &portstest.MockTokenStore{
+		Tokens: map[ports.CredentialOwner]*stravatoken.Data{
+			portstest.LegacyOwner(testOwnerID): {AccessToken: "a", RefreshToken: "r", ExpiresAt: futureExpiry()},
+		},
+	}
+	client, sr := newRecordingTestClient(server, tokenStore)
+
+	if _, err := client.FetchActivity(context.Background(), portstest.LegacyOwner(testOwnerID), testActivityID); err != nil {
+		t.Fatalf("FetchActivity() error = %v", err)
+	}
+
+	span := spanByName(t, sr, "strava.fetch_activity")
+	if got := spanAttrInt(span, "desirelines.athlete_id"); got != testOwnerID {
+		t.Errorf("desirelines.athlete_id = %d, want %d", got, testOwnerID)
+	}
+	if got := spanAttrInt(span, "desirelines.external_id"); got != testActivityID {
+		t.Errorf("desirelines.external_id = %d, want %d", got, testActivityID)
+	}
+	if got := spanAttrString(span, "desirelines.source"); got != "strava" {
+		t.Errorf("desirelines.source = %q, want strava", got)
+	}
+}
+
 func TestFetchActivity_NotFound(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -533,8 +568,9 @@ func TestFetchActivity_RefreshTokenRejected_DoesNotRetry(t *testing.T) {
 		t.Errorf("expected 1 token refresh call, got %d (must short-circuit on a confirmed refresh-token rejection)", tokenRefreshCount.Load())
 	}
 
-	// desirelines.strava.refresh_rejected pins the short-circuit branch as filterable
-	// in Cloud Trace — regression guard against silent loss of this signal.
+	// desirelines.strava.refresh_rejected pins the short-circuit branch as
+	// filterable in Cloud Trace — regression guard against silent loss of this
+	// signal.
 	span := spanByName(t, sr, "strava.refresh_token")
 	if !spanAttrBool(span, "desirelines.strava.refresh_rejected") {
 		t.Error("desirelines.strava.refresh_rejected attribute not set on short-circuit branch")
@@ -996,7 +1032,8 @@ func TestFetchActivity_ValidToken_NoRefresh(t *testing.T) {
 
 // TestFetchActivity_ProactiveRefreshOnExpiry: an expired stored token is
 // refreshed *before* the fetch (no doomed 401 round-trip), and the
-// strava.refresh_token span carries desirelines.strava.refresh_reason=proactive_expiry.
+// strava.refresh_token span carries
+// desirelines.strava.refresh_reason=proactive_expiry.
 func TestFetchActivity_ProactiveRefreshOnExpiry(t *testing.T) {
 	var activityCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1383,9 +1420,9 @@ func TestCircuitBreaker_TripsAfterConsecutiveFailures(t *testing.T) {
 	}
 }
 
-// TestCircuitBreaker_BreakerOpenStampsSpan verifies the desirelines.strava.breaker_open
-// span attribute is set on the fail-fast path so Cloud Trace surfaces
-// the breaker-open case without log-mining.
+// TestCircuitBreaker_BreakerOpenStampsSpan verifies the
+// desirelines.strava.breaker_open span attribute is set on the fail-fast path
+// so Cloud Trace surfaces the breaker-open case without log-mining.
 func TestCircuitBreaker_BreakerOpenStampsSpan(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

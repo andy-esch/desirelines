@@ -172,8 +172,8 @@ func (r *ActivityRepository) GetMultiSportMetricsByDateRange(ctx context.Context
 	// the row-scan loop (queryMultiSportByDateRange deliberately does not own this timer).
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "multi_sport_metrics_by_date_range"))
 	defer func() {
-		// desirelines.result.row_count is the number of sports returned (each may have many
-		// timeseries points).
+		// desirelines.result.row_count is the number of sports returned (each
+		// may have many timeseries points).
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.row_count", len(result)))
 		done(retErr)
 		spanDone(retErr)
