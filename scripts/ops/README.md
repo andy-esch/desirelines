@@ -33,7 +33,7 @@ section as canonical, so a non-zero count means something wrote an unstamped sec
 
 ## Analytics shadow rehearsal
 
-Run `just bq-shadow-rehearse` with the repo-pinned `uv`, Go, `protoc`, a gcloud
+Run `just bq-shadow-rehearse` with the repo-pinned `uv`, Go, a gcloud
 login, and Application Default Credentials with BigQuery and Pub/Sub access in
 `desirelines-dev`. The command creates and cleans up its own scratch resources.
 
@@ -49,6 +49,19 @@ command impersonates the scoped writer, checks redelivery and purge, and
 removes its fixture rows. It skips unrelated deliveries and leaves them
 unacknowledged. After an interruption, the printed fixture and job IDs can
 help locate residual rows or deliveries.
+
+The on-demand dev job uses the same transaction under the scoped writer
+identity. With the module and its matching pipeline image deployed, run one
+execution at a time and keep the staged rehearsal idle.
+
+```sh
+gcloud run jobs execute desirelines-guarded-analytics \
+  --project=desirelines-dev --region=us-central1 --wait
+```
+
+Each execution pulls up to 50 deliveries and acknowledges them after BigQuery
+commits. A batch with an unknown or ambiguous owner binding stays unacknowledged
+for reconciliation. The job consumes the guarded dev queue.
 
 ## Analytics cutover gate
 
