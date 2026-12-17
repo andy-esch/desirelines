@@ -341,10 +341,8 @@ def test_categorize_unknown_returns_other_and_warns(caplog):
 
     The log-based metric in terraform/modules/desirelines/monitoring.tf keys off
     the structured `event` field (jsonPayload.event="unknown_sport_type") and its
-    label extractor reads jsonPayload.unmapped_sport_type. Both must travel in
-    `json_fields` to reach Cloud Logging's jsonPayload (a bare `extra={...}` on
-    this module's plain logger does NOT), so this test asserts on json_fields —
-    guarding both the drift contract and that latent surfacing bug.
+    label extractor reads jsonPayload.unmapped_sport_type. Both must reach the top
+    level of `json_fields`, the only part of a record Cloud Logging reads.
     """
     config = load_sport_config()
     # Use a stable but obviously bogus sport name. Reset the per-process

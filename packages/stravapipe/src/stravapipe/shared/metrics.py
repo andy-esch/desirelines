@@ -11,7 +11,6 @@ instruments and services continue without metrics.
 from collections.abc import Generator
 from contextlib import contextmanager
 from functools import partial
-import logging
 import os
 import time
 
@@ -30,9 +29,9 @@ from opentelemetry.sdk.metrics.view import (
 )
 from opentelemetry.sdk.resources import Resource
 
-from stravapipe.shared.logging import log_best_effort
+from stravapipe.shared.logging import get_logger, log_best_effort
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Export interval matching Cloud Monitoring's minimum resolution
 _EXPORT_INTERVAL_MS = 60_000

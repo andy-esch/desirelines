@@ -5,7 +5,6 @@ Manages database sessions and coordinates repository transactions.
 
 from collections.abc import Callable
 from functools import partial
-import logging
 from types import TracebackType
 from typing import Literal, Self
 
@@ -19,10 +18,10 @@ from stravapipe.adapters.postgres._connection import PoolConfig
 from stravapipe.adapters.postgres._repository import SqlAlchemyActivityRepository
 from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.ports.out.unit_of_work import AbstractUnitOfWork
-from stravapipe.shared.logging import log_best_effort
+from stravapipe.shared.logging import get_logger, log_best_effort
 from stravapipe.shared.tracing import record_span
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def _report_session_cleanup_failure(

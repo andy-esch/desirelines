@@ -10,7 +10,6 @@ DB-active driver, so avoid pinging the DB more than necessary.
 
 import asyncio
 from collections.abc import Awaitable, Callable
-import logging
 from typing import Any
 
 from fastapi import FastAPI
@@ -21,9 +20,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from stravapipe.adapters.gcp import BigQueryClientWrapper
 from stravapipe.shared.constants import ResponseStatus
+from stravapipe.shared.logging import get_logger
 from stravapipe.shared.responses import HealthResponse
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def register_health_route(app: FastAPI) -> None:
@@ -109,14 +109,12 @@ async def _run_with_timeout(
     # The "event" field is the monitoring contract — see
     # READINESS_PROBE_FAILED_EVENT. Only this genuine post-retry failure carries
     # it (the transient ".../retrying after" line above must not, or recovered
-    # cold starts would inflate the metric). This module uses a plain
-    # logging.getLogger (not the JsonFieldsAdapter), so wrap the field in
-    # json_fields explicitly for Cloud Logging to surface it in jsonPayload.
+    # cold starts would inflate the metric).
     logger.warning(
         "Readiness probe '%s' failed after retry: %s",
         name,
         retry_err,
-        extra={"json_fields": {"event": READINESS_PROBE_FAILED_EVENT}},
+        extra={"event": READINESS_PROBE_FAILED_EVENT},
     )
     return retry_err
 

@@ -1,5 +1,4 @@
 from collections.abc import Sequence
-import logging
 from typing import Any
 
 from google.api_core.exceptions import BadRequest
@@ -7,6 +6,7 @@ from google.cloud.bigquery import Client as BigQueryClient
 from google.cloud.bigquery import QueryJobConfig, ScalarQueryParameter
 
 from stravapipe.exceptions import BigQueryError, StreamingBufferDMLError
+from stravapipe.shared.logging import get_logger
 
 # BigQuery's error message when a DML targets rows in the streaming buffer.
 # Matched as a substring because the surrounding message includes the table
@@ -14,7 +14,7 @@ from stravapipe.exceptions import BigQueryError, StreamingBufferDMLError
 #   https://cloud.google.com/bigquery/docs/reference/standard-sql/dml-syntax#limitations
 _STREAMING_BUFFER_ERROR_FRAGMENT = "would affect rows in the streaming buffer"
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class BigQueryClientWrapper:

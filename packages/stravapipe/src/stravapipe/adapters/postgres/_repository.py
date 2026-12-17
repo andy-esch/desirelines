@@ -6,7 +6,6 @@ Repository receives Session from Unit of Work - doesn't manage its own connectio
 
 from datetime import UTC, datetime
 from functools import partial
-import logging
 from typing import Any, Final, cast
 
 from sqlalchemy import text
@@ -24,9 +23,9 @@ from stravapipe.ports.out.postgres import (
     MetadataUpdateResult,
 )
 from stravapipe.shared.constants import ACTIVITY_SOURCE
-from stravapipe.shared.logging import log_best_effort
+from stravapipe.shared.logging import get_logger, log_best_effort
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Whitelist of allowed update keys and their corresponding SQL clauses
 # This prevents SQL injection by only allowing known, safe column updates.

@@ -23,7 +23,6 @@ per Microsoft's combined-pattern guidance; matches the Go side in
 
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-import logging
 import threading
 from typing import Any
 
@@ -40,8 +39,9 @@ from stravapipe.exceptions import (
 )
 from stravapipe.ports.out.read import ReadActivities, ReadStravaToken
 from stravapipe.retry import retry_on_failure
+from stravapipe.shared.logging import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # HTTP status code constants used by Strava API error handling.
 HTTP_UNAUTHORIZED = 401

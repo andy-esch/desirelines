@@ -249,6 +249,8 @@ backfill job initialize the tracer **before** constructing adapters that need it
 
 ## Log fields
 
+Cloud Logging builds `jsonPayload` from the message and, in Python, from a record's `json_fields` only. stravapipe modules get their logger from `stravapipe.shared.logging.get_logger`, which moves `extra={...}` into `json_fields`; ruff bans `logging.getLogger` elsewhere, since a plain logger's `extra` fields would never arrive. The domain layer keeps a plain logger and logs no fields.
+
 Strava IDs (`external_id`, `object_id`, `owner_id`, `athlete_id`, `external_owner_id`) are written as strings: Cloud Logging stores a JSON number as a double, which rounds above 2^53, and Strava IDs can be larger. The Go logger (`gcplog`) and stravapipe's `JsonFieldsAdapter` convert them, so log the integer as usual and quote the ID in a Logs Explorer search.
 
 ## Logs ↔ Trace correlation

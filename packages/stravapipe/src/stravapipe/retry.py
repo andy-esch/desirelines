@@ -4,7 +4,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from functools import wraps
-import logging
 import math
 import random
 import time
@@ -14,8 +13,9 @@ from opentelemetry.trace import get_current_span
 import requests
 
 from stravapipe.exceptions import StravaRateLimitError
+from stravapipe.shared.logging import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 F = TypeVar("F", bound=Callable[..., Any])
 

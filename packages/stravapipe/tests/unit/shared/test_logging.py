@@ -16,6 +16,7 @@ import stravapipe.shared.logging as logging_module
 from stravapipe.shared.logging import (
     JsonFieldsAdapter,
     _parse_log_level,
+    get_logger,
     log_best_effort,
     setup_logging,
 )
@@ -73,6 +74,14 @@ class TestJsonFieldsAdapter:
     def test_passes_kwargs_without_extra_through(self):
         adapter = JsonFieldsAdapter(logging.getLogger("test"), {})
         assert adapter.process("msg", {"exc_info": True}) == ("msg", {"exc_info": True})
+
+
+def test_get_logger_puts_extra_fields_where_cloud_logging_reads_them(caplog):
+    logger = get_logger("stravapipe.tests.get_logger")
+    with caplog.at_level(logging.INFO, logger="stravapipe.tests.get_logger"):
+        logger.info("retrying", extra={"operation": "retry_attempt", "attempt": 2})
+    (record,) = caplog.records
+    assert record.json_fields == {"operation": "retry_attempt", "attempt": 2}
 
 
 class TestParseLogLevel:
