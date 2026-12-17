@@ -141,10 +141,11 @@ a create would be planned against tables that already exist and fail.
 The [staging module](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
 provides a guarded table, connection and ordering state, and a separate pull
 queue under the shared
-[schema revision policy](../runbooks/activity-row-schema-changes.md). The
-[manual rehearsal](../../scripts/ops/README.md#analytics-shadow-rehearsal)
-uses synthetic fixtures. Set `enable_guarded_analytics_staging` to provision
-production resources while activity ingestion continues through native CDC.
+[schema revision policy](../runbooks/activity-row-schema-changes.md). Dev can
+run the [on-demand writer](../../scripts/ops/README.md#on-demand-dev-job) or
+[rehearse with synthetic fixtures](../../scripts/ops/README.md#analytics-shadow-rehearsal).
+Set `enable_guarded_analytics_staging` to provision production resources while
+activity ingestion continues through native CDC.
 Use the [cutover gate](../../scripts/ops/README.md#analytics-cutover-gate)
 before switching writers.
 

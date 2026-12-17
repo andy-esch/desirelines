@@ -1,8 +1,7 @@
 # syntax=docker/dockerfile:1
 # check=skip=FromPlatformFlagConstDisallowed
 # Stravapipe Mono-Image — Cloud Run Services & Jobs (Python 3.14, distroless).
-# One image for all entrypoints: postgres-writer, deletion-service, backfill,
-# and guarded analytics. Cloud Run sets command/args per service or job.
+# Cloud Run sets the command and arguments per service or job.
 #
 # Distroless: no shell, no package manager, no OS utilities — minimal
 # attack surface. CPython 3.14 itself is installed by uv into

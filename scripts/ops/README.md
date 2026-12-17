@@ -33,36 +33,33 @@ section as canonical, so a non-zero count means something wrote an unstamped sec
 
 ## Analytics shadow rehearsal
 
-Run `just bq-shadow-rehearse` with the repo-pinned `uv`, Go, a gcloud
-login, and Application Default Credentials with BigQuery and Pub/Sub access in
-`desirelines-dev`. The command creates and cleans up its own scratch resources.
+Run the [synthetic rehearsal](analytics_shadow/rehearse.py) with the repo-pinned
+`uv`, Go, a gcloud login, and Application Default Credentials with BigQuery and
+Pub/Sub access in `desirelines-dev`. `just bq-shadow-rehearse` creates and cleans
+up scratch resources. It checks row contents, ordering, redelivery and purge,
+and reports BigQuery job IDs, bytes billed and elapsed time.
 
-The [rehearsal](analytics_shadow/rehearse.py) compares stored rows with the
-original synthetic inputs. It checks batch ordering, scoped purge and broker
-redelivery after commit. Output includes BigQuery job IDs, billed bytes and
-elapsed time from the first publication in each batch through commit and any ACK.
+On staged dev resources, use `just bq-guarded-dev-rehearse` as the developer
+configured in the [writer module](../../terraform/modules/desirelines/bigquery_guarded_writer.tf).
+The rehearsal impersonates the scoped writer, cleans up fixture rows, and
+leaves unrelated deliveries unacknowledged. Run one rehearsal at a time. After
+an interruption, use its fixture and job IDs to locate residual rows or deliveries.
 
-After the [guarded writer module](../../terraform/modules/desirelines/bigquery_guarded_writer.tf)
-applies in dev, run `just bq-guarded-dev-rehearse` with Application Default
-Credentials for the configured developer. Run one rehearsal at a time. The
-command impersonates the scoped writer, checks redelivery and purge, and
-removes its fixture rows. It skips unrelated deliveries and leaves them
-unacknowledged. After an interruption, the printed fixture and job IDs can
-help locate residual rows or deliveries.
+### On-demand dev job
 
-The on-demand dev job uses the same transaction under the scoped writer
-identity. With the module and its matching pipeline image deployed, run one
-execution at a time and keep the staged rehearsal idle.
+With the module and matching pipeline image deployed, run one execution at a
+time. Keep the staged rehearsal idle because it shares the queue.
 
 ```sh
 gcloud run jobs execute desirelines-guarded-analytics \
   --project=desirelines-dev --region=us-central1 --wait
 ```
 
-Each execution pulls up to 50 deliveries from the guarded dev queue and
-acknowledges them after BigQuery commits. An unknown owner, ambiguous binding,
-or generation ahead of the stored binding stops the batch. Reconcile the
-binding before retrying within the queue's seven-day retention window.
+The job processes one batch from the guarded queue and acknowledges it after
+BigQuery commits. If a binding is missing, ambiguous or older than the
+delivery, the batch stays queued. Reconcile the binding before retention
+expires. If ACK fails after commit, use the logged BigQuery job ID to verify
+the write before retrying.
 
 ## Analytics cutover gate
 
