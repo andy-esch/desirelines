@@ -59,14 +59,16 @@ gcloud run jobs execute desirelines-guarded-analytics \
   --project=desirelines-dev --region=us-central1 --wait
 ```
 
-Each execution pulls up to 50 deliveries and acknowledges them after BigQuery
-commits. A batch with an unknown or ambiguous owner binding stays unacknowledged
-for reconciliation. The job consumes the guarded dev queue.
+Each execution pulls up to 50 deliveries from the guarded dev queue and
+acknowledges them after BigQuery commits. An unknown owner, ambiguous binding,
+or generation ahead of the stored binding stops the batch. Reconcile the
+binding before retrying within the queue's seven-day retention window.
 
 ## Analytics cutover gate
 
 Drain and detach direct BigQuery subscriptions for the source and copy. Keep
-writers paused. Set `@@max_staleness_override = INTERVAL 7 DAY` in the BigQuery
+writers paused, including on-demand job executions. Set
+`@@max_staleness_override = INTERVAL 7 DAY` in the BigQuery
 script that copies the applied rows with `INSERT ... SELECT`. Then run
 `just bq-guarded-cutover-check evidence.json prod`. The copy must match both
 the applied and fresh source reads. Keep the evidence JSON in a protected local

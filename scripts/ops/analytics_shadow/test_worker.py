@@ -1,5 +1,5 @@
 from pathlib import Path
-from unittest.mock import ANY, Mock, call
+from unittest.mock import Mock, call
 
 from google.cloud import bigquery
 from ops.analytics_shadow.rehearse import GUARDED_TOPIC, OLD, Fixture, exercise_staged
@@ -23,46 +23,11 @@ def harness() -> Harness:
     ), clients
 
 
-def test_empty_batch(harness: Harness) -> None:
-    writer, clients = harness
-    assert writer.run_batch([]) is None
-    assert clients.mock_calls == []
-
-
 def test_unbound_message_is_not_acknowledged(harness: Harness) -> None:
     writer, clients = harness
     with pytest.raises(ValueError, match="unsupported activity ownership"):
         writer.run_batch([{"ackId": "lease", "message": {}}])
     assert clients.mock_calls == []
-
-
-@pytest.mark.parametrize("error", [None, TimeoutError("commit outcome unknown")])
-def test_ack_requires_confirmed_commit(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch, error: TimeoutError | None
-) -> None:
-    writer, clients = harness
-    deliveries = [{"ackId": "lease", "message": {"messageId": "a"}}]
-    monkeypatch.setattr(
-        "stravapipe.adapters.gcp.guarded_analytics.decode", lambda msg: msg
-    )
-    job = clients.db.query.return_value
-    job.job_id = "write-job"
-    job.result.side_effect = error
-
-    calls = [
-        call.db.query(ANY, timeout=ANY, job_retry=None, job_config=ANY),
-        call.db.query().result(timeout=ANY, job_retry=None),
-    ]
-    if error is None:
-        assert writer.run_batch(deliveries) is job
-        calls.append(call.pubsub.ack(writer.subscription, ["lease"]))
-    else:
-        with pytest.raises(TimeoutError, match="commit outcome unknown") as failure:
-            writer.run_batch(deliveries)
-        assert failure.value.__notes__ == [
-            "BigQuery job write-job may still be running."
-        ]
-    assert clients.mock_calls == calls
 
 
 @pytest.mark.parametrize("activity_id", ["456", "999"])

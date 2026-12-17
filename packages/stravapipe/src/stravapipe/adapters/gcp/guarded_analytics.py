@@ -1,13 +1,14 @@
 """Commit and acknowledge a batch against the guarded analytics tables."""
 
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import json
 import re
-from typing import Any
+from typing import Any, cast
 
 from google.cloud import bigquery
 from google.protobuf import json_format
+from google.protobuf.descriptor import Descriptor
 
 from stravapipe.adapters.firestore.activity_connection import validate_generation
 from stravapipe.domain.ownership import ActivityOwner
@@ -58,6 +59,23 @@ def decode(message: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _validate_schema(
+    schema: Sequence[bigquery.SchemaField], source: Descriptor
+) -> None:
+    for field in schema:
+        wire = source.fields_by_name.get(field.name)
+        if (
+            wire is None
+            or wire.is_repeated != (field.mode == "REPEATED")
+            or (wire.message_type is not None) != (field.field_type == "RECORD")
+        ):
+            raise ValueError(
+                f"ActivityRow cannot project guarded table field {field.name}"
+            )
+        if wire.message_type is not None:
+            _validate_schema(field.fields, wire.message_type)
+
+
 def project(field: bigquery.SchemaField, node: str, depth: int = 0) -> str:
     if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", field.name):
         raise ValueError("Unsupported guarded table field name")
@@ -95,6 +113,7 @@ class GuardedWriter:
     ) -> None:
         if db.project != PROJECT:
             raise ValueError("expected a dev guarded analytics writer")
+        _validate_schema(schema, cast(Descriptor, ActivityRow.DESCRIPTOR))
         self.db = db
         self.acknowledge = acknowledge
         if scratch_suffix is None:
@@ -140,13 +159,16 @@ CREATE TEMP TABLE incoming AS SELECT
   JSON_VALUE(p, '$.message_id') AS message_id, PARSE_JSON(JSON_QUERY(p, '$.row')) AS row_json
 FROM UNNEST(@batch) AS p;
 
--- Preserve deliveries for unknown owners or ambiguous bindings for reconciliation.
+-- Preserve deliveries for unknown owners, ambiguous bindings or unseeded generations.
+-- Strip Z so canonical UTC timestamps sort by time, including fractional seconds.
 ASSERT NOT EXISTS (
-  SELECT 1 FROM (SELECT DISTINCT subject, uid FROM incoming) i
+  SELECT 1 FROM (SELECT DISTINCT subject, uid, generation FROM incoming) i
   LEFT JOIN {self.connections} g ON g.provider = 'strava' AND g.subject = i.subject
-  GROUP BY i.subject, i.uid
-  HAVING COUNT(g.subject) != 1 OR COUNTIF(g.uid = i.uid) != 1
-) AS 'each activity owner needs one known connection';
+  GROUP BY i.subject, i.uid, i.generation
+  HAVING COUNT(g.subject) != 1 OR COUNTIF(
+    g.uid = i.uid AND RTRIM(g.generation, 'Z') >= RTRIM(i.generation, 'Z')
+  ) != 1
+) AS 'each delivery needs a unique current or newer connection';
 
 -- Mutate the same table as purge to serialize the binding check with the write.
 UPDATE {self.connections} g SET revision = revision + 1
@@ -219,5 +241,11 @@ COMMIT TRANSACTION;
         if any(not isinstance(ack_id, str) or not ack_id for ack_id in ack_ids):
             raise ValueError("Guarded delivery is missing an acknowledgement ID")
         job = self.commit_batch(received)
-        self.acknowledge(self.subscription, ack_ids)
+        try:
+            self.acknowledge(self.subscription, ack_ids)
+        except Exception as error:
+            error.add_note(
+                f"BigQuery job {job.job_id} committed before acknowledgement failed."
+            )
+            raise
         return job

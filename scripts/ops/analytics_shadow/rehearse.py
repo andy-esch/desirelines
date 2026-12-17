@@ -36,6 +36,7 @@ SCHEMA = ROOT / "schemas/bigquery/activities_live.json"
 GUARDED_TOPIC = "desirelines-activity-rows-guarded-dev"
 LABELS = {"purpose": "synthetic-shadow-writer"}
 OLD, NEW = "2026-12-01T00:00:00.123456781Z", "2026-12-01T00:00:00.123456782Z"
+FUTURE = "2026-12-01T00:00:00.123456783Z"
 A, B = 922000041, 922000042
 UNKNOWN = 922000043
 FIRST, KEEP, DELETE, UNSEEN = range(9007199254741001, 9007199254741005)
@@ -340,20 +341,23 @@ def exercise(fixture: Fixture) -> None:
 
     verify_reconnect(fixture, edited)
 
-    # Run this last. The disposable queue keeps the unacknowledged deliveries.
-    fixture.send(UNKNOWN, FIRST, 130)
-    fixture.send(B, KEEP, 130, rich=True)
-    try:
-        fixture.apply("unknown owner", fixture.pull(2))
-    except BadRequest as exc:
-        if "each activity owner needs one known connection" not in str(exc):
-            raise
-    else:
-        raise RuntimeError("Unknown connection was accepted")
-    check(
-        fixture.read()[KEEP] == edited,
-        "unknown owner leaves the whole batch uncommitted",
-    )
+    # Run these last. The disposable queue keeps the unacknowledged deliveries.
+    for label, subject, generation in [
+        ("unknown owner", UNKNOWN, OLD),
+        ("newer generation", A, FUTURE),
+    ]:
+        fixture.send(subject, FIRST, 130, generation=generation)
+        fixture.send(B, KEEP, 130, rich=True)
+        try:
+            fixture.apply(label, fixture.pull(2))
+        except BadRequest as exc:
+            if "each delivery needs a unique current or newer connection" not in str(
+                exc
+            ):
+                raise
+        else:
+            raise RuntimeError(f"Batch with {label} was accepted")
+        check(fixture.read()[KEEP] == edited, f"{label} leaves the batch uncommitted")
 
 
 def rehearse(scratch: Path) -> None:

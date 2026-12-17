@@ -1,6 +1,6 @@
 import base64
 import json
-from unittest.mock import ANY, MagicMock, call
+from unittest.mock import ANY, MagicMock, Mock, call
 
 from google.cloud import bigquery
 import pytest
@@ -55,13 +55,17 @@ def test_acknowledges_only_after_bigquery_commit(
     response = clients.pubsub.post.return_value
     response.status_code = 200
     response.json.return_value = {"receivedMessages": [delivery()]}
+    clients.db.query.return_value.job_id = "write-job"
     clients.db.query.return_value.result.side_effect = error
 
     if error is None:
         job.main()
     else:
-        with pytest.raises(TimeoutError, match="commit outcome unknown"):
+        with pytest.raises(TimeoutError, match="commit outcome unknown") as failure:
             job.main()
+        assert failure.value.__notes__ == [
+            "BigQuery job write-job may still be running."
+        ]
 
     clients.db.get_table.assert_called_once_with(ACTIVITY_TABLE, timeout=15)
     config = clients.db.query.call_args.kwargs["job_config"]
@@ -91,6 +95,19 @@ def test_acknowledges_only_after_bigquery_commit(
             )
         )
     assert observed == expected
+
+
+def test_ack_failure_reports_failed_execution(clients: MagicMock) -> None:
+    pull = Mock(status_code=200, content=b"deliveries")
+    pull.json.return_value = {"receivedMessages": [delivery()]}
+    clients.pubsub.post.side_effect = [pull, Mock(status_code=503)]
+    clients.db.query.return_value.job_id = "write-job"
+    with pytest.raises(RuntimeError, match="acknowledge returned HTTP 503") as failure:
+        job.main()
+    assert failure.value.__notes__ == [
+        "BigQuery job write-job committed before acknowledgement failed."
+    ]
+    clients.db.query.return_value.result.assert_called_once()
 
 
 @pytest.mark.parametrize("content", [b"", b"{}"])
@@ -123,3 +140,24 @@ def test_refuses_production_credentials_before_opening_clients(
         job.main()
     clients.authorized_session.assert_not_called()
     clients.cloud_db.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        bigquery.SchemaField("new_column", "STRING"),
+        bigquery.SchemaField(
+            "athlete", "RECORD", fields=[bigquery.SchemaField("new_column", "STRING")]
+        ),
+    ],
+)
+def test_schema_ahead_of_decoder_stops_before_pull(
+    clients: MagicMock, field: bigquery.SchemaField
+) -> None:
+    clients.db.get_table.return_value.schema.append(field)
+    with pytest.raises(
+        ValueError, match="ActivityRow cannot project guarded table field new_column"
+    ):
+        job.main()
+    clients.db.query.assert_not_called()
+    clients.pubsub.post.assert_not_called()
