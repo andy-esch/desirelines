@@ -9,5 +9,11 @@ python_tests(
                 "schemas/bigquery:schemas",
             ],
         },
+        # This test reads stravapipe's source files rather than importing them,
+        # so the sandbox needs them. Every module that runs in production is
+        # imported, directly or not, by a Cloud Run entrypoint in cloudrun/.
+        "test_span_attribute_names.py": {
+            "dependencies": ["packages/stravapipe/src/stravapipe/cloudrun"],
+        },
     },
 )

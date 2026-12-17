@@ -4,6 +4,10 @@ A span attribute that stravapipe sets with a literal key must start with
 ``desirelines.`` or name an OpenTelemetry semantic-convention attribute, so one
 Trace explorer filter finds a value in every service. The Go services get the
 same check from the spanattr analyzer in packages/shared/otel/spanattr.
+
+The test reads the source files it finds next to the installed package. Under
+Pants those are the files in the test's sandbox, which the BUILD file fills by
+depending on the Cloud Run entrypoints.
 """
 
 import ast
