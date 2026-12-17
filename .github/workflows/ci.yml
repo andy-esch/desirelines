@@ -344,11 +344,13 @@ jobs:
           working-directory: packages/${{ matrix.package }}
           args: --timeout=5m
 
-      # Flags any `*pubsub.Publisher.Publish(...)` call not paired with a
-      # `propagator.Inject(...)` in the same function — catches the
-      # "new publish path forgot trace-context injection" regression
-      # class at PR time. Source: packages/shared/otel/lintpub/.
-      - name: Run trace-propagation analyzer (lintpub)
+      # lintpub flags any `*pubsub.Publisher.Publish(...)` call not paired
+      # with a `propagator.Inject(...)` in the same function, catching the
+      # "new publish path forgot trace-context injection" regression class
+      # at PR time. spanattr flags span attribute keys that neither start
+      # with `desirelines.` nor name an OpenTelemetry semantic-convention
+      # attribute. Sources: packages/shared/otel/{lintpub,spanattr}/.
+      - name: Run OpenTelemetry analyzers (lintpub, spanattr)
         run: |
           go build -o /tmp/lintpub ./packages/shared/cmd/lintpub
           cd packages/${{ matrix.package }}

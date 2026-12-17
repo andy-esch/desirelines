@@ -6,9 +6,9 @@
 // message with no trace context to extract, and the cross-service
 // trace silently breaks.
 //
-// It runs as a standalone `go vet`-style binary via the cmd/lintpub
-// singlechecker, plumbed into `just go-lint` (and standalone
-// `just go-lintpub`) and the `go-quality` CI matrix.
+// It runs, with the spanattr analyzer, from the cmd/lintpub binary, plumbed
+// into `just go-lint` (and standalone `just go-lintpub`) and the
+// `go-quality` CI matrix.
 //
 // What it flags:
 //
@@ -74,8 +74,7 @@ const (
 	defaultSkipTests = true
 )
 
-// Analyzer is the go/analysis registration. Plug into singlechecker.Main
-// (see cmd/lintpub) or into a multichecker alongside other custom checks.
+// Analyzer is the go/analysis registration, run by cmd/lintpub.
 var Analyzer = &analysis.Analyzer{
 	Name:     "lintpub",
 	Doc:      "checks that pubsub.Publisher.Publish calls are paired with OTel propagator.Inject in the same function (so traceparent reaches downstream consumers)",
