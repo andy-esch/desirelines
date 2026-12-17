@@ -164,16 +164,17 @@ func (r *ActivityRepository) GetMultiSportMetricsByDateRange(ctx context.Context
 		attribute.String("db.name", dbName),
 		attribute.String("db.operation", dbOpSelect),
 		attribute.String("enduser.id", userID),
-		attribute.String("from", from),
-		attribute.String("to", to),
-		attribute.Int("sport_count", len(sportTypes)),
+		attribute.String("desirelines.from", from),
+		attribute.String("desirelines.to", to),
+		attribute.Int("desirelines.sport_count", len(sportTypes)),
 	)
 	// operation= label aligned with span name; timed at method scope so the histogram spans
 	// the row-scan loop (queryMultiSportByDateRange deliberately does not own this timer).
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "multi_sport_metrics_by_date_range"))
 	defer func() {
-		// result.row_count = number of sports returned (each may have many timeseries points).
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("result.row_count", len(result)))
+		// desirelines.result.row_count is the number of sports returned (each
+		// may have many timeseries points).
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.row_count", len(result)))
 		done(retErr)
 		spanDone(retErr)
 	}()
@@ -254,7 +255,7 @@ func getDateRangeForYear(year int, loc *time.Location) (from, to string) {
 // information when delegating.
 func (r *ActivityRepository) GetMultiSportMetrics(ctx context.Context, userID string, year int, sportTypes []string, loc *time.Location) (map[string]*generated.SportMetrics, error) {
 	if span := trace.SpanFromContext(ctx); span.SpanContext().IsValid() {
-		span.SetAttributes(attribute.Int("year", year))
+		span.SetAttributes(attribute.Int("desirelines.year", year))
 	}
 	from, to := getDateRangeForYear(year, loc)
 	return r.GetMultiSportMetricsByDateRange(ctx, userID, from, to, sportTypes)
@@ -303,7 +304,7 @@ func scanMultiSportMetricsRows(rows rowScanner) (map[string]*generated.SportMetr
 // Pure delegation; see GetMultiSportMetrics for the year-wrapper rationale.
 func (r *ActivityRepository) GetMultiSportDailySummary(ctx context.Context, userID string, year int, sportTypes []string, loc *time.Location) (map[string]*generated.DailySummary, error) {
 	if span := trace.SpanFromContext(ctx); span.SpanContext().IsValid() {
-		span.SetAttributes(attribute.Int("year", year))
+		span.SetAttributes(attribute.Int("desirelines.year", year))
 	}
 	from, to := getDateRangeForYear(year, loc)
 	return r.GetMultiSportDailySummaryByDateRange(ctx, userID, from, to, sportTypes)
@@ -319,15 +320,15 @@ func (r *ActivityRepository) GetMultiSportDailySummaryByDateRange(ctx context.Co
 		attribute.String("db.name", dbName),
 		attribute.String("db.operation", dbOpSelect),
 		attribute.String("enduser.id", userID),
-		attribute.String("from", from),
-		attribute.String("to", to),
-		attribute.Int("sport_count", len(sportTypes)),
+		attribute.String("desirelines.from", from),
+		attribute.String("desirelines.to", to),
+		attribute.Int("desirelines.sport_count", len(sportTypes)),
 	)
 	// operation= label aligned with span name; timed at method scope so the histogram spans
 	// the row-scan loop (queryMultiSportByDateRange deliberately does not own this timer).
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "multi_sport_daily_summary_by_date_range"))
 	defer func() {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("result.row_count", len(result)))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.row_count", len(result)))
 		done(retErr)
 		spanDone(retErr)
 	}()
@@ -405,14 +406,14 @@ func (r *ActivityRepository) GetYearMetadata(ctx context.Context, userID string,
 		attribute.String("db.name", dbName),
 		attribute.String("db.operation", dbOpSelect),
 		attribute.String("enduser.id", userID),
-		attribute.Int("year", year),
+		attribute.Int("desirelines.year", year),
 	)
 	// operation= label aligned with span name `repository.activities.year_metadata`.
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "year_metadata"))
 	defer func() {
 		// row_count = number of distinct sports the user had in this year.
 		if metadata != nil {
-			trace.SpanFromContext(ctx).SetAttributes(attribute.Int("result.row_count", len(metadata.Sports)))
+			trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.row_count", len(metadata.Sports)))
 		}
 		done(retErr)
 		spanDone(retErr)
@@ -501,7 +502,7 @@ func (r *ActivityRepository) GetActivityByID(ctx context.Context, userID string,
 		attribute.String("db.name", dbName),
 		attribute.String("db.operation", dbOpSelect),
 		attribute.String("enduser.id", userID),
-		attribute.Int64("activity_id", id),
+		attribute.Int64("desirelines.activity_id", id),
 	)
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "get_by_id"))
 	defer func() {
@@ -510,7 +511,7 @@ func (r *ActivityRepository) GetActivityByID(ctx context.Context, userID string,
 		if activity != nil {
 			rowCount = 1
 		}
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("result.row_count", rowCount))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.row_count", rowCount))
 		done(retErr)
 		spanDone(retErr)
 	}()
@@ -672,14 +673,14 @@ func (r *ActivityRepository) ListActivities(ctx context.Context, filter reposito
 		attribute.String("db.name", dbName),
 		attribute.String("db.operation", dbOpSelect),
 		attribute.String("enduser.id", filter.UserID),
-		attribute.Int("limit", filter.Limit),
-		attribute.Int("sport_count", len(filter.SportTypes)),
-		attribute.Bool("has_cursor", filter.Cursor != nil),
+		attribute.Int("desirelines.limit", filter.Limit),
+		attribute.Int("desirelines.sport_count", len(filter.SportTypes)),
+		attribute.Bool("desirelines.has_cursor", filter.Cursor != nil),
 	)
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "list"))
 	defer func() {
 		if resp != nil {
-			trace.SpanFromContext(ctx).SetAttributes(attribute.Int("result.row_count", len(resp.Activities)))
+			trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.row_count", len(resp.Activities)))
 		}
 		done(retErr)
 		spanDone(retErr)
@@ -931,13 +932,13 @@ func (r *ActivityRepository) GetMapTile(ctx context.Context, userID string, z, x
 		attribute.String("db.name", dbName),
 		attribute.String("db.operation", dbOpSelect),
 		attribute.String("enduser.id", userID),
-		attribute.Int("tile.z", z),
-		attribute.Int("tile.x", x),
-		attribute.Int("tile.y", y),
+		attribute.Int("desirelines.tile.z", z),
+		attribute.Int("desirelines.tile.x", x),
+		attribute.Int("desirelines.tile.y", y),
 	)
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "route_tile"))
 	defer func() {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("result.tile_bytes", len(tile)))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.tile_bytes", len(tile)))
 		done(retErr)
 		spanDone(retErr)
 	}()
@@ -960,7 +961,7 @@ func (r *ActivityRepository) GetMapTile(ctx context.Context, userID string, z, x
 	if retErr = r.db.QueryRow(ctx, query, z, x, y, userID).Scan(&tile); retErr != nil {
 		return nil, fmt.Errorf("query route tile: %w", retErr)
 	}
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("tile.mode", mode))
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("desirelines.tile.mode", mode))
 	return tile, nil
 }
 
@@ -978,7 +979,7 @@ func (r *ActivityRepository) GetMapRegionSummary(ctx context.Context, userID str
 	)
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "route_region_summary"))
 	defer func() {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("result.row_count", len(summaries)))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.row_count", len(summaries)))
 		done(retErr)
 		spanDone(retErr)
 	}()
@@ -1045,7 +1046,7 @@ func (r *ActivityRepository) GetMapDataset(ctx context.Context, userID string) (
 	)
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "map_dataset"))
 	defer func() {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("result.row_count", len(activities)))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.row_count", len(activities)))
 		done(retErr)
 		spanDone(retErr)
 	}()
@@ -1170,11 +1171,11 @@ func (r *ActivityRepository) AggregateActivities(ctx context.Context, filter rep
 		attribute.String("db.name", dbName),
 		attribute.String("db.operation", dbOpSelect),
 		attribute.String("enduser.id", filter.UserID),
-		attribute.Int("sport_count", len(filter.SportTypes)),
+		attribute.Int("desirelines.sport_count", len(filter.SportTypes)),
 	)
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "aggregate"))
 	defer func() {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("result.row_count", len(buckets)))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("desirelines.result.row_count", len(buckets)))
 		done(retErr)
 		spanDone(retErr)
 	}()

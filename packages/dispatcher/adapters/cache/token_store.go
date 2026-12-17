@@ -148,7 +148,7 @@ func (s *TokenStore) Invalidate(owner ports.CredentialOwner) {
 // identical, and the optimization becomes a blind spot.
 func stampCache(span trace.Span, name string, hit bool) {
 	span.SetAttributes(
-		attribute.Bool("cache.hit", hit),
-		attribute.String("cache.name", name),
+		attribute.Bool("desirelines.cache.hit", hit),
+		attribute.String("desirelines.cache.name", name),
 	)
 }

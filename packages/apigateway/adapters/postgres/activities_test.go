@@ -211,14 +211,14 @@ func TestGetActivityByID_NotFound_EmitsSpan(t *testing.T) {
 	}
 
 	// Required attributes: db.system, db.name, db.operation, enduser.id,
-	// activity_id, result.row_count.
+	// desirelines.activity_id, desirelines.result.row_count.
 	wantAttrs := map[string]any{
-		"db.system":        "postgresql",
-		"db.name":          "desirelines",
-		"db.operation":     "SELECT",
-		"enduser.id":       "user-123",
-		"activity_id":      int64(42),
-		"result.row_count": int64(0),
+		"db.system":                    "postgresql",
+		"db.name":                      "desirelines",
+		"db.operation":                 "SELECT",
+		"enduser.id":                   "user-123",
+		"desirelines.activity_id":      int64(42),
+		"desirelines.result.row_count": int64(0),
 	}
 	for _, attr := range span.Attributes() {
 		want, ok := wantAttrs[string(attr.Key)]
@@ -262,10 +262,10 @@ func TestGetYearMetadata_EmitsSpan(t *testing.T) {
 	if got := attrAsString(span, "enduser.id"); got != "user-1" {
 		t.Errorf("enduser.id = %q, want user-1", got)
 	}
-	if got := attrAsInt(span, "year"); got != 2026 {
+	if got := attrAsInt(span, "desirelines.year"); got != 2026 {
 		t.Errorf("year = %d, want 2026", got)
 	}
-	if got := attrAsInt(span, "result.row_count"); got != 0 {
+	if got := attrAsInt(span, "desirelines.result.row_count"); got != 0 {
 		t.Errorf("result.row_count = %d, want 0", got)
 	}
 }
@@ -291,14 +291,14 @@ func TestListActivities_EmitsSpan(t *testing.T) {
 	if span == nil {
 		t.Fatalf("list span not emitted")
 	}
-	if got := attrAsInt(span, "limit"); got != 50 {
+	if got := attrAsInt(span, "desirelines.limit"); got != 50 {
 		t.Errorf("limit = %d, want 50", got)
 	}
-	if got := attrAsInt(span, "sport_count"); got != 2 {
+	if got := attrAsInt(span, "desirelines.sport_count"); got != 2 {
 		t.Errorf("sport_count = %d, want 2", got)
 	}
 	for _, a := range span.Attributes() {
-		if string(a.Key) == "has_cursor" && a.Value.AsBool() {
+		if string(a.Key) == "desirelines.has_cursor" && a.Value.AsBool() {
 			t.Errorf("has_cursor = true, want false (no cursor in filter)")
 		}
 	}
@@ -353,10 +353,10 @@ func TestGetMapTile(t *testing.T) {
 		if span == nil {
 			t.Fatal("route_tile span not emitted")
 		}
-		if got := attrAsInt(span, "tile.z"); got != 10 {
+		if got := attrAsInt(span, "desirelines.tile.z"); got != 10 {
 			t.Errorf("tile.z = %d, want 10", got)
 		}
-		if got := attrAsInt(span, "result.tile_bytes"); got != 3 {
+		if got := attrAsInt(span, "desirelines.result.tile_bytes"); got != 3 {
 			t.Errorf("result.tile_bytes = %d, want 3", got)
 		}
 	})
@@ -457,10 +457,10 @@ func TestGetMultiSportMetricsByDateRange_EmitsSpan(t *testing.T) {
 	if span == nil {
 		t.Fatalf("multi_sport_metrics_by_date_range span not emitted")
 	}
-	if got := attrAsString(span, "from"); got != "2026-01-01" {
+	if got := attrAsString(span, "desirelines.from"); got != "2026-01-01" {
 		t.Errorf("from = %q, want 2026-01-01", got)
 	}
-	if got := attrAsInt(span, "sport_count"); got != 2 {
+	if got := attrAsInt(span, "desirelines.sport_count"); got != 2 {
 		t.Errorf("sport_count = %d, want 2", got)
 	}
 }
@@ -480,7 +480,7 @@ func TestGetMultiSportDailySummaryByDateRange_EmitsSpan(t *testing.T) {
 	if span == nil {
 		t.Fatalf("multi_sport_daily_summary_by_date_range span not emitted")
 	}
-	if got := attrAsInt(span, "sport_count"); got != 1 {
+	if got := attrAsInt(span, "desirelines.sport_count"); got != 1 {
 		t.Errorf("sport_count = %d, want 1", got)
 	}
 }
@@ -577,7 +577,7 @@ func TestGetMultiSportMetrics_YearWrapperDelegatesAndStampsYear(t *testing.T) {
 	if parent == nil {
 		t.Fatalf("parent span not found")
 	}
-	if got := attrAsInt(parent, "year"); got != 2026 {
+	if got := attrAsInt(parent, "desirelines.year"); got != 2026 {
 		t.Errorf("year stamped on parent = %d, want 2026", got)
 	}
 }
@@ -605,7 +605,7 @@ func TestGetMultiSportDailySummary_YearWrapperDelegatesAndStampsYear(t *testing.
 	if parent == nil {
 		t.Fatalf("parent span not found")
 	}
-	if got := attrAsInt(parent, "year"); got != 2026 {
+	if got := attrAsInt(parent, "desirelines.year"); got != 2026 {
 		t.Errorf("year stamped on parent = %d, want 2026", got)
 	}
 }

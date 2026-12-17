@@ -185,7 +185,7 @@ func (s *TokenStore) DeleteTokens(ctx context.Context, owner ports.CredentialOwn
 // the span, the same order the two separate defers produced.
 func (s *TokenStore) observe(ctx context.Context, op string, subject int64) (context.Context, func(error)) {
 	ctx, spanDone := otel.StartSpan(ctx, s.tracer, "firestore."+op,
-		attribute.Int64("athlete_id", subject), attribute.String("db.system", dbSystem))
+		attribute.Int64("desirelines.athlete_id", subject), attribute.String("db.system", dbSystem))
 	done := otel.RecordDuration(ctx, s.histogram, attribute.String("operation", op))
 	return ctx, func(err error) {
 		done(err)

@@ -69,6 +69,10 @@ const (
 	defaultTokenURL = "https://www.strava.com/oauth/token"
 	defaultAPIBase  = "https://www.strava.com/api/v3"
 
+	// activitySource is the `desirelines.source` span attribute that goes with
+	// a Strava activity ID stamped as `desirelines.external_id`.
+	activitySource = "strava"
+
 	// Retry settings for token refresh.
 	tokenRetryAttempts = 2
 	tokenRetryBackoff  = 500 * time.Millisecond
@@ -124,9 +128,8 @@ const (
 	tokenExpirySkew = 5 * time.Minute
 
 	// refresh-reason values identifying what triggered a token refresh.
-	// Stamped as the strava.refresh_reason span attribute and the
-	// refresh_reason log field. (snake_case / strava.* prefix match the
-	// existing convention in this file rather than a bare "refresh.reason".)
+	// Stamped as the desirelines.strava.refresh_reason span attribute and the
+	// refresh_reason log field.
 	refreshReasonEmptyToken      = "empty_token"
 	refreshReasonProactiveExpiry = "proactive_expiry"
 	refreshReasonReactive401     = "reactive_401"
@@ -352,8 +355,9 @@ func proactiveRefreshReason(tokens *stravatoken.Data, now time.Time) string {
 func (c *Client) FetchActivity(ctx context.Context, owner ports.CredentialOwner, activityID int64) (_ []byte, err error) {
 	ownerID := owner.Subject
 	ctx, spanDone := otel.StartSpan(ctx, c.tracer, "strava.fetch_activity",
-		attribute.Int64("strava.owner_id", ownerID),
-		attribute.Int64("strava.activity_id", activityID),
+		attribute.Int64("desirelines.athlete_id", ownerID),
+		attribute.Int64("desirelines.external_id", activityID),
+		attribute.String("desirelines.source", activitySource),
 	)
 	defer func() { spanDone(err) }()
 
@@ -376,7 +380,7 @@ func (c *Client) FetchActivity(ctx context.Context, owner ports.CredentialOwner,
 		// so the dispatcher handler treats it as transient (500 → Strava
 		// retries), but stamp the span so the breaker-open case is
 		// filterable in Cloud Trace without log-mining.
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("strava.breaker_open", true))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.breaker_open", true))
 		err = fmt.Errorf("%w: circuit breaker open: %w", ErrStravaAPI, err)
 		return nil, err
 	}
@@ -400,7 +404,7 @@ func (c *Client) FetchActivity(ctx context.Context, owner ports.CredentialOwner,
 func (c *Client) VerifyGrant(ctx context.Context, owner ports.CredentialOwner) (_ ports.GrantStatus, err error) {
 	ownerID := owner.Subject
 	ctx, spanDone := otel.StartSpan(ctx, c.tracer, "strava.verify_grant",
-		attribute.Int64("strava.owner_id", ownerID),
+		attribute.Int64("desirelines.athlete_id", ownerID),
 	)
 	defer func() { spanDone(err) }()
 
@@ -437,7 +441,7 @@ func (c *Client) verifyGrantWithTokens(ctx context.Context, owner ports.Credenti
 	}
 
 	if !rereadOnRejection {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("strava.grant_revoked", true))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.grant_revoked", true))
 		return ports.GrantRevoked, nil
 	}
 
@@ -449,7 +453,7 @@ func (c *Client) verifyGrantWithTokens(ctx context.Context, owner ports.Credenti
 		return ports.GrantUnknown, fmt.Errorf("re-read tokens after rejected grant check for athlete %d: %w", ownerID, getErr)
 	}
 	if sameGrantCredentials(tokens, fresh) {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("strava.grant_revoked", true))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.grant_revoked", true))
 		return ports.GrantRevoked, nil
 	}
 	return c.verifyGrantWithTokens(ctx, owner, fresh, false)
@@ -593,8 +597,8 @@ func (c *Client) fetchActivityWithTokens(ctx context.Context, owner ports.Creden
 	}
 
 	trace.SpanFromContext(ctx).SetAttributes(
-		attribute.Int("strava.attempts", activityRetryAttempts),
-		attribute.Bool("strava.exhausted", true),
+		attribute.Int("desirelines.strava.attempts", activityRetryAttempts),
+		attribute.Bool("desirelines.strava.exhausted", true),
 	)
 	return nil, fmt.Errorf("%w: %w", ErrStravaAPI, lastErr)
 }
@@ -646,11 +650,12 @@ func (c *Client) refreshAndPersist(ctx context.Context, owner ports.CredentialOw
 		return c.refreshAndPersistOnce(ctx, owner, tokens, reason)
 	})
 	if shared {
-		// Mirrors strava.token_conflict: makes a collapsed refresh filterable in
-		// Cloud Trace, so the rate of real concurrency is observable rather than
-		// assumed. Set for every participant, winner included — the attribute
-		// means "this refresh was shared", not "this caller lost".
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("strava.refresh_singleflight_shared", true))
+		// Mirrors desirelines.strava.token_conflict: makes a collapsed refresh
+		// filterable in Cloud Trace, so the rate of real concurrency is
+		// observable rather than assumed. Set for every participant, winner
+		// included — the attribute means "this refresh was shared", not "this
+		// caller lost".
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.refresh_singleflight_shared", true))
 	}
 	if err != nil {
 		// singleflight hands back the inner error verbatim; %w keeps the chain so
@@ -677,8 +682,8 @@ func (c *Client) refreshAndPersist(ctx context.Context, owner ports.CredentialOw
 func (c *Client) refreshAndPersistOnce(ctx context.Context, owner ports.CredentialOwner, tokens *stravatoken.Data, reason string) (_ *stravatoken.Data, err error) {
 	ownerID := owner.Subject
 	ctx, spanDone := otel.StartSpan(ctx, c.tracer, "strava.refresh_token",
-		attribute.Int64("strava.owner_id", ownerID),
-		attribute.String("strava.refresh_reason", reason),
+		attribute.Int64("desirelines.athlete_id", ownerID),
+		attribute.String("desirelines.strava.refresh_reason", reason),
 	)
 	defer func() { spanDone(err) }()
 
@@ -707,7 +712,7 @@ func (c *Client) refreshAndPersistOnce(ctx context.Context, owner ports.Credenti
 					// Non-fatal (the request still succeeds), so record it as
 					// a span attribute rather than an error — it's the signal
 					// for "a token race happened during this trace".
-					trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("strava.token_conflict", true))
+					trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.token_conflict", true))
 					c.logger.Warn("Token refresh race detected, using competing thread's tokens",
 						"correlation_id", cid, "owner_id", ownerID)
 					winner, getErr := c.tokenStore.GetTokens(ctx, owner)
@@ -744,7 +749,7 @@ func (c *Client) refreshAndPersistOnce(ctx context.Context, owner ports.Credenti
 				// the stored one is now dead and the grant needs re-linking. Mark
 				// it distinctly so Cloud Trace can tell it apart from a benign
 				// transient read fault and show how often it fires.
-				trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("strava.token_writeback_lost", true))
+				trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.token_writeback_lost", true))
 				c.logger.Error("Refreshed Strava tokens could not be persisted; the grant may need re-linking",
 					"correlation_id", cid, "owner_id", ownerID, "error", writeErr)
 				err = fmt.Errorf("%w: write-back tokens for athlete %d: %w", errTokenStoreUnavailable, ownerID, writeErr)
@@ -769,11 +774,11 @@ func (c *Client) refreshAndPersistOnce(ctx context.Context, owner ports.Credenti
 		// 400/401 from /oauth/token means the refresh token itself has been
 		// rejected; retrying with the same token cannot recover. Surface
 		// immediately rather than burning a backoff and a second call.
-		// strava.refresh_rejected makes this branch filterable in Cloud Trace
-		// without log-mining, like strava.token_conflict and
-		// strava.rate_limited.
+		// desirelines.strava.refresh_rejected makes this branch filterable in
+		// Cloud Trace without log-mining, as desirelines.strava.token_conflict
+		// and desirelines.strava.rate_limited do for theirs.
 		if errors.Is(err, errRefreshTokenRejected) {
-			trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("strava.refresh_rejected", true))
+			trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.refresh_rejected", true))
 			// The tokens we read are known-bad: Strava rejected the refresh token.
 			// If the store caches reads, drop the entry so the next attempt re-reads
 			// Firestore rather than re-serving the poison for a full TTL — the
@@ -1057,8 +1062,8 @@ func stampRateLimited(ctx context.Context, err error) {
 	var rlErr *rateLimitError
 	if errors.As(err, &rlErr) {
 		trace.SpanFromContext(ctx).SetAttributes(
-			attribute.Bool("strava.rate_limited", true),
-			attribute.Int64("strava.retry_after_ms", rlErr.retryAfter.Milliseconds()),
+			attribute.Bool("desirelines.strava.rate_limited", true),
+			attribute.Int64("desirelines.strava.retry_after_ms", rlErr.retryAfter.Milliseconds()),
 		)
 	}
 }

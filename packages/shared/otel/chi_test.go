@@ -238,9 +238,9 @@ func TestStampRequestID_StampsWhenIDPresent(t *testing.T) {
 	if len(ended) != 1 {
 		t.Fatalf("expected 1 ended span, got %d", len(ended))
 	}
-	got, ok := findAttr(ended[0].Attributes(), "request_id")
+	got, ok := findAttr(ended[0].Attributes(), "desirelines.request_id")
 	if !ok || got.Value.AsString() != "req-abc-123" {
-		t.Errorf("request_id attribute = %v (ok=%v), want req-abc-123", got.Value, ok)
+		t.Errorf("desirelines.request_id attribute = %v (ok=%v), want req-abc-123", got.Value, ok)
 	}
 }
 
@@ -266,7 +266,7 @@ func TestStampRequestID_NoIDInContextIsNoOp(t *testing.T) {
 	if len(ended) != 1 {
 		t.Fatalf("expected 1 ended span, got %d", len(ended))
 	}
-	if _, exists := findAttr(ended[0].Attributes(), "request_id"); exists {
+	if _, exists := findAttr(ended[0].Attributes(), "desirelines.request_id"); exists {
 		t.Errorf("request_id should not be set when context has no request ID")
 	}
 }

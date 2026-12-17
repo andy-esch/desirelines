@@ -355,14 +355,15 @@ func TestWritesAndDeletesAlwaysReachTheInnerStore(t *testing.T) {
 	}
 }
 
-// cacheAttrs reads the cache.hit / cache.name attributes off a recorded span.
+// cacheAttrs reads the desirelines.cache.hit and desirelines.cache.name
+// attributes off a recorded span.
 func cacheAttrs(t *testing.T, span sdktrace.ReadOnlySpan) (hit, hasHit bool, name string) {
 	t.Helper()
 	for _, a := range span.Attributes() {
 		switch a.Key {
-		case "cache.hit":
+		case "desirelines.cache.hit":
 			hit, hasHit = a.Value.AsBool(), true
-		case "cache.name":
+		case "desirelines.cache.name":
 			name = a.Value.AsString()
 		}
 	}
@@ -398,25 +399,25 @@ func TestCacheOutcomeIsStampedOnTheSpan(t *testing.T) {
 	// First call: miss (read through to the store).
 	hit, hasHit, name := cacheAttrs(t, ended[0])
 	if !hasHit {
-		t.Fatal("first span carries no cache.hit attribute")
+		t.Fatal("first span carries no desirelines.cache.hit attribute")
 	}
 	if hit {
-		t.Error("first span reports cache.hit=true; the cache was empty")
+		t.Error("first span reports desirelines.cache.hit=true; the cache was empty")
 	}
 	if name != "strava_tokens" {
-		t.Errorf("cache.name = %q, want strava_tokens", name)
+		t.Errorf("desirelines.cache.name = %q, want strava_tokens", name)
 	}
 
 	// Second call: hit (no Firestore round-trip).
 	hit, hasHit, name = cacheAttrs(t, ended[1])
 	if !hasHit {
-		t.Fatal("second span carries no cache.hit attribute")
+		t.Fatal("second span carries no desirelines.cache.hit attribute")
 	}
 	if !hit {
-		t.Error("second span reports cache.hit=false; the entry should have been cached")
+		t.Error("second span reports desirelines.cache.hit=false; the entry should have been cached")
 	}
 	if name != "strava_tokens" {
-		t.Errorf("cache.name = %q, want strava_tokens", name)
+		t.Errorf("desirelines.cache.name = %q, want strava_tokens", name)
 	}
 }
 

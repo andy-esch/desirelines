@@ -109,8 +109,8 @@ def _add_retry_event(
 def _mark_retries_exhausted(max_attempts: int) -> None:
     """Stamp the current span when every retry attempt was used up."""
     span = get_current_span()
-    span.set_attribute("strava.attempts", max_attempts)
-    span.set_attribute("strava.exhausted", True)
+    span.set_attribute("desirelines.strava.attempts", max_attempts)
+    span.set_attribute("desirelines.strava.exhausted", True)
 
 
 def retry_on_failure(
