@@ -13,7 +13,6 @@ from collections.abc import Callable, Iterator, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import partial
-import logging
 import time
 from typing import Protocol
 
@@ -32,10 +31,10 @@ from stravapipe.exceptions import CredentialStateError
 from stravapipe.ports.out.postgres import ActivityRepository, BackfillUpsertResult
 from stravapipe.ports.out.read import ReadActivities
 from stravapipe.ports.out.unit_of_work import AbstractUnitOfWork
-from stravapipe.shared.logging import log_best_effort
+from stravapipe.shared.logging import get_logger, log_best_effort
 from stravapipe.shared.tracing import record_span
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Everything after the "<outcome> for athlete %s: " lead-in is identical between
 # the success and failure summary logs, as is the 11-value argument list. Only
@@ -90,7 +89,7 @@ def _reconcile_activity_geography(
                     "route insertion skipped before region reconciliation",
                     activity.id,
                     extra={
-                        "external_owner_id": str(activity.athlete.id),
+                        "external_owner_id": activity.athlete.id,
                         "polyline_length": len(encoded_route),
                     },
                 )

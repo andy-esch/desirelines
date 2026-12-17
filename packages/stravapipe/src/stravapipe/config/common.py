@@ -1,11 +1,12 @@
 """Common configuration shared across functions."""
 
-import logging
 import os
 from pathlib import Path
 from typing import NamedTuple
 
-logger = logging.getLogger(__name__)
+from stravapipe.shared.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 class StravaApiConfig(NamedTuple):

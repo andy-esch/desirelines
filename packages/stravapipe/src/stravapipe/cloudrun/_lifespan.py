@@ -7,13 +7,12 @@ connection pool across a revision swap) is invisible until Neon runs out of
 connections.
 """
 
-import logging
-
 from fastapi import FastAPI
 
+from stravapipe.shared.logging import get_logger
 from stravapipe.shared.tracing import shutdown_otel
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def shutdown_app_resources(app: FastAPI) -> None:

@@ -112,6 +112,7 @@ select = [
     "ASYNC", # flake8-async — async-safety checks (FastAPI apps)
     "PIE",   # flake8-pie — misc cleanup rules
     "S",     # flake8-bandit — security lints (hardcoded secrets, SQL injection, asserts)
+    "TID251", # banned-api: see flake8-tidy-imports.banned-api below
     # Intentionally skipping TCH — project decision, no TYPE_CHECKING guards
     # (see memory `feedback_no_type_checking_guard.md`).
 ]
@@ -138,12 +139,21 @@ ignore = [
 # (e.g. `just py-lint` via uv, cwd=packages/stravapipe). `**/tests/**` matches
 # when ruff runs from the repo root (e.g. `pants lint`, which passes
 # packages/stravapipe/tests/... paths).
-"tests/**" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608"]
-"**/tests/**" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608"]
+"tests/**" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608", "TID251"]
+"**/tests/**" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608", "TID251"]
 # Not every test lives in a `tests/` dir — `schemas/bigquery` and `scripts/ops`
 # keep their tests beside the code they exercise, so those need matching on the
 # filename instead. Same rationale as above.
-"**/test_*.py" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608"]
+"**/test_*.py" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608", "TID251"]
+# get_logger is built on logging.getLogger. The domain layer imports nothing from
+# `shared` and logs no fields, so it keeps a plain logger.
+"**/stravapipe/shared/logging.py" = ["TID251"]
+"**/stravapipe/domain/**" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# Cloud Logging reads only `json_fields` from a record, so a plain logger's
+# `extra={...}` fields never reach it.
+"logging.getLogger".msg = "Use stravapipe.shared.logging.get_logger, so extra={...} fields reach Cloud Logging."
 
 [tool.ruff.lint.isort]
 known-first-party = ["stravapipe", "tests"]

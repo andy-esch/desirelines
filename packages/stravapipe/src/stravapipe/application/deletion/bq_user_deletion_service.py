@@ -4,13 +4,13 @@ See docs/guides/deauthorization-cleanup.md for CDC limits and retries.
 """
 
 from dataclasses import dataclass
-import logging
 
 from google.cloud.bigquery import ScalarQueryParameter
 
 from stravapipe.adapters.gcp import BigQueryClientWrapper
+from stravapipe.shared.logging import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass

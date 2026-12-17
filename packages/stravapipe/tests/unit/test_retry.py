@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+import logging
 from unittest.mock import Mock, patch
 
 from opentelemetry.sdk.trace import TracerProvider
@@ -404,22 +405,28 @@ class TestRetryOnFailure:
         assert format_args[0] == 1  # attempt number
         assert format_args[1] == 2  # max attempts
 
-    @patch("stravapipe.retry.logger")
-    def test_logging_final_failure(self, mock_logger):
-        """Test that final failure is logged."""
+    def test_logging_final_failure(self, caplog):
+        """The final failure is logged with fields Cloud Logging can read."""
 
         @retry_on_failure(max_attempts=2, backoff_seconds=0.01)
         def always_failing():
             raise requests.exceptions.ConnectionError("Always fails")
 
-        with patch("time.sleep"), pytest.raises(requests.exceptions.ConnectionError):
+        with (
+            caplog.at_level(logging.ERROR, logger="stravapipe.retry"),
+            patch("time.sleep"),
+            pytest.raises(requests.exceptions.ConnectionError),
+        ):
             always_failing()
 
-        # Should log error about all attempts failing
-        mock_logger.error.assert_called_once()
-        args, kwargs = mock_logger.error.call_args
-        assert args == ("All %d retry attempts failed", 2)
-        assert "extra" in kwargs
+        (record,) = caplog.records
+        assert record.getMessage() == "All 2 retry attempts failed"
+        # Cloud Logging reads only json_fields from a record.
+        assert record.json_fields == {
+            "operation": "retry_exhausted",
+            "max_attempts": 2,
+            "final_exception": "ConnectionError",
+        }
 
 
 def _attrs(span_or_event):

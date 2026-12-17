@@ -11,7 +11,6 @@ and services continue without tracing.
 from collections.abc import Generator
 from contextlib import contextmanager
 from functools import partial
-import logging
 import os
 from typing import Any
 
@@ -29,14 +28,14 @@ from opentelemetry.trace import (
 )
 from sqlalchemy.engine import Engine
 
-from stravapipe.shared.logging import log_best_effort
+from stravapipe.shared.logging import get_logger, log_best_effort
 from stravapipe.shared.metrics import (
     _otel_enabled,
     build_gcp_resource,
     shutdown_metrics,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Module-level reference for shutdown.
 _tracer_provider: TracerProvider | None = None

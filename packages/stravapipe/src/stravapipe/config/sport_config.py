@@ -2,13 +2,14 @@
 
 from functools import lru_cache
 import json
-import logging
 from pathlib import Path
 from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-logger = logging.getLogger(__name__)
+from stravapipe.shared.logging import get_logger
+
+logger = get_logger(__name__)
 
 # Update when code supports new versions
 SUPPORTED_CONFIG_VERSIONS = ["2.0"]
@@ -231,17 +232,12 @@ class SportConfig:
             self._unknown_seen.add(sport_type)
             logger.warning(
                 UNKNOWN_SPORT_LOG_MESSAGE,
-                # Wrap in json_fields so these reach Cloud Logging's jsonPayload.
-                # This module uses a plain logging.getLogger, so a bare
-                # `extra={...}` only sets in-process record attributes that never
-                # surface in jsonPayload — the metric's `event` filter and its
-                # `unmapped_sport_type` label extractor would both get nothing.
+                # The unknown-sport metric filters on `event` and labels by
+                # `unmapped_sport_type`.
                 extra={
-                    "json_fields": {
-                        "event": UNKNOWN_SPORT_LOG_EVENT,
-                        "unmapped_sport_type": sport_type,
-                        "fallback_category": UNKNOWN_SPORT_CATEGORY,
-                    }
+                    "event": UNKNOWN_SPORT_LOG_EVENT,
+                    "unmapped_sport_type": sport_type,
+                    "fallback_category": UNKNOWN_SPORT_CATEGORY,
                 },
             )
         return UNKNOWN_SPORT_CATEGORY

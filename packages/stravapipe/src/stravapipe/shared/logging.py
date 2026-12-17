@@ -44,8 +44,8 @@ class JsonFieldsAdapter(logging.LoggerAdapter[logging.Logger]):
     """LoggerAdapter that wraps extra fields in json_fields for GCP structured logging
 
     This adapter automatically transforms extra={...} into extra={"json_fields": {...}}
-    which is required by Google Cloud Logging to populate jsonPayload fields. Strava IDs
-    in it are written as strings.
+    which is required by Google Cloud Logging to populate jsonPayload fields: the handler
+    reads nothing else from a record. Strava IDs in it are written as strings.
     """
 
     def process(
@@ -55,6 +55,14 @@ class JsonFieldsAdapter(logging.LoggerAdapter[logging.Logger]):
         if kwargs.get("extra"):
             kwargs["extra"] = {"json_fields": _json_fields(kwargs["extra"])}
         return msg, kwargs
+
+
+def get_logger(name: str) -> logging.LoggerAdapter[logging.Logger]:
+    """The logger for a module, so its ``extra={...}`` fields reach Cloud Logging.
+
+    Installs no handlers; an entrypoint does that once with ``setup_logging``.
+    """
+    return JsonFieldsAdapter(logging.getLogger(name), {})
 
 
 def _parse_log_level() -> int:
@@ -133,8 +141,7 @@ def setup_logging(logger_name: str) -> logging.LoggerAdapter[logging.Logger]:
         _install_handlers()
         _state["handlers_installed"] = True
 
-    base_logger = logging.getLogger(logger_name)
-    return JsonFieldsAdapter(base_logger, {})
+    return get_logger(logger_name)
 
 
 def _install_handlers() -> None:
