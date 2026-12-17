@@ -310,8 +310,8 @@ func TestFetchActivity_TokenRefreshOn401(t *testing.T) {
 
 	// The refresh was triggered by a 401 on a still-valid stored token.
 	span := spanByName(t, sr, "strava.refresh_token")
-	if got := spanAttrString(span, "strava.refresh_reason"); got != refreshReasonReactive401 {
-		t.Errorf("strava.refresh_reason = %q, want %q", got, refreshReasonReactive401)
+	if got := spanAttrString(span, "desirelines.strava.refresh_reason"); got != refreshReasonReactive401 {
+		t.Errorf("desirelines.strava.refresh_reason = %q, want %q", got, refreshReasonReactive401)
 	}
 }
 
@@ -533,11 +533,11 @@ func TestFetchActivity_RefreshTokenRejected_DoesNotRetry(t *testing.T) {
 		t.Errorf("expected 1 token refresh call, got %d (must short-circuit on a confirmed refresh-token rejection)", tokenRefreshCount.Load())
 	}
 
-	// strava.refresh_rejected pins the short-circuit branch as filterable
+	// desirelines.strava.refresh_rejected pins the short-circuit branch as filterable
 	// in Cloud Trace — regression guard against silent loss of this signal.
 	span := spanByName(t, sr, "strava.refresh_token")
-	if !spanAttrBool(span, "strava.refresh_rejected") {
-		t.Error("strava.refresh_rejected attribute not set on short-circuit branch")
+	if !spanAttrBool(span, "desirelines.strava.refresh_rejected") {
+		t.Error("desirelines.strava.refresh_rejected attribute not set on short-circuit branch")
 	}
 }
 
@@ -659,10 +659,10 @@ func TestFetchActivity_TokenRefreshConflict_UsesWinnerTokens(t *testing.T) {
 	}
 
 	// The optimistic-concurrency loss is non-fatal but must be visible
-	// in the trace as strava.token_conflict=true.
+	// in the trace as desirelines.strava.token_conflict=true.
 	span := spanByName(t, sr, "strava.refresh_token")
-	if !spanAttrBool(span, "strava.token_conflict") {
-		t.Error("strava.token_conflict attribute not set to true on a detected refresh race")
+	if !spanAttrBool(span, "desirelines.strava.token_conflict") {
+		t.Error("desirelines.strava.token_conflict attribute not set to true on a detected refresh race")
 	}
 }
 
@@ -996,7 +996,7 @@ func TestFetchActivity_ValidToken_NoRefresh(t *testing.T) {
 
 // TestFetchActivity_ProactiveRefreshOnExpiry: an expired stored token is
 // refreshed *before* the fetch (no doomed 401 round-trip), and the
-// strava.refresh_token span carries strava.refresh_reason=proactive_expiry.
+// strava.refresh_token span carries desirelines.strava.refresh_reason=proactive_expiry.
 func TestFetchActivity_ProactiveRefreshOnExpiry(t *testing.T) {
 	var activityCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1048,8 +1048,8 @@ func TestFetchActivity_ProactiveRefreshOnExpiry(t *testing.T) {
 	}
 
 	span := spanByName(t, sr, "strava.refresh_token")
-	if got := spanAttrString(span, "strava.refresh_reason"); got != refreshReasonProactiveExpiry {
-		t.Errorf("strava.refresh_reason = %q, want %q", got, refreshReasonProactiveExpiry)
+	if got := spanAttrString(span, "desirelines.strava.refresh_reason"); got != refreshReasonProactiveExpiry {
+		t.Errorf("desirelines.strava.refresh_reason = %q, want %q", got, refreshReasonProactiveExpiry)
 	}
 }
 
@@ -1125,7 +1125,7 @@ func TestFetchActivity_ReactiveRefreshAfterProactiveRefreshPersists(t *testing.T
 }
 
 // TestFetchActivity_EmptyTokenRefreshReason: the no-stored-token path
-// stamps strava.refresh_reason=empty_token.
+// stamps desirelines.strava.refresh_reason=empty_token.
 func TestFetchActivity_EmptyTokenRefreshReason(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1158,8 +1158,8 @@ func TestFetchActivity_EmptyTokenRefreshReason(t *testing.T) {
 		t.Fatalf("FetchActivity() error = %v", err)
 	}
 	span := spanByName(t, sr, "strava.refresh_token")
-	if got := spanAttrString(span, "strava.refresh_reason"); got != refreshReasonEmptyToken {
-		t.Errorf("strava.refresh_reason = %q, want %q", got, refreshReasonEmptyToken)
+	if got := spanAttrString(span, "desirelines.strava.refresh_reason"); got != refreshReasonEmptyToken {
+		t.Errorf("desirelines.strava.refresh_reason = %q, want %q", got, refreshReasonEmptyToken)
 	}
 }
 
@@ -1199,11 +1199,11 @@ func TestFetchActivity_RetryEmitsSpanEvents(t *testing.T) {
 	if want := activityRetryAttempts - 1; retryEvents != want {
 		t.Errorf("strava.retry event count = %d, want %d", retryEvents, want)
 	}
-	if got := spanAttrInt(span, "strava.attempts"); got != int64(activityRetryAttempts) {
-		t.Errorf("strava.attempts = %d, want %d", got, activityRetryAttempts)
+	if got := spanAttrInt(span, "desirelines.strava.attempts"); got != int64(activityRetryAttempts) {
+		t.Errorf("desirelines.strava.attempts = %d, want %d", got, activityRetryAttempts)
 	}
-	if !spanAttrBool(span, "strava.exhausted") {
-		t.Error("strava.exhausted not set to true on terminal failure")
+	if !spanAttrBool(span, "desirelines.strava.exhausted") {
+		t.Error("desirelines.strava.exhausted not set to true on terminal failure")
 	}
 }
 
@@ -1383,7 +1383,7 @@ func TestCircuitBreaker_TripsAfterConsecutiveFailures(t *testing.T) {
 	}
 }
 
-// TestCircuitBreaker_BreakerOpenStampsSpan verifies the strava.breaker_open
+// TestCircuitBreaker_BreakerOpenStampsSpan verifies the desirelines.strava.breaker_open
 // span attribute is set on the fail-fast path so Cloud Trace surfaces
 // the breaker-open case without log-mining.
 func TestCircuitBreaker_BreakerOpenStampsSpan(t *testing.T) {
@@ -1416,8 +1416,8 @@ func TestCircuitBreaker_BreakerOpenStampsSpan(t *testing.T) {
 	// pre-trip failures (no breaker_open attr).
 	spans := sr.Ended()
 	failFastSpan := spans[len(spans)-1]
-	if !spanAttrBool(failFastSpan, "strava.breaker_open") {
-		t.Error("strava.breaker_open attribute not set on fail-fast span")
+	if !spanAttrBool(failFastSpan, "desirelines.strava.breaker_open") {
+		t.Error("desirelines.strava.breaker_open attribute not set on fail-fast span")
 	}
 }
 
@@ -1846,11 +1846,11 @@ func TestFetchActivity_429StampsSpanAttribute(t *testing.T) {
 	}
 
 	span := spanByName(t, sr, "strava.fetch_activity")
-	if !spanAttrBool(span, "strava.rate_limited") {
-		t.Error("strava.rate_limited not set to true on a 429 fetch")
+	if !spanAttrBool(span, "desirelines.strava.rate_limited") {
+		t.Error("desirelines.strava.rate_limited not set to true on a 429 fetch")
 	}
-	if got := spanAttrInt(span, "strava.retry_after_ms"); got <= 0 {
-		t.Errorf("strava.retry_after_ms = %d, want > 0", got)
+	if got := spanAttrInt(span, "desirelines.strava.retry_after_ms"); got <= 0 {
+		t.Errorf("desirelines.strava.retry_after_ms = %d, want > 0", got)
 	}
 }
 

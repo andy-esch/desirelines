@@ -129,13 +129,10 @@ func TraceIDResponseHeader(next http.Handler) http.Handler {
 
 // StampRequestID is middleware that copies the chi-generated request ID (already
 // bridged into the request context by gcplog.BridgeRequestID) onto the active
-// OpenTelemetry server span as `request_id`.
-//
-// Naming is deliberate: the same `request_id` field appears in Cloud Logging
-// log lines via gcplog's request logger, so a single Cloud Trace filter
-// `request_id=<id>` and a Cloud Logging filter `jsonPayload.request_id=<id>`
-// match the same value — no semantic-conventions key (`http.request.id`) is
-// used because it would split the search surface.
+// OpenTelemetry server span as `desirelines.request_id`. gcplog's request
+// logger writes the same value as the `request_id` log field, so a Cloud Trace
+// filter `desirelines.request_id=<id>` and a Cloud Logging filter
+// `jsonPayload.request_id=<id>` find the same request.
 //
 // Place this middleware AFTER chi middleware.RequestID + gcplog.BridgeRequestID
 // so the ID is present in context, and inside the otelhttp wrapper so a server
@@ -145,7 +142,7 @@ func StampRequestID(next http.Handler) http.Handler {
 		span := trace.SpanFromContext(r.Context())
 		if span.SpanContext().IsValid() {
 			if id := apierrors.RequestIDFromContext(r.Context()); id != "" {
-				span.SetAttributes(attribute.String("request_id", id))
+				span.SetAttributes(attribute.String("desirelines.request_id", id))
 			}
 		}
 		next.ServeHTTP(w, r)

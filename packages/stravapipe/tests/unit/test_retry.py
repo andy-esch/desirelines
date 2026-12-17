@@ -484,8 +484,8 @@ class TestRetrySpanEvents:
             assert _attrs(e)["backoff"] == expected_backoff
             # Network errors have no HTTP status and never a response body.
             assert "status_code" not in _attrs(e)
-        assert _attrs(span)["strava.attempts"] == 3
-        assert _attrs(span)["strava.exhausted"] is True
+        assert _attrs(span)["desirelines.strava.attempts"] == 3
+        assert _attrs(span)["desirelines.strava.exhausted"] is True
 
     def test_server_error_event_carries_status_code(self):
         """5xx: bounded status_code on the event, never a free-form error."""
@@ -513,7 +513,7 @@ class TestRetrySpanEvents:
         assert len(events) == 1  # max_attempts - 1
         assert _attrs(events[0])["status_code"] == 500
         assert "error" not in _attrs(events[0])
-        assert _attrs(span)["strava.exhausted"] is True
+        assert _attrs(span)["desirelines.strava.exhausted"] is True
 
 
 class TestParseRetryAfter:

@@ -71,11 +71,11 @@ Cloud Trace doesn't index by either directly, but spans carry them as attributes
 
    Click any matching log entry; the entry has a `trace` field. Click the trace icon to jump to Cloud Trace.
 
-2. **Trace explorer with span filter** — use the attribute filter `+attribute:desirelines.external_id=12345678` for webhook processing, or `+attribute:desirelines.activity_id=42` for API requests. Slower but no log digging required.
+2. **Trace explorer with span filter** — use the attribute filter `+attribute:desirelines.external_id=12345678` for webhook processing, or `+attribute:desirelines.activity_id=42` for API requests. `+attribute:desirelines.athlete_id=98765` finds one athlete's allowlist, token and Strava spans. Slower but no log digging required.
 
    > Note: span attributes are `desirelines.*`-namespaced (e.g.
    > `desirelines.external_id`, `desirelines.aspect_type`,
-   > `desirelines.object_id`), but **log fields stay bare**
+   > `desirelines.athlete_id`) in every service, but **log fields stay bare**
    > (`jsonPayload.external_id`) and **metric labels stay bare**
    > (`metric.labels.aspect_type`). Same value, different name per
    > plane — use the namespaced form only for Trace-explorer attribute
@@ -172,8 +172,8 @@ Useful when investigating "does this code path even work?":
 | DELETE webhook | Filter `aspect_type=delete`; postgres-writer runs `postgres.activities.delete`. The BigQuery side is a `_CHANGE_TYPE=DELETE` CDC row with no span. |
 | UPDATE webhook | Filter `aspect_type=update`; postgres-writer runs `postgres.update_metadata` |
 | Athlete deauth | Filter `object_type=athlete`; runs `dispatcher.handleAthleteEvent` and the deletion-service subgraph |
-| Token refresh | `strava.refresh_token` inside `strava.fetch_activity`. Its `strava.refresh_reason` attribute says why: `proactive_expiry` (normal — refreshed ahead of expiry), `reactive_401` (Strava rejected a token we thought valid — revoked early), `empty_token` (no stored token, e.g. just after connect). Steady-state webhooks within the ~6h token window have **no** `strava.refresh_token` span at all. A `WARN "Refreshed Strava token has zero expiry"` log means refresh-ahead will fire every request — investigate the stored token's `expires_at`. |
-| Strava retried | `strava.retry` events on `strava.fetch_activity` (transient fetch failures) or `strava.refresh_token` (token-endpoint failures), with `attempt`/`backoff` and either `status_code` or a short `error`. `strava.attempts` + `strava.exhausted=true` on the parent span mean every retry was used up. |
+| Token refresh | `strava.refresh_token` inside `strava.fetch_activity`. Its `desirelines.strava.refresh_reason` attribute says why: `proactive_expiry` (normal — refreshed ahead of expiry), `reactive_401` (Strava rejected a token we thought valid — revoked early), `empty_token` (no stored token, e.g. just after connect). Steady-state webhooks within the ~6h token window have **no** `strava.refresh_token` span at all. A `WARN "Refreshed Strava token has zero expiry"` log means refresh-ahead will fire every request — investigate the stored token's `expires_at`. |
+| Strava retried | `strava.retry` events on `strava.fetch_activity` (transient fetch failures) or `strava.refresh_token` (token-endpoint failures), with `attempt`/`backoff` and either `status_code` or a short `error`. `desirelines.strava.attempts` + `desirelines.strava.exhausted=true` on the parent span mean every retry was used up. |
 | Cold start | Filter on `httpRequest.latency` > 2s; expect a gap before the first span |
 
 ## What to file vs. what to drop

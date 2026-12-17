@@ -17,6 +17,7 @@ from opentelemetry.trace import Tracer, get_current_span
 from stravapipe.adapters.proto import dict_to_webhook_event
 from stravapipe.cloudrun._request_context import bootstrap_pubsub_request
 from stravapipe.shared.constants import (
+    ACTIVITY_SOURCE,
     DEFAULT_UNKNOWN,
     ResponseStatus,
     SkipReason,
@@ -136,7 +137,8 @@ async def handle_webhook_cloudevent(
             # Set span attributes now that we know the event details.
             span = get_current_span()
             span.set_attribute("desirelines.aspect_type", aspect_name)
-            span.set_attribute("desirelines.object_id", event.object_id)
+            span.set_attribute("desirelines.external_id", event.object_id)
+            span.set_attribute("desirelines.source", ACTIVITY_SOURCE)
 
             # Record webhook event metric
             if webhook_counter is not None:

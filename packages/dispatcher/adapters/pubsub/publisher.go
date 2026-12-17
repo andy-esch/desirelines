@@ -276,7 +276,7 @@ func (p *Publisher) publishBytes(ctx context.Context, data []byte, correlationID
 	}
 
 	ctx, spanDone := otel.StartSpan(ctx, p.tracer, "pubsub.publish",
-		attribute.String("correlation_id", correlationID),
+		attribute.String("desirelines.correlation_id", correlationID),
 		semconv.MessagingSystemGCPPubSub,
 		semconv.MessagingDestinationName(p.topic),
 		semconv.MessagingOperationTypeSend,

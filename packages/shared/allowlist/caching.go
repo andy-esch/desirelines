@@ -89,9 +89,9 @@ func NewCachingChecker(inner Checker, ttl time.Duration, maxEntries int) *Cachin
 // Errors are never cached either: a fail-closed error becomes a 500 → Strava
 // retries, and a cached error would poison every retry in the window.
 //
-// Stamps cache.hit on the active span so a hit is visible in the trace both as
-// "span present, no Firestore child" and as an explicit attribute — the
-// optimization can't silently become a blind spot.
+// Stamps desirelines.cache.hit on the active span so a hit is visible in the
+// trace both as "span present, no Firestore child" and as an explicit
+// attribute, so the optimization can't silently become a blind spot.
 func (c *CachingChecker) IsAllowed(ctx context.Context, athleteID string) (bool, error) {
 	span := trace.SpanFromContext(ctx)
 
@@ -123,8 +123,8 @@ func (c *CachingChecker) IsAllowed(ctx context.Context, athleteID string) (bool,
 // in the trace as an attribute and not merely as an absent Firestore child span.
 func stampCacheHit(span trace.Span, hit bool) {
 	span.SetAttributes(
-		attribute.Bool("cache.hit", hit),
-		attribute.String("cache.name", "allowlist"),
+		attribute.Bool("desirelines.cache.hit", hit),
+		attribute.String("desirelines.cache.name", "allowlist"),
 	)
 }
 

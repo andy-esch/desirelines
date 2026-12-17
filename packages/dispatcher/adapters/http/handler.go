@@ -666,7 +666,7 @@ func (h *Handler) handleEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Stamp identity before any authorization check so subscription-
-	// mismatch (401) traces remain correlatable by athlete_id.
+	// mismatch (401) traces remain correlatable by desirelines.athlete_id.
 	stampWebhookIDsOnSpan(ctx, webhook)
 
 	if !h.checkSubscriptionID(w, r, webhook) {
@@ -913,7 +913,7 @@ func (h *Handler) handleActivityEvent(ctx context.Context, w http.ResponseWriter
 	// the underlying firestore.DocumentRef.Get span is visible but its
 	// purpose ("guard non-allowlisted owners") is not.
 	allowCtx, allowSpanDone := sharedotel.StartSpan(ctx, h.tracer, "dispatcher.allowlist_check",
-		attribute.Int64("owner_id", webhook.OwnerId),
+		attribute.Int64("desirelines.athlete_id", webhook.OwnerId),
 	)
 	allowed, allowErr := h.allowlist.IsAllowed(allowCtx, owner.UID)
 	allowSpanDone(allowErr)

@@ -206,19 +206,20 @@ def apply_pubsub_request_context(
     Takes primitives (not ``CloudEventContext``) so this module stays free of
     a dependency on ``cloudrun.pubsub``.
 
-    ``delivery_attempt`` is omitted from the returned dict when ``None`` so a
-    Cloud Trace filter ``pubsub.delivery_attempt > 1`` cleanly distinguishes
-    retried deliveries from first-delivery messages.
+    The Pub/Sub keys are OpenTelemetry's messaging names. ``delivery_attempt``
+    is omitted from the returned dict when ``None``, so a Cloud Trace filter on
+    ``messaging.gcp_pubsub.message.delivery_attempt > 1`` separates retried
+    deliveries from first deliveries.
     """
     set_correlation_id(correlation_id)
     set_pubsub_message_id(pubsub_message_id)
     set_delivery_attempt(delivery_attempt)
     attrs: dict[str, str | int] = {
-        "correlation_id": correlation_id,
-        "pubsub.message_id": pubsub_message_id,
+        "desirelines.correlation_id": correlation_id,
+        "messaging.message.id": pubsub_message_id,
     }
     if delivery_attempt is not None:
-        attrs["pubsub.delivery_attempt"] = delivery_attempt
+        attrs["messaging.gcp_pubsub.message.delivery_attempt"] = delivery_attempt
     return attrs
 
 

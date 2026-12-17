@@ -436,18 +436,20 @@ class TestApplyPubSubRequestContext:
     def test_returns_span_attrs_with_delivery_attempt_when_set(self):
         attrs = apply_pubsub_request_context("cid-1", "msg-2", 3)
         assert attrs == {
-            "correlation_id": "cid-1",
-            "pubsub.message_id": "msg-2",
-            "pubsub.delivery_attempt": 3,
+            "desirelines.correlation_id": "cid-1",
+            "messaging.message.id": "msg-2",
+            "messaging.gcp_pubsub.message.delivery_attempt": 3,
         }
 
     def test_omits_delivery_attempt_when_none(self):
         # First-delivery / no-DLQ case: must not appear in span attrs at all
-        # so a Cloud Trace `pubsub.delivery_attempt > 1` filter cleanly
-        # distinguishes retries from first-delivery messages.
+        # so a Cloud Trace `messaging.gcp_pubsub.message.delivery_attempt > 1`
+        # filter cleanly distinguishes retries from first-delivery messages.
         attrs = apply_pubsub_request_context("cid-1", "msg-2", None)
-        assert "pubsub.delivery_attempt" not in attrs
-        assert attrs == {"correlation_id": "cid-1", "pubsub.message_id": "msg-2"}
+        assert attrs == {
+            "desirelines.correlation_id": "cid-1",
+            "messaging.message.id": "msg-2",
+        }
         # Contextvar still gets explicitly set to None so a leaked previous
         # value from another test/request doesn't bleed into log fields.
         assert get_delivery_attempt() is None

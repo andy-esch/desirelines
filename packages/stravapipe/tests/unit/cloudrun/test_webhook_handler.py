@@ -15,7 +15,12 @@ from stravapipe.cloudrun.webhook_handler import handle_webhook_cloudevent
 from stravapipe.shared.constants import ResponseStatus
 from stravapipe.shared.responses import WebhookResponse
 
-from .conftest import make_cloudevent_headers, make_pubsub_body, make_webhook_payload
+from .conftest import (
+    make_cloudevent_headers,
+    make_in_memory_tracer,
+    make_pubsub_body,
+    make_webhook_payload,
+)
 
 logger = MagicMock()
 
@@ -294,3 +299,42 @@ class TestCorrelationIdFromAttributes:
         assert response.status_code == 200
         # Empty string is falsy, should fall back to UUID
         assert len(captured_cid[0]) == 36
+
+
+class TestSpanAttributes:
+    """The request span's attribute names, which Trace Explorer filters use."""
+
+    def test_span_carries_activity_and_delivery_ids(self):
+        tracer, exporter = make_in_memory_tracer()
+        test_app = FastAPI()
+
+        @test_app.post("/")
+        async def handle(request: Request):
+            return await handle_webhook_cloudevent(
+                request,
+                logger,
+                on_create=AsyncMock(
+                    return_value=WebhookResponse(status=ResponseStatus.CREATED)
+                ),
+                tracer=tracer,
+            )
+
+        response = TestClient(test_app).post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(
+                make_webhook_payload(aspect_type="create", object_id=12345678),
+                attributes={"correlation_id": "cid-1"},
+                delivery_attempt=2,
+            ),
+        )
+        assert response.status_code == 200
+
+        (span,) = exporter.get_finished_spans()
+        attrs = dict(span.attributes or {})
+        assert attrs["desirelines.external_id"] == 12345678
+        assert attrs["desirelines.source"] == "strava"
+        assert attrs["desirelines.aspect_type"] == "create"
+        assert attrs["desirelines.correlation_id"] == "cid-1"
+        assert attrs["messaging.gcp_pubsub.message.delivery_attempt"] == 2
+        assert "messaging.message.id" in attrs
