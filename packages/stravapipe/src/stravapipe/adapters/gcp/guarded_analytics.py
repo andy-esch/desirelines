@@ -4,11 +4,10 @@ import base64
 from collections.abc import Callable, Sequence
 import json
 import re
-from typing import Any, cast
+from typing import Any
 
 from google.cloud import bigquery
 from google.protobuf import json_format
-from google.protobuf.descriptor import Descriptor
 
 from stravapipe.adapters.firestore.activity_connection import validate_generation
 from stravapipe.domain.ownership import ActivityOwner
@@ -59,21 +58,22 @@ def decode(message: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validate_schema(
-    schema: Sequence[bigquery.SchemaField], source: Descriptor
-) -> None:
-    for field in schema:
-        wire = source.fields_by_name.get(field.name)
-        if (
-            wire is None
-            or wire.is_repeated != (field.mode == "REPEATED")
-            or (wire.message_type is not None) != (field.field_type == "RECORD")
-        ):
-            raise ValueError(
-                f"ActivityRow cannot project guarded table field {field.name}"
-            )
-        if wire.message_type is not None:
-            _validate_schema(field.fields, wire.message_type)
+def _validate_schema(schema: Sequence[bigquery.SchemaField]) -> None:
+    pending = [(schema, ActivityRow.DESCRIPTOR)]
+    while pending:
+        fields, descriptor = pending.pop()
+        for field in fields:
+            wire = descriptor.fields_by_name.get(field.name)
+            if (
+                wire is None
+                or wire.is_repeated != (field.mode == "REPEATED")
+                or (wire.message_type is not None) != (field.field_type == "RECORD")
+            ):
+                raise ValueError(
+                    f"ActivityRow cannot project guarded table field {field.name}"
+                )
+            if wire.message_type is not None:
+                pending.append((field.fields, wire.message_type))
 
 
 def project(field: bigquery.SchemaField, node: str, depth: int = 0) -> str:
@@ -113,7 +113,7 @@ class GuardedWriter:
     ) -> None:
         if db.project != PROJECT:
             raise ValueError("expected a dev guarded analytics writer")
-        _validate_schema(schema, cast(Descriptor, ActivityRow.DESCRIPTOR))
+        _validate_schema(schema)
         self.db = db
         self.acknowledge = acknowledge
         if scratch_suffix is None:
