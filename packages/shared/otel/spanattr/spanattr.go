@@ -27,15 +27,12 @@
 package spanattr
 
 import (
-	"errors"
 	"go/ast"
 	"go/constant"
 	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
 )
 
 const (
@@ -69,10 +66,9 @@ var allowedPrefixes = []string{
 
 // Analyzer is the go/analysis registration, run by cmd/lintpub.
 var Analyzer = &analysis.Analyzer{
-	Name:     "spanattr",
-	Doc:      "checks that span attribute keys start with desirelines. or name an OpenTelemetry semantic-convention attribute",
-	Run:      run,
-	Requires: []*analysis.Analyzer{inspect.Analyzer},
+	Name: "spanattr",
+	Doc:  "checks that span attribute keys start with desirelines. or name an OpenTelemetry semantic-convention attribute",
+	Run:  run,
 }
 
 // keyAllowed reports whether a span attribute key follows the naming rule.
@@ -86,46 +82,43 @@ func keyAllowed(key string) bool {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	insp, ok := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	if !ok {
-		return nil, errors.New("spanattr: inspect.Analyzer result is not *inspector.Inspector")
+	for _, file := range pass.Files {
+		if strings.HasSuffix(pass.Fset.Position(file.Pos()).Filename, "_test.go") {
+			continue
+		}
+		ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
+			if call, isCall := n.(*ast.CallExpr); isCall {
+				checkCall(pass, call, stack)
+			}
+			return true
+		})
 	}
+	return nil, nil
+}
 
-	insp.WithStack([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
-		if !push {
-			return true
-		}
-		if file := pass.Fset.File(n.Pos()); file != nil && strings.HasSuffix(file.Name(), "_test.go") {
-			return false
-		}
-		call, isCall := n.(*ast.CallExpr)
-		if !isCall {
-			return true
-		}
-		attrs, isSink := sinkAttrs(pass.TypesInfo, call, stack)
-		if !isSink {
-			return true
-		}
-		for _, arg := range attrs {
-			for _, kv := range attributeExprs(pass.TypesInfo, arg, call, enclosingFunc(stack)) {
-				key, hasKey := constantKey(pass.TypesInfo, kv)
-				if hasKey && !keyAllowed(key) {
-					pass.Reportf(kv.Pos(),
-						"span attribute %q needs the desirelines. prefix, or an OpenTelemetry semantic-convention name "+
-							"(see \"Span attributes\" in docs/architecture/observability.md)", key)
-				}
+// checkCall reports the disallowed constant keys among the attributes a call
+// puts on a span. stack holds the call's ancestors.
+func checkCall(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node) {
+	attrs, isSink := sinkAttrs(pass.TypesInfo, call, stack)
+	if !isSink {
+		return
+	}
+	for _, arg := range attrs {
+		for _, kv := range attributeExprs(pass.TypesInfo, arg, call, enclosingFunc(stack)) {
+			key, hasKey := constantKey(pass.TypesInfo, kv)
+			if hasKey && !keyAllowed(key) {
+				pass.Reportf(kv.Pos(),
+					"span attribute %q needs the desirelines. prefix, or an OpenTelemetry semantic-convention name "+
+						"(see \"Span attributes\" in docs/architecture/observability.md)", key)
 			}
 		}
-		return true
-	})
-
-	return nil, nil
+	}
 }
 
 // sinkAttrs reports whether call puts attributes on a span, and if so which of
 // its arguments are the attributes.
 func sinkAttrs(info *types.Info, call *ast.CallExpr, stack []ast.Node) ([]ast.Expr, bool) {
-	fn := calledFunc(info, call)
+	fn, _ := calledFunc(info, call)
 	if fn == nil || fn.Pkg() == nil {
 		return nil, false
 	}
@@ -133,7 +126,7 @@ func sinkAttrs(info *types.Info, call *ast.CallExpr, stack []ast.Node) ([]ast.Ex
 	case fn.Pkg().Path() == tracePkgPath && fn.Name() == "SetAttributes":
 		return call.Args, true
 	case fn.Pkg().Path() == tracePkgPath && fn.Name() == "WithAttributes":
-		if len(stack) >= 2 && isEventCall(stack[len(stack)-2]) {
+		if len(stack) > 0 && isEventCall(stack[len(stack)-1]) {
 			return nil, false
 		}
 		return call.Args, true
@@ -157,22 +150,24 @@ func isEventCall(n ast.Node) bool {
 	return ok && (sel.Sel.Name == "AddEvent" || sel.Sel.Name == "RecordError")
 }
 
-// calledFunc returns the function or method a call invokes, or nil.
-func calledFunc(info *types.Info, call *ast.CallExpr) *types.Func {
+// calledFunc returns the function or method a call invokes, or nil, and the
+// expression left of the dot when the call is written `x.f(...)`.
+func calledFunc(info *types.Info, call *ast.CallExpr) (*types.Func, ast.Expr) {
 	var id *ast.Ident
+	var recv ast.Expr
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
 		id = fun
 	case *ast.SelectorExpr:
-		id = fun.Sel
+		id, recv = fun.Sel, fun.X
 	default:
-		return nil
+		return nil, nil
 	}
 	fn, ok := info.ObjectOf(id).(*types.Func)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	return fn
+	return fn, recv
 }
 
 // attributeExprs returns the attribute expressions an argument contributes:
@@ -180,13 +175,10 @@ func calledFunc(info *types.Info, call *ast.CallExpr) *types.Func {
 // attribute added to that slice in the enclosing function.
 func attributeExprs(info *types.Info, arg ast.Expr, call *ast.CallExpr, body *ast.BlockStmt) []ast.Expr {
 	id, isIdent := arg.(*ast.Ident)
-	if !isIdent || !call.Ellipsis.IsValid() || body == nil {
+	if !isIdent || !call.Ellipsis.IsValid() || body == nil || info.ObjectOf(id) == nil {
 		return []ast.Expr{arg}
 	}
 	slice := info.ObjectOf(id)
-	if slice == nil {
-		return nil
-	}
 	var exprs []ast.Expr
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch node := n.(type) {
@@ -229,30 +221,21 @@ func sliceElems(info *types.Info, e ast.Expr) []ast.Expr {
 // `attribute.String("k", v)` and its siblings, or `attribute.Key("k").T(v)`
 // on a constant Key.
 func constantKey(info *types.Info, e ast.Expr) (string, bool) {
-	call, ok := e.(*ast.CallExpr)
-	if !ok {
+	call, isCall := e.(*ast.CallExpr)
+	if !isCall {
 		return "", false
 	}
-	fn := calledFunc(info, call)
+	fn, recv := calledFunc(info, call)
 	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != attributePkgPath {
 		return "", false
 	}
-	sig, ok := fn.Type().(*types.Signature)
-	if !ok {
-		return "", false
+	// A method on attribute.Key takes its key from the receiver; the
+	// constructors take it as their first argument.
+	key := recv
+	if fn.Signature().Recv() == nil && len(call.Args) > 0 {
+		key = call.Args[0]
 	}
-	if sig.Recv() != nil {
-		// Method on attribute.Key: the key is the receiver.
-		sel, isSel := call.Fun.(*ast.SelectorExpr)
-		if !isSel {
-			return "", false
-		}
-		return stringConstant(info, sel.X)
-	}
-	if len(call.Args) == 0 {
-		return "", false
-	}
-	return stringConstant(info, call.Args[0])
+	return stringConstant(info, key)
 }
 
 func stringConstant(info *types.Info, e ast.Expr) (string, bool) {

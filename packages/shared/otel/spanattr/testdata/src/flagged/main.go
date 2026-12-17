@@ -11,6 +11,9 @@ import (
 
 const ownerKey = "owner_id"
 
+// An option built outside a function is still a span-start option.
+var pkgOption = trace.WithAttributes(attribute.String("pkg_level", "v")) // want `span attribute "pkg_level" needs`
+
 func setAttributes(span trace.Span) {
 	span.SetAttributes(
 		attribute.Int64("owner_id", 1),           // want `span attribute "owner_id" needs the desirelines. prefix`

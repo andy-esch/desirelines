@@ -7,6 +7,7 @@ import (
 )
 
 func literalAndAppend(span trace.Span, activity bool) {
+	extra := attribute.String("desirelines.extra", "v")
 	attrs := []attribute.KeyValue{
 		attribute.Int64("desirelines.athlete_id", 1),
 		attribute.Int64("owner_id", 1), // want `span attribute "owner_id" needs`
@@ -15,6 +16,7 @@ func literalAndAppend(span trace.Span, activity bool) {
 		attrs = append(attrs,
 			attribute.Int64("desirelines.external_id", 2),
 			attribute.String("source", "strava"), // want `span attribute "source" needs`
+			extra,
 		)
 	}
 	span.SetAttributes(attrs...)
@@ -23,6 +25,19 @@ func literalAndAppend(span trace.Span, activity bool) {
 func varDecl(span trace.Span) {
 	var attrs = []attribute.KeyValue{attribute.String("year", "2026")} // want `span attribute "year" needs`
 	span.SetAttributes(attrs...)
+}
+
+func made(span trace.Span) {
+	attrs := make([]attribute.KeyValue, 0, 1)
+	attrs = append(attrs, attribute.String("made", "v")) // want `span attribute "made" needs`
+	span.SetAttributes(attrs...)
+}
+
+func closure(span trace.Span) {
+	func() {
+		attrs := []attribute.KeyValue{attribute.String("in_closure", "v")} // want `span attribute "in_closure" needs`
+		span.SetAttributes(attrs...)
+	}()
 }
 
 // A slice fed to an event, not a span, is not checked.

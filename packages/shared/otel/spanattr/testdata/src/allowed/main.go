@@ -41,6 +41,21 @@ func eventAttributes(span trace.Span) {
 	span.RecordError(errors.New("x"), trace.WithAttributes(attribute.String("detail", "d")))
 }
 
+// StartSpan with no attributes.
+func noAttributes(ctx context.Context, t trace.Tracer) {
+	_, done := sharedotel.StartSpan(ctx, t, "op")
+	done(nil)
+}
+
+// A key set inside a helper isn't followed into the helper.
+func viaHelper(span trace.Span) {
+	span.SetAttributes(ownerAttr(1))
+}
+
+func ownerAttr(id int64) attribute.KeyValue {
+	return attribute.Int64("owner_id", id)
+}
+
 // Attributes that never reach a span are not checked.
 func unused() attribute.KeyValue {
 	return attribute.String("anything", "v")
