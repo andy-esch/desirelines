@@ -139,14 +139,17 @@ ignore = [
 # (e.g. `just py-lint` via uv, cwd=packages/stravapipe). `**/tests/**` matches
 # when ruff runs from the repo root (e.g. `pants lint`, which passes
 # packages/stravapipe/tests/... paths).
-"tests/**" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608", "TID251"]
-"**/tests/**" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608", "TID251"]
+"tests/**" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608"]
+"**/tests/**" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608"]
 # Not every test lives in a `tests/` dir — `schemas/bigquery` and `scripts/ops`
 # keep their tests beside the code they exercise, so those need matching on the
 # filename instead. Same rationale as above.
-"**/test_*.py" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608", "TID251"]
-# get_logger is built on logging.getLogger. The domain layer imports nothing from
-# `shared` and logs no fields, so it keeps a plain logger.
+"**/test_*.py" = ["PLR2004", "PLC0415", "S101", "S105", "S106", "S603", "S608"]
+# The logging.getLogger ban is for stravapipe's own modules. `pants lint` also runs
+# this config over scripts, schemas and local-dev, which can't import stravapipe.
+# get_logger is built on logging.getLogger, and the domain layer imports nothing
+# from `shared` and logs no fields, so both keep a plain logger.
+"!**/src/stravapipe/**" = ["TID251"]
 "**/stravapipe/shared/logging.py" = ["TID251"]
 "**/stravapipe/domain/**" = ["TID251"]
 
