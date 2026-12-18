@@ -1,11 +1,9 @@
 /**
- * Vitest setup for DOM / React tests running in the `jsdom` project.
- *
- * Extends `setup-node.ts` with jest-dom matchers, Testing Library cleanup,
- * and jsdom polyfills.
+ * Vitest DOM / React setup for the `jsdom` project (paired with `setup-node.ts`
+ * in `vite.config.ts`). Runs before `setup-node.ts` so React `cleanup()` unmounts
+ * components before `vi.clearAllTimers()` sweeps leftover timers.
  */
 
-import "./setup-node";
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";

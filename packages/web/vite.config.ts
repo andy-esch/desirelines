@@ -232,18 +232,17 @@ export default defineConfig(({ mode }) => {
   // Exclude integration tests from regular unit test runs
   const unitTestExcludes = ["**/*.integration.test.{ts,tsx}", "node_modules/**"];
 
-  // `.test.ts` files that require a real DOM (React hooks via renderHook, router
-  // history, jsdom's non-Error DOMException, or direct window/document/sessionStorage
-  // access). All other `.test.ts` files run in the `node` project without jsdom.
+  // `.test.ts` files that require a real DOM environment. All other `.test.ts`
+  // files run in the `node` project without spinning up jsdom.
   const jsdomTsTests = [
-    "src/activitiesGroupNavigation.test.ts",
-    "src/api/errors.test.ts",
-    "src/hooks/**/*.test.ts",
-    "src/lib/configErrorPage.test.ts",
-    "src/lib/global-error-handlers.test.ts",
-    "src/themes/bootScript.test.ts",
-    "src/themes/fontPreloads.test.ts",
-    "src/utils/chunkLoadHandler.test.ts",
+    "src/activitiesGroupNavigation.test.ts", // TanStack Router navigation
+    "src/api/errors.test.ts", // asserts jsdom's non-Error DOMException
+    "src/hooks/**/*.{test,spec}.ts", // React hooks via renderHook
+    "src/lib/configErrorPage.test.ts", // DOM rendering via document.createElement
+    "src/lib/global-error-handlers.test.ts", // window ErrorEvent dispatch
+    "src/themes/bootScript.test.ts", // document.head / dataset / matchMedia
+    "src/themes/fontPreloads.test.ts", // document.head <link> queries
+    "src/utils/chunkLoadHandler.test.ts", // sessionStorage + window.location
   ];
 
   return {
@@ -304,19 +303,21 @@ export default defineConfig(({ mode }) => {
       // Fail fast on memory issues
       bail: 1,
       // Force exit after tests complete to prevent hanging from open handles
-      // (e.g., Firebase auth polling, unresolved promises)
+      // (e.g., unresolved promises or leaked timers)
       teardownTimeout: 5000,
       // Split DOM-free unit tests into `node` so they skip jsdom startup and
       // React/jest-dom setup. Both inline projects use `extends: true` without
       // overriding Vite-level options, so Vitest 5 shares one Vite server and
-      // transform cache across both projects.
+      // transform cache across both projects. `groupOrder` batches `node` ahead
+      // of `jsdom` — interleaving them in the 3-fork pool thrashes worker
+      // environments and adds ~4–6s of overhead.
       projects: [
         {
           extends: true,
           test: {
             name: "node",
             environment: "node",
-            setupFiles: "./src/test/setup-node.ts",
+            setupFiles: ["./src/test/setup-node.ts"],
             include: ["src/**/*.{test,spec}.ts"],
             exclude: [...unitTestExcludes, ...jsdomTsTests],
             sequence: { groupOrder: 0 },
@@ -327,7 +328,7 @@ export default defineConfig(({ mode }) => {
           test: {
             name: "jsdom",
             environment: "jsdom",
-            setupFiles: "./src/test/setup.ts",
+            setupFiles: ["./src/test/setup.ts", "./src/test/setup-node.ts"],
             include: ["src/**/*.{test,spec}.tsx", ...jsdomTsTests],
             exclude: unitTestExcludes,
             sequence: { groupOrder: 1 },
