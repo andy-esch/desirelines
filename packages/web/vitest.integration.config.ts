@@ -36,6 +36,7 @@ export default defineConfig({
       exclude: [
         "node_modules/",
         "src/test/setup.ts",
+        "src/test/setup-node.ts",
         "src/test/integration-setup.ts",
         "**/*.test.{ts,tsx}",
         "**/*.spec.{ts,tsx}",

@@ -6,13 +6,11 @@ describe("isInternalRequest", () => {
   const subpathBase = "https://api.example.com/v1";
 
   beforeEach(() => {
-    if (typeof window !== "undefined") {
-      vi.stubGlobal("window", {
-        location: {
-          origin: "https://app.example.com",
-        },
-      });
-    }
+    vi.stubGlobal("window", {
+      location: {
+        origin: "https://app.example.com",
+      },
+    });
   });
 
   afterEach(() => {
