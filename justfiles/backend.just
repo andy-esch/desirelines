@@ -174,18 +174,20 @@ go-lint +args='':
         just go-lintpub
     fi
 
-# Run only the trace-propagation analyzer (lintpub). Faster than the
-# full `go-lint` when you just want to check the Publish/Inject pairing
-# while iterating on a publish path. CI invokes this same binary via
-# `.github/workflows/ci.yml` (see go-quality job).
+# Run only the OpenTelemetry analyzers (the lintpub binary). Faster than
+# the full `go-lint` while iterating on a publish path or on spans. CI
+# invokes this same binary via `.github/workflows/ci.yml` (see go-quality
+# job). It runs two checks:
 #
-# Flags any *pubsub.Publisher.Publish(...) call without a paired
-# propagator.Inject in the same function, so missing trace-context
-# injection on a new publish path is caught at PR time.
+# - lintpub flags any *pubsub.Publisher.Publish(...) call without a paired
+#   propagator.Inject in the same function, so missing trace-context
+#   injection on a new publish path is caught at PR time.
+# - spanattr flags span attribute keys that neither start with
+#   `desirelines.` nor name an OpenTelemetry semantic-convention attribute.
 go-lintpub:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "🔎 Running trace-propagation analyzer (lintpub)..."
+    echo "🔎 Running OpenTelemetry analyzers (lintpub, spanattr)..."
     lintpub_bin="$(mktemp -d)/lintpub"
     (cd packages/shared && go build -o "$lintpub_bin" ./cmd/lintpub)
     for pkg in {{go_workspace_members}}; do
