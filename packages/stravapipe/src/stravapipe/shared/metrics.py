@@ -39,9 +39,9 @@ _EXPORT_INTERVAL_MS = 60_000
 # Extended histogram buckets for `*.duration` metrics. The OTel default tops out
 # at 10s, which clipped webhook/end_to_end.duration (CREATE freshness runs past
 # 10s — Strava fetch + cold Cloud Run/Neon) and blocked SLO 3 calibration. The
-# wildcard view below applies these to every `.duration` histogram so a new one
-# can't silently clip. Mirrors the Go side's extendedDurationBuckets in
-# packages/shared/otel/provider.go.
+# wildcard view below applies these to every desirelines `.duration` histogram
+# so a new one can't silently clip. Mirrors the Go side's extendedDurationBuckets
+# in packages/shared/otel/provider.go.
 _EXTENDED_DURATION_BUCKETS = [
     1,
     5,
@@ -62,6 +62,10 @@ _EXTENDED_DURATION_BUCKETS = [
     30000,
     60000,
 ]
+
+# The same boundaries in seconds, for FastAPI's http.server.request.duration:
+# OpenTelemetry's standard HTTP histogram is recorded in seconds.
+_HTTP_SERVER_DURATION_BUCKETS = [b / 1000 for b in _EXTENDED_DURATION_BUCKETS]
 
 # Module-level reference for shutdown.
 _meter_provider: MeterProvider | None = None
@@ -100,12 +104,22 @@ def _metric_views() -> list[View]:
         # re-introduce the same noise. Same rationale as the opentelemetry-sdk
         # drop above: a low-value auto-metric Cloud Monitoring chokes on.
         View(instrument_name="db.client.connections.*", aggregation=DropAggregation()),
-        # Resolve every `*.duration` histogram past the 10s default ceiling
-        # (see _EXTENDED_DURATION_BUCKETS).
+        # Resolve every desirelines `*.duration` histogram past the 10s default
+        # ceiling (see _EXTENDED_DURATION_BUCKETS). Scoped to our meter because
+        # the boundaries are milliseconds, while instrumentation libraries record
+        # OpenTelemetry's standard durations in seconds: on those, these bounds
+        # would put every request under 1s into the first bucket.
         View(
+            meter_name="desirelines.io",
             instrument_name="*.duration",
             aggregation=ExplicitBucketHistogramAggregation(
                 boundaries=_EXTENDED_DURATION_BUCKETS
+            ),
+        ),
+        View(
+            instrument_name="http.server.request.duration",
+            aggregation=ExplicitBucketHistogramAggregation(
+                boundaries=_HTTP_SERVER_DURATION_BUCKETS
             ),
         ),
     ]

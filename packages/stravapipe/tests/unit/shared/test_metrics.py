@@ -20,11 +20,13 @@ from stravapipe.shared.metrics import (
 )
 
 
-def _record_and_get_bounds(name: str, value: float) -> list[float] | None:
+def _record_and_get_bounds(
+    name: str, value: float, meter_name: str = "desirelines.io"
+) -> list[float] | None:
     """Record one value into a histogram and return its exported bucket bounds."""
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader], views=_metric_views())
-    provider.get_meter("desirelines.io").create_histogram(name).record(value)
+    provider.get_meter(meter_name).create_histogram(name).record(value)
 
     data = reader.get_metrics_data()
     if data is None:
@@ -56,6 +58,23 @@ def test_non_duration_histogram_keeps_default_buckets() -> None:
     bounds = _record_and_get_bounds("desirelines.io/test/widget.count", 15000)
     assert bounds is not None
     assert bounds[-1] != 60000
+
+
+def test_another_meters_duration_histogram_keeps_default_buckets() -> None:
+    # The millisecond boundaries are for our own histograms: a library's
+    # `.duration` histogram may be in seconds.
+    bounds = _record_and_get_bounds("library.operation.duration", 0.2, "some.library")
+    assert bounds is not None
+    assert bounds[-1] != 60000
+
+
+def test_http_server_request_duration_gets_second_buckets() -> None:
+    bounds = _record_and_get_bounds(
+        "http.server.request.duration", 0.2, "opentelemetry.instrumentation.fastapi"
+    )
+    assert bounds == [float(b) / 1000 for b in _EXTENDED_DURATION_BUCKETS]
+    assert bounds[0] == 0.001
+    assert bounds[-1] == 60
 
 
 def test_connection_pool_metrics_are_dropped() -> None:

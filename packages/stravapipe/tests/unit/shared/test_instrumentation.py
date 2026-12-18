@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import HistogramDataPoint, InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
@@ -23,7 +25,9 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
 from opentelemetry.trace import SpanKind
 from sqlalchemy import create_engine, text
 
+from stravapipe.shared.metrics import _metric_views
 from stravapipe.shared.tracing import (
+    FASTAPI_EXCLUDED_URLS,
     instrument_fastapi_app,
     instrument_sqlalchemy_engine,
     record_span,
@@ -57,6 +61,14 @@ class TestInstrumentFastAPIApp:
             from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
             FastAPIInstrumentor.uninstrument_app(app)
+
+    def test_excludes_the_probe_paths(self, monkeypatch):
+        monkeypatch.setenv("ENABLE_OTEL_TRACING", "true")
+        with patch(
+            "opentelemetry.instrumentation.fastapi.FastAPIInstrumentor.instrument_app"
+        ) as instrument_app:
+            instrument_fastapi_app(FastAPI())
+        assert instrument_app.call_args.kwargs["excluded_urls"] == FASTAPI_EXCLUDED_URLS
 
     def test_fails_closed_when_instrumentation_raises(self, monkeypatch):
         """A failure inside FastAPIInstrumentor must not propagate — the
@@ -159,3 +171,49 @@ class TestInstrumentSQLAlchemyEngine:
 
         span_names = [s.name for s in exporter.get_finished_spans()]
         assert any("SELECT" in name for name in span_names), span_names
+
+
+def test_request_histogram_skips_the_probes():
+    """Probe requests stay out of FastAPI's request histogram, through the real
+    instrumentation. The histogram is http.server.request.duration or the
+    older http.server.duration, depending on OTEL_SEMCONV_STABILITY_OPT_IN."""
+    reader = InMemoryMetricReader()
+    meter_provider = MeterProvider(metric_readers=[reader], views=_metric_views())
+    app = FastAPI()
+
+    @app.get("/")
+    def _root() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.get("/health")
+    def _health() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.get("/ready")
+    def _ready() -> dict[str, bool]:
+        return {"ok": True}
+
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+    FastAPIInstrumentor.instrument_app(
+        app, meter_provider=meter_provider, excluded_urls=FASTAPI_EXCLUDED_URLS
+    )
+    try:
+        client = TestClient(app)
+        for path in ("/", "/health", "/ready", "/?next=/health"):
+            assert client.get(path).status_code == 200
+    finally:
+        FastAPIInstrumentor.uninstrument_app(app)
+
+    data = reader.get_metrics_data()
+    assert data is not None
+    points = [
+        point
+        for rm in data.resource_metrics
+        for sm in rm.scope_metrics
+        for metric in sm.metrics
+        if metric.name in ("http.server.request.duration", "http.server.duration")
+        for point in metric.data.data_points
+        if isinstance(point, HistogramDataPoint)
+    ]
+    assert sum(point.count for point in points) == 2

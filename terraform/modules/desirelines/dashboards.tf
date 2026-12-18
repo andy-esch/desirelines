@@ -771,7 +771,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/strava/api.duration\" AND resource.type=\"generic_task\""
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/strava/api.duration/histogram\" AND resource.type=\"prometheus_target\""
                     aggregation = {
                       alignmentPeriod    = "60s"
                       perSeriesAligner   = "ALIGN_DELTA"
@@ -805,7 +805,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/postgres/query.duration\" AND resource.type=\"generic_task\""
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/postgres/query.duration/histogram\" AND resource.type=\"prometheus_target\""
                     aggregation = {
                       alignmentPeriod    = "60s"
                       perSeriesAligner   = "ALIGN_DELTA"
@@ -841,7 +841,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
                     filter = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/events\" AND resource.type=\"generic_task\""
                     aggregation = {
                       alignmentPeriod    = "60s"
-                      perSeriesAligner   = "ALIGN_SUM"
+                      perSeriesAligner   = "ALIGN_DELTA"
                       crossSeriesReducer = "REDUCE_SUM"
                       groupByFields      = ["metric.labels.aspect_type"]
                     }
@@ -871,7 +871,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/postgres/pool.connections\" AND resource.type=\"generic_task\""
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/postgres/pool.connections/gauge\" AND resource.type=\"prometheus_target\""
                     aggregation = {
                       alignmentPeriod    = "60s"
                       perSeriesAligner   = "ALIGN_MEAN"
@@ -909,10 +909,10 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/owner_check\" AND resource.type=\"generic_task\""
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/owner_check/counter\" AND resource.type=\"prometheus_target\""
                     aggregation = {
                       alignmentPeriod    = "60s"
-                      perSeriesAligner   = "ALIGN_SUM"
+                      perSeriesAligner   = "ALIGN_DELTA"
                       crossSeriesReducer = "REDUCE_SUM"
                       groupByFields      = ["metric.labels.result"]
                     }
@@ -949,7 +949,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
                 {
                   timeSeriesQuery = {
                     timeSeriesFilter = {
-                      filter = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/event_age\" AND resource.type=\"generic_task\" AND metric.labels.direction=\"past\""
+                      filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/event_age/histogram\" AND resource.type=\"prometheus_target\" AND metric.labels.direction=\"past\""
                       aggregation = {
                         alignmentPeriod    = "60s"
                         perSeriesAligner   = "ALIGN_DELTA"
@@ -964,7 +964,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
                 {
                   timeSeriesQuery = {
                     timeSeriesFilter = {
-                      filter = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/event_age\" AND resource.type=\"generic_task\" AND metric.labels.direction=\"past\""
+                      filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/event_age/histogram\" AND resource.type=\"prometheus_target\" AND metric.labels.direction=\"past\""
                       aggregation = {
                         alignmentPeriod    = "60s"
                         perSeriesAligner   = "ALIGN_DELTA"
@@ -979,7 +979,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
                 {
                   timeSeriesQuery = {
                     timeSeriesFilter = {
-                      filter = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/event_age\" AND resource.type=\"generic_task\" AND metric.labels.direction=\"past\""
+                      filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/event_age/histogram\" AND resource.type=\"prometheus_target\" AND metric.labels.direction=\"past\""
                       aggregation = {
                         alignmentPeriod    = "60s"
                         perSeriesAligner   = "ALIGN_DELTA"
@@ -994,7 +994,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
                 {
                   timeSeriesQuery = {
                     timeSeriesFilter = {
-                      filter = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/event_age\" AND resource.type=\"generic_task\" AND metric.labels.direction=\"future\""
+                      filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/event_age/histogram\" AND resource.type=\"prometheus_target\" AND metric.labels.direction=\"future\""
                       aggregation = {
                         alignmentPeriod    = "60s"
                         perSeriesAligner   = "ALIGN_DELTA"
@@ -1384,10 +1384,10 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/bigquery/row_publish\" AND resource.type=\"generic_task\""
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/bigquery/row_publish/counter\" AND resource.type=\"prometheus_target\""
                     aggregation = {
                       alignmentPeriod    = "60s"
-                      perSeriesAligner   = "ALIGN_RATE"
+                      perSeriesAligner   = "ALIGN_DELTA"
                       crossSeriesReducer = "REDUCE_SUM"
                       # `result` separates published/skipped/error; `detail`
                       # says which change type or which failure. Skipped is
@@ -1456,10 +1456,10 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/callback_capability\" AND resource.type=\"generic_task\""
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/callback_capability/counter\" AND resource.type=\"prometheus_target\""
                     aggregation = {
                       alignmentPeriod    = "60s"
-                      perSeriesAligner   = "ALIGN_SUM"
+                      perSeriesAligner   = "ALIGN_DELTA"
                       crossSeriesReducer = "REDUCE_SUM"
                       groupByFields      = ["metric.labels.result"]
                     }

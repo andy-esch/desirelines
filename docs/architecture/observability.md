@@ -249,7 +249,7 @@ backfill job initialize the tracer **before** constructing adapters that need it
 - **Name the ID you hold**: `desirelines.activity_id` is the desirelines activity ID; a platform's ID for an activity is `desirelines.external_id`, with `desirelines.source` naming the platform. A Strava athlete ID is `desirelines.athlete_id`. Webhook processing holds the Strava ID, the API the desirelines ID.
 - Prefer **identifiers** over **content** — `desirelines.external_id=12345` is useful in a trace search; `activity_name="Morning Run"` is PII.
 - Keep them small. Cloud Trace truncates large attribute values.
-- **Auto-instrumented database spans match.** stravapipe's image sets `OTEL_SEMCONV_STABILITY_OPT_IN=database`, so the SQLAlchemy instrumentation's spans use the same stable `db.*` names as ours (`db.system.name`, `db.namespace`, `db.query.text`) instead of the older `db.system` and `db.statement`.
+- **Auto-instrumented spans match.** stravapipe's image sets `OTEL_SEMCONV_STABILITY_OPT_IN=database,http`, so the SQLAlchemy and FastAPI instrumentations use the same stable names as ours (`db.system.name`, `db.namespace`, `db.query.text`, `http.request.method`, `url.path`) instead of the older `db.system`, `db.statement`, `http.method` and `http.target`.
 
 ## Log fields
 
@@ -268,12 +268,32 @@ Result: open a trace in Cloud Trace, click "Show logs", see all related log entr
 
 ## Metrics
 
-All custom OTel metrics use the `desirelines.io/` namespace and land in
-Cloud Monitoring under `workload.googleapis.com/desirelines.io/...` (the
-default prefix used by `opentelemetry-operations-go/exporter/metric`'s
-`mexporter.New()` in [`provider.go`](../../packages/shared/otel/provider.go)).
-**Don't use the legacy `custom.googleapis.com/...` prefix** — it's empty
-under current SDK versions and any filters using it return no data.
+All custom OTel metrics use the `desirelines.io/` namespace. Where one lands
+in Cloud Monitoring depends on which language emits it, because the two use
+different exporters:
+
+| Emitted by | Exporter | Metric type | Resource | Label keys |
+|---|---|---|---|---|
+| Go (apigateway, dispatcher) | OTLP to `telemetry.googleapis.com` ([`provider.go`](../../packages/shared/otel/provider.go)) | `prometheus.googleapis.com/<name>/<kind>`, `<kind>` being `histogram`, `counter` or `gauge` | `prometheus_target`; `job` is the service | As written: `http.route` |
+| Python (postgres-writer, deletion-service) | Cloud Monitoring exporter ([`metrics.py`](../../packages/stravapipe/src/stravapipe/shared/metrics.py)) | `workload.googleapis.com/<name>` | `generic_task`; `job` is the service | Dots become underscores: `http_route` |
+
+In PromQL, a Go metric is `{__name__="desirelines.io/http/request.duration_bucket"}`
+and a Python one is
+`{__name__="workload.googleapis.com/desirelines.io/webhook/end_to_end.duration_bucket", monitored_resource="generic_task"}`.
+In a filter (`condition_threshold`, dashboard charts) they are
+`metric.type="prometheus.googleapis.com/desirelines.io/strava/api.duration/histogram" AND resource.type="prometheus_target"`
+and `metric.type="workload.googleapis.com/desirelines.io/webhook/end_to_end.duration" AND resource.type="generic_task"`.
+
+**Check which language emits a metric before querying it.** Querying a Go
+metric by a `workload.googleapis.com/` name matches nothing, and an alert built
+that way can never fire. Metrics Explorer still lists `workload.googleapis.com/`
+descriptors for the Go metrics, left from an earlier Go exporter; they receive
+no data. **Don't use the legacy `custom.googleapis.com/...` prefix** either:
+it's empty under current SDK versions.
+
+Counters are cumulative, so a dashboard chart aligns them with `ALIGN_DELTA`
+(count per alignment period) or `ALIGN_RATE` (per second). `ALIGN_SUM` is
+rejected for cumulative metrics and the chart shows an error.
 
 Metrics export interval: **60 seconds** (Cloud Monitoring's minimum
 resolution for custom metrics).
@@ -290,7 +310,7 @@ resolution for custom metrics).
 | `pubsub/publish.duration` | dispatcher | (per topic) | Publish latency |
 | `firestore/operation.duration` | dispatcher | (per op) | Firestore read/write latency |
 | `http/request.duration` | apigateway, dispatcher | `http.method`, `http.status_code`, `http.route` (chi route pattern, e.g. `/activities/{id}`) | Emitted by `gcplog.HTTPRequestLoggerWithMetrics` (`packages/shared/gcplog/middleware.go`) — **not** otelhttp, whose built-in HTTP server metrics are deliberately left unregistered ([`provider.go`](../../packages/shared/otel/provider.go)). **Excludes** probe paths `/health`+`/ready` (`!isProbePath`). Anchors apigateway availability/latency — see [SLO 4](../slo.md#slo-4--apigateway-availability). |
-| `http.server.duration` | postgres-writer, deletion-service | OTel `http.*` attrs | Auto-emitted by FastAPI instrumentation (ms; **not** `desirelines.io/`-namespaced). The OTel-standard ingress histogram — distinct from the Go `http/request.duration` above; union both for a cross-pipeline view rather than renaming either. |
+| `http.server.request.duration` | postgres-writer, deletion-service | `http.request.method`, `http.response.status_code`, `http.route`, `error.type` | Emitted by FastAPI's OpenTelemetry instrumentation under OpenTelemetry's standard name and unit: **seconds**, with buckets matching the millisecond ones above ([`metrics.py`](../../packages/stravapipe/src/stravapipe/shared/metrics.py)). **Excludes** `/health` and `/ready`, like `http/request.duration`. The two stay separate metrics: Go and Python export to different metric types (see the table above), so no single metric can cover all four services until Python exports over OTLP too. The Go histogram keeps its `desirelines.io/` name and milliseconds, like every other desirelines histogram and the alert thresholds tuned on it. |
 | `webhook/end_to_end.duration` | postgres-writer | `aspect_type=create\|update\|delete` | End-to-end webhook freshness from dispatcher receive to postgres row visible/updated/removed. Anchors [SLO 3](../slo.md#slo-3--webhook-ingest-latency-data-freshness). Emitted only on success paths (new insert, metadata updated, row deleted) so skips and DLQ don't pollute the latency distribution. |
 
 ### Counters
