@@ -38,25 +38,6 @@ const mockUsePreferences = vi.mocked(usePreferences);
 describe("SettingsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    // SettingsSection uses useReducedMotion (matchMedia) and ResizeObserver
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      value: vi.fn().mockImplementation((query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
-    });
-    globalThis.ResizeObserver = class {
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    };
   });
 
   it("shows loading spinner while data is loading", async () => {

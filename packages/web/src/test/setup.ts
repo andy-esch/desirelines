@@ -8,10 +8,10 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 
-// --- jsdom polyfills for Base UI (Floating UI / pointer) components ---
-// jsdom lacks ResizeObserver (Floating UI positioning needs it), scrollIntoView,
-// and pointer-capture methods that Base UI's Menu/Select/Popover use — without
-// these, popups never mount/position in tests.
+// --- jsdom polyfills ---
+// jsdom lacks ResizeObserver (Floating UI positioning needs it) and scrollIntoView
+// (Base UI's Menu/Select/Popover use it). Pointer capture and matchMedia are native
+// since jsdom v31.1.0.
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class {
     observe(): void {}
@@ -22,27 +22,9 @@ if (typeof globalThis.ResizeObserver === "undefined") {
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
-if (!Element.prototype.hasPointerCapture) {
-  Element.prototype.hasPointerCapture = () => false;
-  Element.prototype.setPointerCapture = () => {};
-  Element.prototype.releasePointerCapture = () => {};
-}
-// jsdom has no matchMedia; our media-query hooks (useIsMobile, useReducedMotion)
-// call it. Default to "no match" (desktop / no-preference) with the event-listener
-// interface they subscribe to. Tests can override window.matchMedia as needed.
-if (typeof window.matchMedia === "undefined") {
-  window.matchMedia = (query: string) =>
-    ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    }) as MediaQueryList;
-}
+// TanStack Router's scroll restoration calls window.scrollTo() on navigation;
+// jsdom's default throws a noisy "Not implemented" stderr message on every call.
+window.scrollTo = () => {};
 
 // Mock Firebase to avoid initialization errors in tests
 // Tests should mock Firebase services as needed
