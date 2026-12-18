@@ -154,12 +154,19 @@ def shutdown_otel() -> None:
     logger.info("OTel resources shutdown")
 
 
+# Regexes, comma-separated, that FastAPIInstrumentor searches each request's
+# full URL for. The probes get no server span and stay out of
+# http.server.request.duration, like the Go services' isProbePath
+# (packages/shared/gcplog/middleware.go).
+FASTAPI_EXCLUDED_URLS = "/health$,/ready$"
+
+
 def instrument_fastapi_app(app: FastAPI) -> None:
     """Enable OpenTelemetry auto-instrumentation for a FastAPI app.
 
-    Wraps every request in an HTTP server span and emits the standard
-    ``http.server.*`` metrics against the global MeterProvider that
-    ``setup_metrics`` installed.
+    Wraps every request except the /health and /ready probes in an HTTP
+    server span and emits the standard ``http.server.*`` metrics against
+    the global MeterProvider that ``setup_metrics`` installed.
 
     Note: the webhook handlers re-parent their processing span on the
     dispatcher's cross-service ``traceparent`` (carried in the Pub/Sub
@@ -184,7 +191,7 @@ def instrument_fastapi_app(app: FastAPI) -> None:
             FastAPIInstrumentor,
         )
 
-        FastAPIInstrumentor.instrument_app(app)
+        FastAPIInstrumentor.instrument_app(app, excluded_urls=FASTAPI_EXCLUDED_URLS)
         logger.info("FastAPI OTel instrumentation enabled")
     except Exception:
         logger.warning(
