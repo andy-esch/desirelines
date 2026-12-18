@@ -8,7 +8,7 @@ import (
 	sharedotel "github.com/andy-esch/desirelines/packages/shared/otel"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/otel/attribute"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
@@ -116,8 +116,8 @@ func (t *pgxTracer) TraceAcquireStart(
 	ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData,
 ) context.Context {
 	ctx, spanDone := sharedotel.StartSpan(ctx, t.tracer, "postgres.session.acquire",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
 	)
 	return context.WithValue(ctx, acquireSpanCtxKey{}, spanDone)
 }

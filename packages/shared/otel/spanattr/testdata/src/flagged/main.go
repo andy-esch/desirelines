@@ -35,7 +35,7 @@ func startOption(ctx context.Context, t trace.Tracer) {
 
 func sharedHelper(ctx context.Context, t trace.Tracer) {
 	_, done := sharedotel.StartSpan(ctx, t, "op",
-		attribute.String("db.system", "postgresql"),
+		attribute.String("db.system.name", "postgresql"),
 		attribute.Int("limit", 50), // want `span attribute "limit" needs`
 	)
 	done(nil)

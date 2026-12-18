@@ -15,12 +15,15 @@ import (
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
 
-const dbSystem = "firestore"
+// dbSystemName is the db.system.name span attribute. OpenTelemetry lists no
+// well-known value for Firestore, so this is a custom one.
+const dbSystemName = "firestore"
 
 // TokenStore binds credential reads and mutations to the active connection generation.
 type TokenStore struct {
@@ -185,7 +188,7 @@ func (s *TokenStore) DeleteTokens(ctx context.Context, owner ports.CredentialOwn
 // the span, the same order the two separate defers produced.
 func (s *TokenStore) observe(ctx context.Context, op string, subject int64) (context.Context, func(error)) {
 	ctx, spanDone := otel.StartSpan(ctx, s.tracer, "firestore."+op,
-		attribute.Int64("desirelines.athlete_id", subject), attribute.String("db.system", dbSystem))
+		attribute.Int64("desirelines.athlete_id", subject), semconv.DBSystemNameKey.String(dbSystemName))
 	done := otel.RecordDuration(ctx, s.histogram, attribute.String("operation", op))
 	return ctx, func(err error) {
 		done(err)

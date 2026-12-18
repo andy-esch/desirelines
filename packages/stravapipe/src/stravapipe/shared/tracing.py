@@ -246,17 +246,18 @@ def db_attributes(
 ) -> dict[str, Any]:
     """Build the OTel ``db.*`` semconv attributes for a database span.
 
-    The standard keys (``db.system`` / ``db.name`` / ``db.operation``)
-    coexist with the app-specific ``desirelines.*`` attributes, which
-    callers pass via ``extra``. Defined once here so the semconv key
-    strings live in a single place. See
-    packages/apigateway/adapters/postgres/activities.go for the Go-side
-    reference pattern.
+    The standard keys (``db.system.name`` / ``db.namespace`` /
+    ``db.operation.name``) coexist with the app-specific ``desirelines.*``
+    attributes, which callers pass via ``extra``. Defined once here so the
+    semconv key strings live in a single place. They match
+    ``opentelemetry.semconv.attributes.db_attributes``, which isn't imported
+    because the package is only a transitive dependency. See
+    packages/apigateway/adapters/postgres/activities.go for the Go side.
     """
     attrs: dict[str, Any] = {
-        "db.system": system,
-        "db.name": name,
-        "db.operation": operation,
+        "db.system.name": system,
+        "db.namespace": name,
+        "db.operation.name": operation,
     }
     if extra:
         attrs.update(extra)

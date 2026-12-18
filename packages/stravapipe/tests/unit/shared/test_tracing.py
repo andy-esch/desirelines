@@ -26,6 +26,7 @@ from opentelemetry.trace import Tracer
 import pytest
 
 from stravapipe.shared.tracing import (
+    db_attributes,
     extract_context_from_attributes,
     record_span,
     setup_tracing,
@@ -211,6 +212,22 @@ class TestExtractContextFromAttributes:
         ctx = extract_context_from_attributes(attrs)
         # OTel returns a context even with invalid traceparent
         assert ctx is not None
+
+
+class TestDbAttributes:
+    def test_uses_opentelemetry_stable_db_names(self):
+        assert db_attributes("postgresql", "desirelines", "INSERT") == {
+            "db.system.name": "postgresql",
+            "db.namespace": "desirelines",
+            "db.operation.name": "INSERT",
+        }
+
+    def test_merges_extra_attributes(self):
+        attrs = db_attributes(
+            "postgresql", "desirelines", "INSERT", {"desirelines.external_id": 1}
+        )
+        assert attrs["desirelines.external_id"] == 1
+        assert attrs["db.system.name"] == "postgresql"
 
 
 class TestRecordSpan:

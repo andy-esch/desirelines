@@ -210,12 +210,12 @@ func TestGetActivityByID_NotFound_EmitsSpan(t *testing.T) {
 		t.Errorf("span status = %q, want Unset or Ok (not-found is success)", got)
 	}
 
-	// Required attributes: db.system, db.name, db.operation, enduser.id,
-	// desirelines.activity_id, desirelines.result.row_count.
+	// Required attributes: db.system.name, db.namespace, db.operation.name,
+	// enduser.id, desirelines.activity_id, desirelines.result.row_count.
 	wantAttrs := map[string]any{
-		"db.system":                    "postgresql",
-		"db.name":                      "desirelines",
-		"db.operation":                 "SELECT",
+		"db.system.name":               "postgresql",
+		"db.namespace":                 "desirelines",
+		"db.operation.name":            "SELECT",
 		"enduser.id":                   "user-123",
 		"desirelines.activity_id":      int64(42),
 		"desirelines.result.row_count": int64(0),

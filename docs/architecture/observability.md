@@ -242,13 +242,14 @@ backfill job initialize the tracer **before** constructing adapters that need it
 
 ## Span attributes
 
-- **Our attributes start with `desirelines.`**: `desirelines.activity_id`, `desirelines.athlete_id`, `desirelines.strava.refresh_reason`. OpenTelemetry's own attributes keep the names its semantic conventions give them: `db.system`, `http.route`, `enduser.id`, `messaging.message.id`. Every service uses the same name for the same value, so one Trace explorer filter finds every span that carries it.
+- **Our attributes start with `desirelines.`**: `desirelines.activity_id`, `desirelines.athlete_id`, `desirelines.strava.refresh_reason`. OpenTelemetry's own attributes keep the names its semantic conventions give them: `db.system.name`, `http.route`, `enduser.id`, `messaging.message.id`. Every service uses the same name for the same value, so one Trace explorer filter finds every span that carries it.
 - **Checked in CI.** A literal span attribute key must start with `desirelines.` or one of these OpenTelemetry namespaces: `client.`, `db.`, `enduser.`, `error.`, `exception.`, `http.`, `messaging.`, `network.`, `rpc.`, `server.`, `url.`. The `spanattr` analyzer ([`packages/shared/otel/spanattr`](../../packages/shared/otel/spanattr/)) checks Go as part of `just go-lint`, and [`test_span_attribute_names.py`](../../packages/stravapipe/tests/unit/test_span_attribute_names.py) checks stravapipe. Using another OpenTelemetry namespace means adding it to both lists and this one.
 - **Only span attributes take the prefix.** Log fields (`jsonPayload.external_id`) and metric labels (`aspect_type`) stay bare, and so do the attributes of a span event such as `strava.retry` (`attempt`, `backoff`), which are read inside their event.
 - **Dotted lowercase, snake_case words**: `desirelines.result.row_count`. Not `ActivityID`, not `activityId`.
 - **Name the ID you hold**: `desirelines.activity_id` is the desirelines activity ID; a platform's ID for an activity is `desirelines.external_id`, with `desirelines.source` naming the platform. A Strava athlete ID is `desirelines.athlete_id`. Webhook processing holds the Strava ID, the API the desirelines ID.
 - Prefer **identifiers** over **content** — `desirelines.external_id=12345` is useful in a trace search; `activity_name="Morning Run"` is PII.
 - Keep them small. Cloud Trace truncates large attribute values.
+- **Auto-instrumented database spans match.** stravapipe's image sets `OTEL_SEMCONV_STABILITY_OPT_IN=database`, so the SQLAlchemy instrumentation's spans use the same stable `db.*` names as ours (`db.system.name`, `db.namespace`, `db.query.text`) instead of the older `db.system` and `db.statement`.
 
 ## Log fields
 

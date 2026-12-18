@@ -142,10 +142,15 @@ COPY --from=builder /usr/lib/x86_64-linux-gnu/libz.so.* /usr/lib/x86_64-linux-gn
 # SSL_CERT_FILE: psycopg-binary's bundled OpenSSL looks for CAs at a path on
 # the wheel's build machine, so without it `sslrootcert=system` trusts nothing
 # and `sslmode=verify-full` connections fail.
+# OTEL_SEMCONV_STABILITY_OPT_IN=database: the SQLAlchemy instrumentation's
+# spans use OpenTelemetry's stable db.* names (db.system.name, db.query.text),
+# the same as our own database spans; without it they use the older names.
+# It leaves HTTP spans as they are.
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    OTEL_SEMCONV_STABILITY_OPT_IN=database
 
 EXPOSE 8080
 
