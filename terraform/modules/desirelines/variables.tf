@@ -95,6 +95,18 @@ variable "enable_guarded_analytics_staging" {
   nullable    = false
 }
 
+variable "enable_guarded_analytics_prod_job" {
+  description = "Stage the manual Cloud Run job in production after its guarded analytics resources exist."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.enable_guarded_analytics_prod_job || (var.environment == "prod" && var.enable_guarded_analytics_staging)
+    error_message = "The guarded production job requires guarded analytics staging in production."
+  }
+}
+
 variable "stage_deletion_service_bigquery_table_grants" {
   description = "Limit deletion service Data Editor access to the three existing purge tables. Stage the direct grants before revoking dataset access."
   type        = bool

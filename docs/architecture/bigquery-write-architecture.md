@@ -145,7 +145,9 @@ queue under the shared
 run the [on-demand writer](../../scripts/ops/README.md#on-demand-dev-job) or
 [rehearse with synthetic fixtures](../../scripts/ops/README.md#analytics-shadow-rehearsal).
 Set `enable_guarded_analytics_staging` to provision production resources while
-activity ingestion continues through native CDC.
+activity ingestion continues through native CDC. The
+[production job](../../scripts/ops/README.md#staging-the-production-job) has a
+separate opt-in and runs on demand.
 Use the [cutover gate](../../scripts/ops/README.md#analytics-cutover-gate)
 before switching writers.
 

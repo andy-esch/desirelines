@@ -1,5 +1,7 @@
-"""Pull and commit one batch from the staged dev analytics subscription."""
+"""Pull and commit one batch from the staged guarded analytics subscription."""
 
+import argparse
+from collections.abc import Sequence
 from functools import partial
 from http import HTTPStatus
 from typing import Any
@@ -11,7 +13,8 @@ from google.cloud import bigquery
 
 from stravapipe.adapters.gcp.guarded_analytics import (
     ACTIVITY_TABLE,
-    PROJECT,
+    DATASET,
+    PROJECTS,
     GuardedWriter,
 )
 from stravapipe.shared.logging import setup_logging
@@ -52,18 +55,31 @@ def _acknowledge(
         raise RuntimeError(f"Pub/Sub acknowledge returned HTTP {response.status_code}")
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--environment", choices=PROJECTS, default="dev")
+    environment = parser.parse_args(argv).environment
+    expected_project = PROJECTS[environment]
+
     credentials, project = google.auth.default(
         scopes=["https://www.googleapis.com/auth/cloud-platform"]
     )
-    if project != PROJECT:
-        raise ValueError("The guarded analytics job requires dev credentials")
+    if project != expected_project:
+        raise ValueError(
+            f"The guarded analytics job requires {expected_project} credentials"
+        )
     with (
         AuthorizedSession(credentials) as session,  # type: ignore[no-untyped-call]
-        bigquery.Client(project=PROJECT, location="US", credentials=credentials) as db,
+        bigquery.Client(
+            project=expected_project, location="US", credentials=credentials
+        ) as db,
     ):
-        table = db.get_table(ACTIVITY_TABLE, timeout=15)
-        writer = GuardedWriter(db, partial(_acknowledge, session), table.schema)
+        table = db.get_table(
+            f"{expected_project}.{DATASET}.{ACTIVITY_TABLE}", timeout=15
+        )
+        writer = GuardedWriter(
+            db, partial(_acknowledge, session), table.schema, environment=environment
+        )
         messages = _pull(session, writer.subscription)
         job = writer.run_batch(messages)
         if job is None:

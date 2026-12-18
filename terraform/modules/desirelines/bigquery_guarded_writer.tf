@@ -114,7 +114,7 @@ resource "google_pubsub_subscription_iam_member" "guarded_analytics_subscriber" 
 }
 
 resource "google_cloud_run_v2_job" "guarded_analytics" {
-  count = var.environment == "dev" ? 1 : 0
+  count = var.environment == "dev" || var.enable_guarded_analytics_prod_job ? 1 : 0
 
   name                = "${var.project_name}-guarded-analytics"
   location            = var.gcp_region
@@ -132,7 +132,10 @@ resource "google_cloud_run_v2_job" "guarded_analytics" {
       containers {
         image   = local.image_ref.stravapipe
         command = ["python"]
-        args    = ["-m", "stravapipe.cloudrun.guarded_analytics_job"]
+        args = concat(
+          ["-m", "stravapipe.cloudrun.guarded_analytics_job"],
+          var.environment == "prod" ? ["--environment", "prod"] : []
+        )
 
         resources {
           limits = {

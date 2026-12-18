@@ -61,6 +61,14 @@ delivery, the batch stays queued. Reconcile the binding before retention
 expires. If ACK fails after commit, use the logged BigQuery job ID to verify
 the write before retrying.
 
+### Staging the production job
+
+After promoting a pipeline image that supports the prod target, use the hosted
+Terraform workflow to enable `enable_guarded_analytics_prod_job`. Expect only the
+job to be added. Verify the deployed digest and guarded writer identity, zero
+executions, and native CDC delivery to `activities_live`. Keep the job unscheduled
+until the first pull is approved using the cutover gate below.
+
 ## Analytics cutover gate
 
 Drain and detach direct BigQuery subscriptions for the source and copy. Keep
