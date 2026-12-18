@@ -77,11 +77,11 @@ def _pg_span(
     """Open a postgres span with this module's shared ``db.*`` attributes.
 
     Every postgres call site here tags its span with the same invariants —
-    ``db.system=postgresql``, ``db.name=desirelines``, and the activity's Strava
-    ID (``desirelines.external_id``, with ``desirelines.source``) — varying only
-    the span name and SQL verb. Centralizing the ``db_attributes`` call keeps
-    those in one place (mirrors ``_try_delete_step`` in
-    ``deletion_service_app.py``).
+    ``db.system.name=postgresql``, ``db.namespace=desirelines``, and the
+    activity's Strava ID (``desirelines.external_id``, with
+    ``desirelines.source``) — varying only the span name and SQL verb.
+    Centralizing the ``db_attributes`` call keeps those in one place
+    (mirrors ``_try_delete_step`` in ``deletion_service_app.py``).
     """
     return record_span(
         tracer,

@@ -16,7 +16,7 @@ const prefix = "desirelines."
 func prefixed(span trace.Span) {
 	span.SetAttributes(
 		attribute.Int64("desirelines.athlete_id", 1),
-		attribute.String("db.system", "postgresql"),
+		attribute.String("db.system.name", "postgresql"),
 		attribute.String("http.route", "/x"),
 		attribute.String("enduser.id", "u"),
 		attribute.String("messaging.message.id", "m"),
