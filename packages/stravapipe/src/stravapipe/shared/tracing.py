@@ -8,13 +8,13 @@ Graceful degradation: if OTel setup fails, the tracer returns no-op spans
 and services continue without tracing.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, MutableMapping
 from contextlib import contextmanager
 from functools import partial
 import os
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi.telemetry import TelemetryConfig
 from opentelemetry.context import Context
 from opentelemetry.propagate import extract
 from opentelemetry.sdk.resources import Resource
@@ -154,50 +154,32 @@ def shutdown_otel() -> None:
     logger.info("OTel resources shutdown")
 
 
-# Regexes, comma-separated, that FastAPIInstrumentor searches each request's
-# full URL for. The probes get no server span and stay out of
-# http.server.request.duration, like the Go services' isProbePath
-# (packages/shared/gcplog/middleware.go).
-FASTAPI_EXCLUDED_URLS = "/health$,/ready$"
+_PROBE_PATHS = frozenset({"/health", "/ready"})
 
 
-def instrument_fastapi_app(app: FastAPI) -> None:
-    """Enable OpenTelemetry auto-instrumentation for a FastAPI app.
+def _is_probe(scope: MutableMapping[str, Any]) -> bool:
+    """Whether an ASGI request is one of the /health or /ready probes."""
+    return scope.get("type") == "http" and scope.get("path") in _PROBE_PATHS
 
-    Wraps every request except the /health and /ready probes in an HTTP
-    server span and emits the standard ``http.server.*`` metrics against
-    the global MeterProvider that ``setup_metrics`` installed.
 
-    Note: the webhook handlers re-parent their processing span on the
-    dispatcher's cross-service ``traceparent`` (carried in the Pub/Sub
-    message body, which a header-based server span can't see), so that
-    span continues the dispatcher's end-to-end trace rather than nesting
-    under this server span — the two are separate traces by design. See
-    docs/architecture/observability.md.
-
-    Gated on ``ENABLE_OTEL_TRACING`` and fails closed to a no-op,
-    matching ``setup_tracing``'s degradation contract. Call from the app
-    lifespan after ``setup_tracing`` / ``setup_metrics`` so the global
-    providers already exist.
-    """
-    if not _otel_enabled("ENABLE_OTEL_TRACING"):
-        logger.info("FastAPI instrumentation skipped (ENABLE_OTEL_TRACING != true)")
-        return
-
-    try:
-        # Deferred import: parity with setup_tracing — keeps tracing.py
-        # importable even if the optional instrumentation package is absent.
-        from opentelemetry.instrumentation.fastapi import (  # noqa: PLC0415
-            FastAPIInstrumentor,
-        )
-
-        FastAPIInstrumentor.instrument_app(app, excluded_urls=FASTAPI_EXCLUDED_URLS)
-        logger.info("FastAPI OTel instrumentation enabled")
-    except Exception:
-        logger.warning(
-            "FastAPI instrumentation failed, continuing without it",
-            exc_info=True,
-        )
+# Pass to every app as FastAPI(telemetry=FASTAPI_TELEMETRY). FastAPI's
+# built-in telemetry gives each request an HTTP server span and records
+# http.server.request.duration (seconds) with the global providers that
+# setup_tracing and setup_metrics install, and records nothing while those
+# are unset (ENABLE_OTEL_TRACING / ENABLE_OTEL_METRICS off).
+#
+# - exclude: the probes get no span and stay out of the histogram, like the
+#   Go services' isProbePath (packages/shared/gcplog/middleware.go).
+# - auto_configure: off, because setup_tracing and setup_metrics own export,
+#   including the local OTEL_EXPORTER_OTLP_ENDPOINT override; FastAPI would
+#   otherwise add OTLP exporters of its own from those variables.
+#
+# The webhook handlers re-parent their processing span on the dispatcher's
+# cross-service traceparent (carried in the Pub/Sub message, which a
+# header-based server span can't see), so that span continues the
+# dispatcher's trace and the server span sits in a separate one. See
+# docs/architecture/observability.md.
+FASTAPI_TELEMETRY: TelemetryConfig = {"exclude": _is_probe, "auto_configure": False}
 
 
 def instrument_sqlalchemy_engine(engine: Engine) -> None:

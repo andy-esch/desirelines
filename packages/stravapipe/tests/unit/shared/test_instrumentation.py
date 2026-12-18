@@ -1,14 +1,13 @@
-"""Tests for the FastAPI / SQLAlchemy OTel instrumentation helpers.
+"""Tests for the FastAPI / SQLAlchemy OTel instrumentation.
 
-`instrument_fastapi_app` and `instrument_sqlalchemy_engine` are the
-auto-instrumentation entry points wired into each Cloud Run app's
-lifespan. Both are gated on `ENABLE_OTEL_TRACING` and must fail closed
-to a no-op, mirroring `setup_tracing`'s degradation contract.
+FastAPI's built-in telemetry, configured by ``FASTAPI_TELEMETRY``, gives
+each request its HTTP server span and ``http.server.request.duration``;
+``instrument_sqlalchemy_engine`` adds a span per SQL statement and is
+gated on ``ENABLE_OTEL_TRACING``, failing closed like ``setup_tracing``.
 
-The two "it actually works" tests pin the behavior the task exists to
-deliver: a FastAPI **server span** that parents the handler's manual
-`record_span`, and a **per-statement DB span** from the SQLAlchemy
-engine.
+The FastAPI tests build their app the way the services do, with
+``FastAPI(telemetry=...)`` and the lifespan running, and pass explicit
+providers because OTel's global ones can be set only once per process.
 """
 
 from unittest.mock import patch
@@ -17,18 +16,20 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import HistogramDataPoint, InMemoryMetricReader
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 from opentelemetry.trace import SpanKind
+import pytest
 from sqlalchemy import create_engine, text
 
+from stravapipe.cloudrun import deletion_service_app, postgres_writer_app
 from stravapipe.shared.metrics import _metric_views
 from stravapipe.shared.tracing import (
-    FASTAPI_EXCLUDED_URLS,
-    instrument_fastapi_app,
+    FASTAPI_TELEMETRY,
+    _is_probe,
     instrument_sqlalchemy_engine,
     record_span,
 )
@@ -42,64 +43,107 @@ def _in_memory_provider() -> tuple[TracerProvider, InMemorySpanExporter]:
     return provider, exporter
 
 
-class TestInstrumentFastAPIApp:
-    """Gating + fail-closed behavior of instrument_fastapi_app."""
-
-    def test_noop_when_tracing_disabled(self, monkeypatch):
-        monkeypatch.delenv("ENABLE_OTEL_TRACING", raising=False)
-        app = FastAPI()
-        instrument_fastapi_app(app)
-        assert not getattr(app, "_is_instrumented_by_opentelemetry", False)
-
-    def test_instruments_when_enabled(self, monkeypatch):
-        monkeypatch.setenv("ENABLE_OTEL_TRACING", "true")
-        app = FastAPI()
-        try:
-            instrument_fastapi_app(app)
-            assert getattr(app, "_is_instrumented_by_opentelemetry", False)
-        finally:
-            from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-
-            FastAPIInstrumentor.uninstrument_app(app)
-
-    def test_excludes_the_probe_paths(self, monkeypatch):
-        monkeypatch.setenv("ENABLE_OTEL_TRACING", "true")
-        with patch(
-            "opentelemetry.instrumentation.fastapi.FastAPIInstrumentor.instrument_app"
-        ) as instrument_app:
-            instrument_fastapi_app(FastAPI())
-        assert instrument_app.call_args.kwargs["excluded_urls"] == FASTAPI_EXCLUDED_URLS
-
-    def test_fails_closed_when_instrumentation_raises(self, monkeypatch):
-        """A failure inside FastAPIInstrumentor must not propagate — the
-        app should still boot, just without instrumentation."""
-        monkeypatch.setenv("ENABLE_OTEL_TRACING", "true")
-        app = FastAPI()
-        with patch(
-            "opentelemetry.instrumentation.fastapi.FastAPIInstrumentor.instrument_app",
-            side_effect=RuntimeError("instrumentation boom"),
-        ):
-            instrument_fastapi_app(app)  # must not raise
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/health", True),
+        ("/ready", True),
+        ("/", False),
+        ("/healthz", False),
+        ("/v1/health", False),
+    ],
+)
+def test_is_probe_matches_only_the_probe_paths(path: str, expected: bool) -> None:
+    assert _is_probe({"type": "http", "path": path}) is expected
 
 
-def test_server_span_parents_an_unparented_child_span(monkeypatch):
-    """An instrumented FastAPI app's server span parents a `record_span`
-    opened with no explicit parent context.
+def test_is_probe_ignores_non_http_scopes() -> None:
+    assert not _is_probe({"type": "websocket", "path": "/health"})
 
-    This pins the instrumentation *mechanism* — the server span is
-    created and nests inner spans under it. It is deliberately NOT the
+
+@pytest.mark.parametrize(
+    "app", [postgres_writer_app.app, deletion_service_app.app], ids=lambda a: a.title
+)
+def test_each_service_app_uses_the_telemetry_config(app: FastAPI) -> None:
+    # FastAPI keeps the merged config in the private _telemetry; a FastAPI
+    # upgrade that renames it fails here rather than passing silently.
+    assert FASTAPI_TELEMETRY.items() <= app._telemetry.items()
+
+
+def test_probes_get_no_span_or_histogram_point() -> None:
+    reader = InMemoryMetricReader()
+    meter_provider = MeterProvider(metric_readers=[reader], views=_metric_views())
+    tracer_provider, exporter = _in_memory_provider()
+    app = FastAPI(
+        telemetry={
+            **FASTAPI_TELEMETRY,
+            "meter_provider": meter_provider,
+            "tracer_provider": tracer_provider,
+        }
+    )
+
+    @app.get("/")
+    def _root() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.get("/health")
+    def _health() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.get("/ready")
+    def _ready() -> dict[str, bool]:
+        return {"ok": True}
+
+    with TestClient(app) as client:
+        for path in ("/", "/health", "/ready", "/?next=/health"):
+            assert client.get(path).status_code == 200
+
+    data = reader.get_metrics_data()
+    assert data is not None
+    points = [
+        point
+        for rm in data.resource_metrics
+        for sm in rm.scope_metrics
+        for metric in sm.metrics
+        if metric.name == "http.server.request.duration"
+        for point in metric.data.data_points
+        if isinstance(point, HistogramDataPoint)
+    ]
+    assert sum(point.count for point in points) == 2
+    assert {(point.attributes or {}).get("http.route") for point in points} == {"/"}
+    # The services' view gives the histogram second boundaries (see metrics.py).
+    assert all(point.explicit_bounds[0] == 0.001 for point in points)
+
+    server_spans = [
+        s for s in exporter.get_finished_spans() if s.kind is SpanKind.SERVER
+    ]
+    assert len(server_spans) == 2, [s.name for s in server_spans]
+
+
+def _ancestors(span: ReadableSpan, spans: list[ReadableSpan]) -> list[int]:
+    by_id = {s.context.span_id: s for s in spans}
+    chain: list[int] = []
+    parent = span.parent
+    while parent is not None and parent.span_id in by_id:
+        chain.append(parent.span_id)
+        parent = by_id[parent.span_id].parent
+    return chain
+
+
+def test_server_span_encloses_an_unparented_child_span() -> None:
+    """A `record_span` opened with no explicit parent nests under the
+    request's server span (through FastAPI's endpoint span).
+
+    This pins the instrumentation *mechanism*. It is deliberately NOT the
     production webhook path: `handle_webhook_cloudevent` re-parents
-    `webhook.process` on the dispatcher's message-attribute
-    `traceparent`, so in the real services the processing span
-    continues the dispatcher's end-to-end trace and the server span
-    sits in a separate trace (a documented limitation — see
-    observability.md).
+    `webhook.process` on the dispatcher's message-attribute `traceparent`,
+    so in the real services the processing span continues the
+    dispatcher's end-to-end trace and the server span sits in a separate
+    trace (a documented limitation, see observability.md).
     """
-    monkeypatch.setenv("ENABLE_OTEL_TRACING", "true")
     provider, exporter = _in_memory_provider()
     tracer = provider.get_tracer("test")
-
-    app = FastAPI()
+    app = FastAPI(telemetry={**FASTAPI_TELEMETRY, "tracer_provider": provider})
 
     @app.get("/")
     def _handler() -> dict[str, bool]:
@@ -107,24 +151,14 @@ def test_server_span_parents_an_unparented_child_span(monkeypatch):
             pass
         return {"ok": True}
 
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
 
-    # Explicit provider keeps the test isolated from the process-global
-    # one (OTel's set_tracer_provider is once-only); the helper itself
-    # uses the global, exercised via the gating tests above.
-    FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
-    try:
-        assert TestClient(app).get("/").status_code == 200
-    finally:
-        FastAPIInstrumentor.uninstrument_app(app)
-
-    spans = exporter.get_finished_spans()
+    spans = list(exporter.get_finished_spans())
     server_spans = [s for s in spans if s.kind is SpanKind.SERVER]
     assert len(server_spans) == 1, [s.name for s in spans]
     work = next(s for s in spans if s.name == "handler.work")
-
-    assert work.parent is not None, "handler.work span has no parent"
-    assert work.parent.span_id == server_spans[0].context.span_id, (
+    assert server_spans[0].context.span_id in _ancestors(work, spans), (
         "handler.work did not nest under the FastAPI server span"
     )
     assert work.context.trace_id == server_spans[0].context.trace_id
@@ -171,49 +205,3 @@ class TestInstrumentSQLAlchemyEngine:
 
         span_names = [s.name for s in exporter.get_finished_spans()]
         assert any("SELECT" in name for name in span_names), span_names
-
-
-def test_request_histogram_skips_the_probes():
-    """Probe requests stay out of FastAPI's request histogram, through the real
-    instrumentation. The histogram is http.server.request.duration or the
-    older http.server.duration, depending on OTEL_SEMCONV_STABILITY_OPT_IN."""
-    reader = InMemoryMetricReader()
-    meter_provider = MeterProvider(metric_readers=[reader], views=_metric_views())
-    app = FastAPI()
-
-    @app.get("/")
-    def _root() -> dict[str, bool]:
-        return {"ok": True}
-
-    @app.get("/health")
-    def _health() -> dict[str, bool]:
-        return {"ok": True}
-
-    @app.get("/ready")
-    def _ready() -> dict[str, bool]:
-        return {"ok": True}
-
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-
-    FastAPIInstrumentor.instrument_app(
-        app, meter_provider=meter_provider, excluded_urls=FASTAPI_EXCLUDED_URLS
-    )
-    try:
-        client = TestClient(app)
-        for path in ("/", "/health", "/ready", "/?next=/health"):
-            assert client.get(path).status_code == 200
-    finally:
-        FastAPIInstrumentor.uninstrument_app(app)
-
-    data = reader.get_metrics_data()
-    assert data is not None
-    points = [
-        point
-        for rm in data.resource_metrics
-        for sm in rm.scope_metrics
-        for metric in sm.metrics
-        if metric.name in ("http.server.request.duration", "http.server.duration")
-        for point in metric.data.data_points
-        if isinstance(point, HistogramDataPoint)
-    ]
-    assert sum(point.count for point in points) == 2
