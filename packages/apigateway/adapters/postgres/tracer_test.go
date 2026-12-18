@@ -191,7 +191,7 @@ func TestPgxTracer_AcquireSpanEmitted(t *testing.T) {
 		t.Errorf("span name = %q, want %q", span.Name(), "postgres.session.acquire")
 	}
 
-	wantAttrs := map[string]string{"db.system": dbSystem, "db.name": dbName}
+	wantAttrs := map[string]string{"db.system.name": "postgresql", "db.namespace": "desirelines"}
 	for _, attr := range span.Attributes() {
 		want, ok := wantAttrs[string(attr.Key)]
 		if !ok {

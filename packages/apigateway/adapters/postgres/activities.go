@@ -65,14 +65,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
-// Span attribute conventions used across this adapter. Constants so the
-// strings are stable and grep-able when tuning SLO labels later.
+// Values for the OpenTelemetry db.namespace and db.operation.name span
+// attributes on this adapter's spans; db.system.name is
+// semconv.DBSystemNamePostgreSQL.
 const (
-	dbSystem   = "postgresql"
 	dbName     = "desirelines"
 	dbOpSelect = "SELECT"
 )
@@ -160,9 +161,9 @@ func (r *ActivityRepository) queryMultiSportByDateRange(ctx context.Context, op,
 //nolint:dupl // Span-attribute list intentionally mirrors sibling multi-sport methods so each retains its own grep-able span name and attribute set; extracting a helper would obscure that.
 func (r *ActivityRepository) GetMultiSportMetricsByDateRange(ctx context.Context, userID, from, to string, sportTypes []string) (result map[string]*generated.SportMetrics, retErr error) {
 	ctx, spanDone := otel.StartSpan(ctx, r.tracer, "repository.activities.multi_sport_metrics_by_date_range",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
-		attribute.String("db.operation", dbOpSelect),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
+		semconv.DBOperationName(dbOpSelect),
 		attribute.String("enduser.id", userID),
 		attribute.String("desirelines.from", from),
 		attribute.String("desirelines.to", to),
@@ -316,9 +317,9 @@ func (r *ActivityRepository) GetMultiSportDailySummary(ctx context.Context, user
 //nolint:dupl // Span-attribute list intentionally mirrors sibling multi-sport methods so each retains its own grep-able span name and attribute set.
 func (r *ActivityRepository) GetMultiSportDailySummaryByDateRange(ctx context.Context, userID, from, to string, sportTypes []string) (result map[string]*generated.DailySummary, retErr error) {
 	ctx, spanDone := otel.StartSpan(ctx, r.tracer, "repository.activities.multi_sport_daily_summary_by_date_range",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
-		attribute.String("db.operation", dbOpSelect),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
+		semconv.DBOperationName(dbOpSelect),
 		attribute.String("enduser.id", userID),
 		attribute.String("desirelines.from", from),
 		attribute.String("desirelines.to", to),
@@ -402,9 +403,9 @@ func scanMultiSportDailySummaryRows(rows rowScanner) (map[string]*generated.Dail
 // Includes list of sports, per-sport totals, and last updated timestamp.
 func (r *ActivityRepository) GetYearMetadata(ctx context.Context, userID string, year int) (metadata *generated.YearMetadata, retErr error) {
 	ctx, spanDone := otel.StartSpan(ctx, r.tracer, "repository.activities.year_metadata",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
-		attribute.String("db.operation", dbOpSelect),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
+		semconv.DBOperationName(dbOpSelect),
 		attribute.String("enduser.id", userID),
 		attribute.Int("desirelines.year", year),
 	)
@@ -498,9 +499,9 @@ func (r *ActivityRepository) GetYearMetadata(ctx context.Context, userID string,
 // Returns nil (not error) if the activity is not found.
 func (r *ActivityRepository) GetActivityByID(ctx context.Context, userID string, id int64) (activity *activitiesv1.Activity, retErr error) {
 	ctx, spanDone := otel.StartSpan(ctx, r.tracer, "repository.activities.get_by_id",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
-		attribute.String("db.operation", dbOpSelect),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
+		semconv.DBOperationName(dbOpSelect),
 		attribute.String("enduser.id", userID),
 		attribute.Int64("desirelines.activity_id", id),
 	)
@@ -669,9 +670,9 @@ func addActivityFilters(qb *queryBuilder, userID string, from, to *string, sport
 // whole history for every page.
 func (r *ActivityRepository) ListActivities(ctx context.Context, filter repository.ActivityListFilter) (resp *activitiesv1.ListActivitiesResponse, retErr error) {
 	ctx, spanDone := otel.StartSpan(ctx, r.tracer, "repository.activities.list",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
-		attribute.String("db.operation", dbOpSelect),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
+		semconv.DBOperationName(dbOpSelect),
 		attribute.String("enduser.id", filter.UserID),
 		attribute.Int("desirelines.limit", filter.Limit),
 		attribute.Int("desirelines.sport_count", len(filter.SportTypes)),
@@ -928,9 +929,9 @@ func (r *ActivityRepository) GetMapTile(ctx context.Context, userID string, z, x
 	// would split the metric series. Telemetry names are intentionally decoupled from
 	// the Go symbol (GetMapTile) here.
 	ctx, spanDone := otel.StartSpan(ctx, r.tracer, "repository.activities.route_tile",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
-		attribute.String("db.operation", dbOpSelect),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
+		semconv.DBOperationName(dbOpSelect),
 		attribute.String("enduser.id", userID),
 		attribute.Int("desirelines.tile.z", z),
 		attribute.Int("desirelines.tile.x", x),
@@ -972,9 +973,9 @@ func (r *ActivityRepository) GetMapRegionSummary(ctx context.Context, userID str
 	// NOTE: span/operation name kept as "route_region_summary" (not "map_*") for
 	// SLO/dashboard metric continuity — see the GetMapTile note above.
 	ctx, spanDone := otel.StartSpan(ctx, r.tracer, "repository.activities.route_region_summary",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
-		attribute.String("db.operation", dbOpSelect),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
+		semconv.DBOperationName(dbOpSelect),
 		attribute.String("enduser.id", userID),
 	)
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "route_region_summary"))
@@ -1039,9 +1040,9 @@ func (r *ActivityRepository) GetMapRegionSummary(ctx context.Context, userID str
 // Strava sport_type; the handler maps it to the app sport category.
 func (r *ActivityRepository) GetMapDataset(ctx context.Context, userID string) (activities []*activitiesv1.MapActivity, retErr error) {
 	ctx, spanDone := otel.StartSpan(ctx, r.tracer, "repository.activities.map_dataset",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
-		attribute.String("db.operation", dbOpSelect),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
+		semconv.DBOperationName(dbOpSelect),
 		attribute.String("enduser.id", userID),
 	)
 	done := otel.RecordDuration(ctx, r.histogram, attribute.String("operation", "map_dataset"))
@@ -1167,9 +1168,9 @@ func (r *ActivityRepository) GetMapDataset(ctx context.Context, userID string) (
 // geometry, so a virtual ride with a fake polyline stays non-geographic.
 func (r *ActivityRepository) AggregateActivities(ctx context.Context, filter repository.ActivityAggregateFilter) (buckets []*activitiesv1.ActivityBucket, retErr error) {
 	ctx, spanDone := otel.StartSpan(ctx, r.tracer, "repository.activities.aggregate",
-		attribute.String("db.system", dbSystem),
-		attribute.String("db.name", dbName),
-		attribute.String("db.operation", dbOpSelect),
+		semconv.DBSystemNamePostgreSQL,
+		semconv.DBNamespace(dbName),
+		semconv.DBOperationName(dbOpSelect),
 		attribute.String("enduser.id", filter.UserID),
 		attribute.Int("desirelines.sport_count", len(filter.SportTypes)),
 	)
