@@ -229,6 +229,23 @@ export default defineConfig(({ mode }) => {
     },
   ];
 
+  // Exclude integration tests from regular unit test runs
+  const unitTestExcludes = ["**/*.integration.test.{ts,tsx}", "node_modules/**"];
+
+  // `.test.ts` files that require a real DOM (React hooks via renderHook, router
+  // history, jsdom's non-Error DOMException, or direct window/document/sessionStorage
+  // access). All other `.test.ts` files run in the `node` project without jsdom.
+  const jsdomTsTests = [
+    "src/activitiesGroupNavigation.test.ts",
+    "src/api/errors.test.ts",
+    "src/hooks/**/*.test.ts",
+    "src/lib/configErrorPage.test.ts",
+    "src/lib/global-error-handlers.test.ts",
+    "src/themes/bootScript.test.ts",
+    "src/themes/fontPreloads.test.ts",
+    "src/utils/chunkLoadHandler.test.ts",
+  ];
+
   return {
     define: {
       __COMMIT_HASH__: JSON.stringify(version),
@@ -275,13 +292,9 @@ export default defineConfig(({ mode }) => {
     envPrefix: "VITE_",
     test: {
       globals: true,
-      environment: "jsdom", // DOM environment for React component testing
-      setupFiles: "./src/test/setup.ts",
       css: true, // Support CSS imports in tests
-      // Exclude integration tests from regular test runs
-      exclude: ["**/*.integration.test.{ts,tsx}", "node_modules/**"],
       // Memory optimization: limit parallel workers to reduce memory pressure
-      // Each worker spawns its own JSDOM environment which is memory-intensive
+      // Each jsdom worker spawns its own DOM environment which is memory-intensive
       pool: "forks",
       maxWorkers: 3, // Limit to 3 workers (adjust based on available RAM)
       minWorkers: 1,
@@ -293,12 +306,41 @@ export default defineConfig(({ mode }) => {
       // Force exit after tests complete to prevent hanging from open handles
       // (e.g., Firebase auth polling, unresolved promises)
       teardownTimeout: 5000,
+      // Split DOM-free unit tests into `node` so they skip jsdom startup and
+      // React/jest-dom setup. Both inline projects use `extends: true` without
+      // overriding Vite-level options, so Vitest 5 shares one Vite server and
+      // transform cache across both projects.
+      projects: [
+        {
+          extends: true,
+          test: {
+            name: "node",
+            environment: "node",
+            setupFiles: "./src/test/setup-node.ts",
+            include: ["src/**/*.{test,spec}.ts"],
+            exclude: [...unitTestExcludes, ...jsdomTsTests],
+            sequence: { groupOrder: 0 },
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: "jsdom",
+            environment: "jsdom",
+            setupFiles: "./src/test/setup.ts",
+            include: ["src/**/*.{test,spec}.tsx", ...jsdomTsTests],
+            exclude: unitTestExcludes,
+            sequence: { groupOrder: 1 },
+          },
+        },
+      ],
       coverage: {
         provider: "v8",
         reporter: ["text", "json", "html", "lcov"],
         exclude: [
           "node_modules/",
           "src/test/setup.ts",
+          "src/test/setup-node.ts",
           "src/test/integration-setup.ts",
           "**/*.test.{ts,tsx}",
           "**/*.spec.{ts,tsx}",
