@@ -104,7 +104,7 @@ func checkCall(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node) {
 		return
 	}
 	for _, arg := range attrs {
-		for _, kv := range attributeExprs(pass.TypesInfo, arg, call, enclosingFunc(stack)) {
+		for _, kv := range attributeExprs(pass.TypesInfo, arg, call, outermostFunc(stack)) {
 			key, hasKey := constantKey(pass.TypesInfo, kv)
 			if hasKey && !keyAllowed(key) {
 				pass.Reportf(kv.Pos(),
@@ -172,7 +172,7 @@ func calledFunc(info *types.Info, call *ast.CallExpr) (*types.Func, ast.Expr) {
 
 // attributeExprs returns the attribute expressions an argument contributes:
 // the argument itself, or, for `attrs...` naming a local slice, every
-// attribute added to that slice in the enclosing function.
+// attribute added to that slice in the function that holds the call.
 func attributeExprs(info *types.Info, arg ast.Expr, call *ast.CallExpr, body *ast.BlockStmt) []ast.Expr {
 	id, isIdent := arg.(*ast.Ident)
 	if !isIdent || !call.Ellipsis.IsValid() || body == nil || info.ObjectOf(id) == nil {
@@ -246,10 +246,13 @@ func stringConstant(info *types.Info, e ast.Expr) (string, bool) {
 	return constant.StringVal(tv.Value), true
 }
 
-// enclosingFunc returns the body of the innermost function on the stack.
-func enclosingFunc(stack []ast.Node) *ast.BlockStmt {
-	for i := len(stack) - 1; i >= 0; i-- {
-		switch fn := stack[i].(type) {
+// outermostFunc returns the body of the outermost function on the stack. A
+// slice declared in a function can reach a span inside a closure there, and
+// attributeExprs matches the slice by its object, so the whole body is safe to
+// search.
+func outermostFunc(stack []ast.Node) *ast.BlockStmt {
+	for _, node := range stack {
+		switch fn := node.(type) {
 		case *ast.FuncDecl:
 			return fn.Body
 		case *ast.FuncLit:

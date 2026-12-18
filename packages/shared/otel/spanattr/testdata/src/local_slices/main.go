@@ -40,6 +40,20 @@ func closure(span trace.Span) {
 	}()
 }
 
+// A slice declared outside the closure that sets it.
+func captured(span trace.Span) {
+	attrs := []attribute.KeyValue{attribute.String("captured", "v")} // want `span attribute "captured" needs`
+	func() {
+		span.SetAttributes(attrs...)
+	}()
+}
+
+// A function literal outside any declared function.
+var pkgFunc = func(span trace.Span) {
+	attrs := []attribute.KeyValue{attribute.String("in_pkg_func", "v")} // want `span attribute "in_pkg_func" needs`
+	span.SetAttributes(attrs...)
+}
+
 // A slice fed to an event, not a span, is not checked.
 func eventSlice(span trace.Span) {
 	attrs := []attribute.KeyValue{attribute.Int("attempt", 1)}
