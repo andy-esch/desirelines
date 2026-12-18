@@ -61,12 +61,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     environment = parser.parse_args(argv).environment
     expected_project = PROJECTS[environment]
 
-    credentials, project = google.auth.default(
+    credentials, adc_project = google.auth.default(
         scopes=["https://www.googleapis.com/auth/cloud-platform"]
     )
-    if project != expected_project:
+    if adc_project != expected_project:
         raise ValueError(
-            f"The guarded analytics job requires {expected_project} credentials"
+            f"Expected ADC project {expected_project}, got {adc_project!r}"
         )
     with (
         AuthorizedSession(credentials) as session,  # type: ignore[no-untyped-call]

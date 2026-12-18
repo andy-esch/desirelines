@@ -156,15 +156,15 @@ def test_malformed_pull_stops_without_acknowledging(
 
 
 @pytest.mark.parametrize(
-    ("environment", "credential_project"),
+    ("environment", "adc_project"),
     [("dev", "desirelines-prod"), ("prod", "desirelines-dev"), ("prod", None)],
 )
-def test_refuses_mismatched_credentials_before_opening_clients(
-    clients: MagicMock, environment: str, credential_project: str | None
+def test_refuses_mismatched_adc_project_before_opening_clients(
+    clients: MagicMock, environment: str, adc_project: str | None
 ) -> None:
-    clients.adc.return_value = (clients.credentials, credential_project)
+    clients.adc.return_value = (clients.credentials, adc_project)
     with pytest.raises(
-        ValueError, match=f"requires desirelines-{environment} credentials"
+        ValueError, match=f"Expected ADC project desirelines-{environment}"
     ):
         job.main(["--environment", environment])
     clients.authorized_session.assert_not_called()

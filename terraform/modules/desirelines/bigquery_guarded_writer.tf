@@ -132,6 +132,7 @@ resource "google_cloud_run_v2_job" "guarded_analytics" {
       containers {
         image   = local.image_ref.stravapipe
         command = ["python"]
+        # Keep the dev invocation compatible with images predating the environment flag.
         args = concat(
           ["-m", "stravapipe.cloudrun.guarded_analytics_job"],
           var.environment == "prod" ? ["--environment", "prod"] : []

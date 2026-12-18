@@ -204,12 +204,12 @@ revision digest can resolve to its platform child. Check that latest-created
 equals latest-ready, readiness is true, and the expected revision receives
 100% traffic. Repeat for API gateway, dispatcher, writer and deletion services;
 writer and deletion use `stravapipe`. Verify the configured `stravapipe` index
-and readiness for the backfill job and the guarded analytics job when present in dev.
+and readiness for the backfill job and the guarded analytics job when installed.
 
 ```bash
-JOB=desirelines-backfill # or desirelines-guarded-analytics in dev
+JOB=desirelines-backfill # or desirelines-guarded-analytics
 gcloud run jobs describe "$JOB" --project="$PROJECT" --region=us-central1 \
-  --format='yaml(spec.template.spec.template.spec.containers[0].image,status.conditions)'
+  --format='yaml(spec.template.spec.template.spec.containers[0].image,spec.template.spec.template.spec.serviceAccountName,status.conditions,status.latestCreatedExecution.name)'
 ```
 
 Normal tagged dev deployments and prod applies attempt to move the stable

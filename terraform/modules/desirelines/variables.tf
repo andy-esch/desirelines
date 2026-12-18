@@ -96,7 +96,7 @@ variable "enable_guarded_analytics_staging" {
 }
 
 variable "enable_guarded_analytics_prod_job" {
-  description = "Stage the manual Cloud Run job in production after its guarded analytics resources exist."
+  description = "Provision the manual production job when guarded analytics staging is enabled."
   type        = bool
   default     = false
   nullable    = false
