@@ -560,9 +560,9 @@ resource "google_monitoring_alert_policy" "old_messages" {
 #
 # Format: histogram-based latency alerts and the webhook-absence alert use
 # `condition_prometheus_query_language` (not `condition_threshold`) because
-# the GCP OTel exporter emits these as CUMULATIVE+DISTRIBUTION / CUMULATIVE
-# +INT64, and Cloud Monitoring's `condition_threshold` aligners
-# (ALIGN_PERCENTILE_99, ALIGN_SUM) don't accept those metric kinds. PromQL's
+# these metrics are CUMULATIVE distributions and counters, and Cloud
+# Monitoring's `condition_threshold` aligners (ALIGN_PERCENTILE_99,
+# ALIGN_SUM) don't accept those metric kinds. PromQL's
 # `histogram_quantile` and `rate`/`increase` handle cumulative series
 # natively, so the threshold is encoded directly in the query.
 #
@@ -608,7 +608,7 @@ resource "google_monitoring_alert_policy" "postgres_pool_exhaustion" {
     display_name = "in_use connections > 3 for 5m"
 
     condition_threshold {
-      filter          = "metric.type=\"workload.googleapis.com/desirelines.io/postgres/pool.connections\" AND resource.type=\"generic_task\" AND metric.labels.state=\"in_use\""
+      filter          = "metric.type=\"prometheus.googleapis.com/desirelines.io/postgres/pool.connections/gauge\" AND resource.type=\"prometheus_target\" AND metric.labels.state=\"in_use\""
       duration        = "300s"
       comparison      = "COMPARISON_GT"
       threshold_value = 3
@@ -656,7 +656,7 @@ resource "google_monitoring_alert_policy" "strava_api_latency" {
       query               = <<-EOT
         histogram_quantile(0.99,
           sum by (le, metric_operation) (
-            rate({__name__="workload.googleapis.com/desirelines.io/strava/api.duration_bucket", monitored_resource="generic_task"}[5m])
+            rate({__name__="desirelines.io/strava/api.duration_bucket"}[5m])
           )
         ) > 1500
       EOT
@@ -707,7 +707,7 @@ resource "google_monitoring_alert_policy" "http_request_latency" {
       query               = <<-EOT
         histogram_quantile(0.99,
           sum by (le) (
-            rate({__name__="workload.googleapis.com/desirelines.io/http/request.duration_bucket", monitored_resource="generic_task"}[5m])
+            rate({__name__="desirelines.io/http/request.duration_bucket"}[5m])
           )
         ) > 15000
       EOT
@@ -758,7 +758,7 @@ resource "google_monitoring_alert_policy" "postgres_query_latency" {
       query               = <<-EOT
         histogram_quantile(0.99,
           sum by (le, metric_operation) (
-            rate({__name__="workload.googleapis.com/desirelines.io/postgres/query.duration_bucket", monitored_resource="generic_task"}[5m])
+            rate({__name__="desirelines.io/postgres/query.duration_bucket"}[5m])
           )
         ) > 15000
       EOT
@@ -799,7 +799,7 @@ resource "google_monitoring_alert_policy" "firestore_operation_latency" {
       query               = <<-EOT
         histogram_quantile(0.99,
           sum by (le, metric_operation) (
-            rate({__name__="workload.googleapis.com/desirelines.io/firestore/operation.duration_bucket", monitored_resource="generic_task"}[5m])
+            rate({__name__="desirelines.io/firestore/operation.duration_bucket"}[5m])
           )
         ) > 1000
       EOT
@@ -841,7 +841,7 @@ resource "google_monitoring_alert_policy" "pubsub_publish_latency" {
       query               = <<-EOT
         histogram_quantile(0.99,
           sum by (le) (
-            rate({__name__="workload.googleapis.com/desirelines.io/pubsub/publish.duration_bucket", monitored_resource="generic_task"}[5m])
+            rate({__name__="desirelines.io/pubsub/publish.duration_bucket"}[5m])
           )
         ) > 500
       EOT
@@ -881,8 +881,8 @@ resource "google_monitoring_alert_policy" "webhook_events_absent" {
     content = <<-EOT
       **Runbook**: docs/runbooks/webhook-events-absent.md
 
-      **CRITICAL**: No `workload.googleapis.com/desirelines.io/webhook/events` increments observed in
-      the last 24 hours. Real failure modes:
+      **CRITICAL**: The dispatcher's `desirelines.io/webhook/events` counter has
+      not increased in the last 24 hours. Real failure modes:
 
       1. **Strava OAuth revoked** — user revoked app access, or token
          expired and refresh failed silently.
@@ -924,7 +924,7 @@ resource "google_monitoring_alert_policy" "webhook_events_absent" {
       query               = <<-EOT
         (
           sum(
-            increase({__name__="workload.googleapis.com/desirelines.io/webhook/events", monitored_resource="generic_task"}[24h])
+            increase({__name__="desirelines.io/webhook/events"}[24h])
           )
           or on() vector(0)
         ) < 1
@@ -1030,7 +1030,7 @@ resource "google_monitoring_alert_policy" "webhook_owner_check_orphan" {
     display_name = "owner_check{result=orphan} > 0 (single event)"
 
     condition_threshold {
-      filter          = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/owner_check\" AND resource.type=\"generic_task\" AND metric.labels.result=\"orphan\""
+      filter          = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/owner_check/counter\" AND resource.type=\"prometheus_target\" AND metric.labels.result=\"orphan\""
       duration        = "0s"
       comparison      = "COMPARISON_GT"
       threshold_value = 0
@@ -1092,7 +1092,7 @@ resource "google_monitoring_alert_policy" "webhook_owner_check_error" {
     display_name = "owner_check{result=error} rate > 1/min for 10m"
 
     condition_threshold {
-      filter   = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/owner_check\" AND resource.type=\"generic_task\" AND metric.labels.result=\"error\""
+      filter   = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/owner_check/counter\" AND resource.type=\"prometheus_target\" AND metric.labels.result=\"error\""
       duration = "600s"
       # `ALIGN_RATE` aligns counter increments into events-per-second, so a
       # "rate > 1/min" intent becomes 1/60 = 0.01667. The pre-2026-05-12
@@ -1222,7 +1222,7 @@ resource "google_monitoring_alert_policy" "activity_row_publish_errors" {
     display_name = "row_publish{result=error} rate > 1/min for 10m"
 
     condition_threshold {
-      filter   = "metric.type=\"workload.googleapis.com/desirelines.io/bigquery/row_publish\" AND resource.type=\"generic_task\" AND metric.labels.result=\"error\""
+      filter   = "metric.type=\"prometheus.googleapis.com/desirelines.io/bigquery/row_publish/counter\" AND resource.type=\"prometheus_target\" AND metric.labels.result=\"error\""
       duration = "600s"
       # ALIGN_RATE yields events-per-second, so "1/min" is 1/60. See the same
       # conversion on webhook_owner_check_error.
