@@ -80,8 +80,9 @@ file. The check needs permission to list project subscriptions.
 | `receipts` | Per-message `topic`, `message_id`, UTC `published_at`, and `disposition` (`applied`, `pending`, `hold`). Only native-topic receipts can be `applied`. Include decoded `id`, `subject`, `uid`, `generation`, `seq`, and `op` for applied and pending messages. IDs and subjects are decimal strings. |
 
 Seed the highest reviewed applied sequence per activity, including deletes.
-Keep pending events queued and reconcile holds before rerunning the check.
-Retain the check summary for the handoff.
+Name the `id`, `subject`, and `seq` destination columns in the insert. Keep
+pending events queued and reconcile holds before rerunning the check. Retain
+the check summary for the handoff.
 
 ## Related
 
