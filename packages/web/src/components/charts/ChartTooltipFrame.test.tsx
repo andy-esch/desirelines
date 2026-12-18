@@ -19,8 +19,9 @@ function frame(header: ThemeStructure["tooltipHeader"], props: Partial<ChartTool
 const DIVIDER = "1px solid var(--color-chart-tooltip-divider)";
 
 /**
- * An element's inline style rules, as written. jsdom's computed style drops a border
- * shorthand that holds a `var()`, so `toHaveStyle` can't see these.
+ * An element's inline style rules, as written. jsdom's computed style resolves `var()`
+ * (turning undefined custom properties into initial values), so `toHaveStyle` can't
+ * match custom-property tokens.
  */
 const rulesOf = (el: Element | null | undefined) =>
   (el?.getAttribute("style") ?? "")
@@ -93,16 +94,16 @@ describe("ChartTooltipFrame", () => {
   describe("the total", () => {
     it("closes the rows with the total in the accent", () => {
       frame("inline", { total: { label: "Total", value: "45h" } });
-      expect(screen.getByText("45h")).toHaveStyle({ color: ACCENT });
+      expect(rulesOf(screen.getByText("45h"))).toContain(`color: ${ACCENT}`);
       expect(rulesOf(screen.getByText("Total").parentElement)).toContain(`border-top: ${DIVIDER}`);
     });
 
     it("labels it in the label color and case under a header bar", () => {
       frame("bar", { total: { label: "Total", value: "45h" } });
       const label = screen.getByText("Total");
-      expect(label).toHaveStyle({ color: "var(--color-chart-tooltip-label)" });
+      expect(rulesOf(label)).toContain("color: var(--color-chart-tooltip-label)");
       expect(label).toHaveClass("[text-transform:var(--label-case)]");
-      expect(screen.getByText("45h")).toHaveStyle({ color: ACCENT });
+      expect(rulesOf(screen.getByText("45h"))).toContain(`color: ${ACCENT}`);
     });
 
     it("draws no total row without one", () => {
