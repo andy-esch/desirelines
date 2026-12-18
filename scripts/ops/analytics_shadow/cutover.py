@@ -43,6 +43,27 @@ def timestamp(value: str) -> datetime:
     return result
 
 
+def validate_receipt_topics(
+    raw: dict[str, Any], receipts: list[dict[str, Any]]
+) -> None:
+    native_topic = raw.get("native_topic")
+    guarded_topic = raw.get("guarded_topic")
+    if not (
+        isinstance(native_topic, str)
+        and native_topic.strip()
+        and isinstance(guarded_topic, str)
+        and guarded_topic.strip()
+        and native_topic != guarded_topic
+    ):
+        raise ValueError("evidence requires two distinct capture topics")
+    for receipt in receipts:
+        topic = receipt.get("topic")
+        if topic not in (native_topic, guarded_topic):
+            raise ValueError("receipt outside the two capture topics")
+        if receipt["disposition"] == "applied" and topic != native_topic:
+            raise ValueError("only native-topic receipts can be applied")
+
+
 def read_evidence(raw: dict[str, Any], now: datetime) -> Evidence:
     start = timestamp(raw["capture_start"])
     end = timestamp(raw["capture_end"])
@@ -59,6 +80,7 @@ def read_evidence(raw: dict[str, Any], now: datetime) -> Evidence:
         or len(receipts) != count
     ):
         raise ValueError("capture count differs from the independent publication count")
+    validate_receipt_topics(raw, receipts)
 
     identities = [receipt["message_id"] for receipt in receipts]
     if (

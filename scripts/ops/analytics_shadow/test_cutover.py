@@ -6,6 +6,8 @@ import pytest
 
 NOW = datetime(2026, 12, 13, 13, tzinfo=UTC)
 PROJECT = "desirelines-prod"
+NATIVE_TOPIC = "desirelines-activity-rows-prod"
+GUARDED_TOPIC = "desirelines-activity-rows-guarded-prod"
 
 
 def receipt(op: str, sequence: int, disposition: str = "applied") -> dict[str, str]:
@@ -15,6 +17,7 @@ def receipt(op: str, sequence: int, disposition: str = "applied") -> dict[str, s
         if disposition == "applied"
         else "2026-12-13T12:42:00Z",
         "disposition": disposition,
+        "topic": NATIVE_TOPIC if disposition == "applied" else GUARDED_TOPIC,
         "uid": "fixture",
         "subject": "31",
         "generation": "2026-12-01T00:00:00.123456781Z",
@@ -27,6 +30,8 @@ def receipt(op: str, sequence: int, disposition: str = "applied") -> dict[str, s
 def capture(*receipts: dict[str, str]) -> dict[str, object]:
     return {
         "observed_publications": len(receipts),
+        "native_topic": NATIVE_TOPIC,
+        "guarded_topic": GUARDED_TOPIC,
         "capture_start": "2026-12-13T12:34:00Z",
         "capture_end": "2026-12-13T12:45:00Z",
         "native_delivered_through": "2026-12-13T12:40:00Z",
@@ -40,7 +45,10 @@ DELETE = receipt("DELETE", 2)
 
 
 def test_latest_applied_delete_is_the_seed_and_pending_stays_out() -> None:
-    pending = receipt("UPSERT", 3, "pending")
+    pending = {
+        **receipt("UPSERT", 3, "pending"),
+        "published_at": UPSERT["published_at"],
+    }
     evidence = read_evidence(capture(pending, DELETE, UPSERT), NOW)
 
     (seed,) = evidence.seeds
@@ -53,6 +61,12 @@ def test_latest_applied_delete_is_the_seed_and_pending_stays_out() -> None:
     assert evidence.pending == 1
 
 
+def test_guarded_update_before_native_drain_cannot_advance_seed() -> None:
+    guarded = {**receipt("UPSERT", 3), "topic": GUARDED_TOPIC}
+    with pytest.raises(ValueError, match="only native-topic receipts can be applied"):
+        read_evidence(capture(UPSERT, guarded), NOW)
+
+
 @pytest.mark.parametrize(
     ("raw", "message"),
     [
@@ -63,6 +77,14 @@ def test_latest_applied_delete_is_the_seed_and_pending_stays_out() -> None:
         (
             capture({**UPSERT, "disposition": "hold"}),
             "needs reconciliation",
+        ),
+        (
+            capture({**UPSERT, "topic": "another-topic"}),
+            "outside the two capture topics",
+        ),
+        (
+            {**capture(UPSERT), "guarded_topic": NATIVE_TOPIC},
+            "two distinct capture topics",
         ),
         (
             capture(UPSERT, UPSERT),
