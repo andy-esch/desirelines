@@ -5,6 +5,14 @@ codecov:
   # expired (REPORT_EXPIRED) once it is 12 hours old. Pants reuses the XML only
   # when its inputs are unchanged, so it is still accurate for the commit.
   max_report_age: off
+  # Codecov posts statuses as each upload is processed, so a flag with more
+  # than one upload (go-shared's unit and Firestore integration reports, for
+  # one) can be scored on part of its report, fail, and never be re-posted.
+  # Wait for every upload instead. The count is the codecov-action steps in
+  # .github/workflows/ci.yml, with the Go matrix step once per package (3):
+  # change it when an upload is added or removed, or statuses stop posting.
+  notify:
+    after_n_builds: 12
 
 coverage:
   precision: 2
