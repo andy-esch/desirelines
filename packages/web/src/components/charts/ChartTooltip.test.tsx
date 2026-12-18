@@ -73,7 +73,9 @@ describe("ChartTooltip", () => {
       />
     );
 
-    expect(screen.getByText("2021")).toHaveStyle({ color: "var(--color-chart-tooltip-label)" });
+    // Read the inline style as written: jsdom v31 resolves var() in getComputedStyle(),
+    // turning undefined custom properties into rgb(0, 0, 0), so toHaveStyle can't match them.
+    expect(screen.getByText("2021").style.color).toBe("var(--color-chart-tooltip-label)");
   });
 
   describe("telling the lines apart", () => {
