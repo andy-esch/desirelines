@@ -249,6 +249,7 @@ backfill job initialize the tracer **before** constructing adapters that need it
 - **Name the ID you hold**: `desirelines.activity_id` is the desirelines activity ID; a platform's ID for an activity is `desirelines.external_id`, with `desirelines.source` naming the platform. A Strava athlete ID is `desirelines.athlete_id`. Webhook processing holds the Strava ID, the API the desirelines ID.
 - Prefer **identifiers** over **content** — `desirelines.external_id=12345` is useful in a trace search; `activity_name="Morning Run"` is PII.
 - Keep them small. Cloud Trace truncates large attribute values.
+- **Auto-instrumented database spans match.** stravapipe's image sets `OTEL_SEMCONV_STABILITY_OPT_IN=database`, so the SQLAlchemy instrumentation's spans use the same stable `db.*` names as ours (`db.system.name`, `db.namespace`, `db.query.text`) instead of the older `db.system` and `db.statement`.
 
 ## Log fields
 
