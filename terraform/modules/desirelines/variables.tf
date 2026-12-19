@@ -77,7 +77,7 @@ variable "enable_apis" {
 }
 
 variable "enable_application_metric_alerts" {
-  description = "Enable application-metric alerts once the required descriptors exist in this environment."
+  description = "Enable the OTel application-metric alert policies. Creating a policy fails when its metric has never been written in the project. In dev, policies on metrics dev may never write skip metric validation or are prod-only."
   type        = bool
   default     = false
 }

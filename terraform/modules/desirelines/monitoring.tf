@@ -22,6 +22,13 @@
 # `prometheus_target`, Python's as `workload.googleapis.com/desirelines.io/<name>`
 # on `generic_task`. A Go metric queried by its workload name matches nothing.
 # See "Metrics" in docs/architecture/observability.md.
+#
+# PromQL sees metric labels on both types under their attribute names
+# (`operation`, not `metric_operation`). Grouping by a label that doesn't exist
+# raises no error: `sum by (le, <missing>)` collapses every series into one, so
+# a per-operation alert silently becomes an all-operations alert. Before
+# relying on a new grouping, run the query in Metrics Explorer and check that
+# it returns one series per label value.
 # ============================================================================
 
 # ============================================================================
