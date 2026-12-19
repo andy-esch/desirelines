@@ -1,0 +1,88 @@
+# Application alert contracts for environments with different telemetry.
+mock_provider "google" {}
+mock_provider "google-beta" {}
+mock_provider "external" {
+  mock_data "external" {
+    defaults = {
+      result = { exists = "true" }
+    }
+  }
+}
+
+variables {
+  environment                                           = "dev"
+  gcp_project_id                                        = "desirelines-test"
+  gcp_project_number                                    = "123456789012"
+  deployment_version                                    = "0123456789abcdef0123456789abcdef01234567"
+  external_artifact_registry                            = "us-central1-docker.pkg.dev/desirelines-test/services"
+  infisical_project_id                                  = "test-project"
+  developer_email                                       = "fixture-operator@example.com"
+  dispatcher_webhook_callback_capability_secret_version = "1"
+  app_config = {
+    log_level                        = "INFO"
+    dispatcher_activity_row_encoding = "proto"
+  }
+  image_digests = {
+    dispatcher = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    apigateway = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    stravapipe = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+  }
+}
+
+run "dev_application_alerts" {
+  command = plan
+  variables {
+    environment                      = "dev"
+    enable_application_metric_alerts = true
+  }
+
+  assert {
+    condition = (
+      length(google_monitoring_alert_policy.webhook_events_absent) == 0 &&
+      length(google_monitoring_alert_policy.webhook_owner_check_orphan) == 0 &&
+      length(google_monitoring_alert_policy.webhook_owner_check_error) == 0
+    )
+    error_message = "Webhook health alerts belong in the environment that receives webhooks."
+  }
+
+  assert {
+    condition = alltrue([
+      for alert in [
+        google_monitoring_alert_policy.strava_api_latency[0],
+        google_monitoring_alert_policy.postgres_query_latency[0],
+        google_monitoring_alert_policy.firestore_operation_latency[0],
+        google_monitoring_alert_policy.pubsub_publish_latency[0],
+      ] : one(one(alert.conditions).condition_prometheus_query_language).disable_metric_validation
+    ])
+    error_message = "Only dev may install sparse latency alerts before their metrics are emitted."
+  }
+}
+
+run "prod_application_alerts" {
+  command = plan
+  variables {
+    environment                      = "prod"
+    enable_application_metric_alerts = true
+  }
+
+  assert {
+    condition = (
+      length(google_monitoring_alert_policy.webhook_events_absent) == 1 &&
+      length(google_monitoring_alert_policy.webhook_owner_check_orphan) == 1 &&
+      length(google_monitoring_alert_policy.webhook_owner_check_error) == 1
+    )
+    error_message = "Webhook health alerts belong in the environment that receives webhooks."
+  }
+
+  assert {
+    condition = alltrue([
+      for alert in [
+        google_monitoring_alert_policy.strava_api_latency[0],
+        google_monitoring_alert_policy.postgres_query_latency[0],
+        google_monitoring_alert_policy.firestore_operation_latency[0],
+        google_monitoring_alert_policy.pubsub_publish_latency[0],
+      ] : !one(one(alert.conditions).condition_prometheus_query_language).disable_metric_validation
+    ])
+    error_message = "Only dev may install sparse latency alerts before their metrics are emitted."
+  }
+}

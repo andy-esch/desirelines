@@ -77,13 +77,13 @@ variable "enable_apis" {
 }
 
 variable "enable_application_metric_alerts" {
-  description = "Gate for alert policies that reference custom OTel application metrics (postgres pool exhaustion, Strava/HTTP/Postgres/Firestore/PubSub latency tails). These policies target custom.googleapis.com/desirelines.io/* metric descriptors, which are auto-created by the OTel GCP exporter the first time the app emits each metric — so on a first-ever deploy they don't exist yet and `google_monitoring_alert_policy` returns 404 when it tries to bind to them. Leave false on the initial deploy; after the services have run long enough to flush at least one metrics batch (≥ 60s), flip true on a follow-up apply."
+  description = "Enable application-metric alerts once the required descriptors exist in this environment."
   type        = bool
   default     = false
 }
 
 variable "enable_activity_row_publish_alert" {
-  description = "Gate for the activity-row publish-failure alert specifically. Separate from the dispatcher's publish behavior on purpose: the alert watches workload.googleapis.com/desirelines.io/bigquery/row_publish, a counter that only exists in a project once the dispatcher has published a row THERE, so creating the policy where no row has ever been published fails the apply with a 404 on the metric type. dev receives no Strava webhooks, so it can never publish and the counter can never come into existence — meaning the alert can never be created there, and this must stay false in dev regardless of whether publishing is enabled."
+  description = "Enable the activity-row publish-failure alert after the dispatcher emits its row-publish counter in this project."
   type        = bool
   default     = false
 }
