@@ -1,0 +1,115 @@
+import { useCallback, useState, useSyncExternalStore } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { getAuthErrorStatus, isAuthErrorInstance } from "../api/errors";
+import { CloseIcon, WarningIcon } from "./icons";
+import { Alert } from "./ui/alert";
+import { Button } from "./ui/button";
+
+type AuthBannerKind = "expired" | "forbidden";
+
+const SERVER_SNAPSHOT = "";
+
+/**
+ * Scan the TanStack Query cache for tagged auth errors and encode as a primitive
+ * snapshot (`""` or `"<kind>:<maxErrorUpdatedAt>"`) so `useSyncExternalStore`
+ * compares by value without allocating cached objects.
+ *
+ * When both 401 and 403 appear in the cache, the most recent failure wins; on a
+ * tie (or untagged `createAuthError()`), default to `"expired"`.
+ */
+function readAuthErrorKey(queryClient: QueryClient): string {
+  let latestExpiredAt = -1;
+  let latestForbiddenAt = -1;
+
+  for (const query of queryClient.getQueryCache().getAll()) {
+    const err = query.state.error;
+    if (!isAuthErrorInstance(err)) continue;
+    const errorAt = query.state.errorUpdatedAt;
+    if (getAuthErrorStatus(err) === 403) {
+      if (errorAt > latestForbiddenAt) latestForbiddenAt = errorAt;
+    } else if (errorAt > latestExpiredAt) {
+      latestExpiredAt = errorAt;
+    }
+  }
+
+  if (latestExpiredAt < 0 && latestForbiddenAt < 0) return "";
+  if (latestForbiddenAt > latestExpiredAt) return `forbidden:${latestForbiddenAt}`;
+  return `expired:${latestExpiredAt}`;
+}
+
+export interface AuthErrorBannerProps {
+  /** Override for tests; defaults to reloading the current page. */
+  onReload?: () => void;
+}
+
+/**
+ * Sticky global banner surfaced at the top of `<main>` when any TanStack Query
+ * fails with a tagged auth error (after the Axios 401 retry has been exhausted).
+ *
+ * Distinguishes 401 (session expired → offer reload) from 403 (account not
+ * authorized → avoid misleading "session expired" copy). Dismissal keys on the
+ * latest error timestamp so unrelated query cache events don't re-open it, while
+ * a genuinely new auth failure does.
+ */
+export function AuthErrorBanner({ onReload }: AuthErrorBannerProps) {
+  const queryClient = useQueryClient();
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => queryClient.getQueryCache().subscribe(onStoreChange),
+    [queryClient]
+  );
+  const getSnapshot = useCallback(() => readAuthErrorKey(queryClient), [queryClient]);
+
+  const errorKey = useSyncExternalStore(subscribe, getSnapshot, () => SERVER_SNAPSHOT);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+
+  // Clear dismissal once all auth errors leave the cache so a future failure
+  // (even at an identical timestamp in tests) surfaces cleanly.
+  if (errorKey === "" && dismissedKey !== null) {
+    setDismissedKey(null);
+  }
+
+  if (errorKey === "" || errorKey === dismissedKey) {
+    return null;
+  }
+
+  const kind: AuthBannerKind = errorKey.startsWith("forbidden:") ? "forbidden" : "expired";
+  const message =
+    kind === "forbidden"
+      ? "Access denied. Your account is not authorized to load this data."
+      : "Your session has expired and data cannot be loaded.";
+
+  const handleReload = onReload ?? (() => window.location.reload());
+
+  return (
+    <div
+      role="alert"
+      className="sticky top-(--header-height) z-39 bg-bg-body border-b border-warning/40"
+    >
+      <Alert
+        variant="warning"
+        className="rounded-none border-0 px-4 py-2 md:px-6 flex items-center justify-center gap-3 flex-wrap text-sm text-body-text"
+      >
+        <span aria-hidden="true" className="shrink-0 text-warning inline-flex">
+          <WarningIcon size={16} />
+        </span>
+        <span>{message}</span>
+        {kind === "expired" && (
+          <Button type="button" variant="outline-warning" size="sm" onClick={handleReload}>
+            Reload page
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="ml-auto h-7 w-7 text-body-text hover:bg-warning/20"
+          aria-label="Dismiss"
+          onClick={() => setDismissedKey(errorKey)}
+        >
+          <CloseIcon />
+        </Button>
+      </Alert>
+    </div>
+  );
+}

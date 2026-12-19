@@ -4,6 +4,8 @@ import {
   isCancellationError,
   isAuthError,
   createAuthError,
+  isAuthErrorInstance,
+  getAuthErrorStatus,
   logApiError,
   throwApiError,
   redactAuthorizationHeader,
@@ -117,16 +119,34 @@ describe("API Error Utilities", () => {
 
     it("should throw auth error for 401", () => {
       const error = createAxiosError(401);
-      expect(() => throwApiError(error, "testFunc")).toThrow(
+      let thrown: unknown;
+      try {
+        throwApiError(error, "testFunc");
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe(
         "Access denied. Please sign in with an authorized account."
       );
+      expect(isAuthErrorInstance(thrown)).toBe(true);
+      expect(getAuthErrorStatus(thrown)).toBe(401);
     });
 
     it("should throw auth error for 403", () => {
       const error = createAxiosError(403);
-      expect(() => throwApiError(error, "testFunc")).toThrow(
+      let thrown: unknown;
+      try {
+        throwApiError(error, "testFunc");
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe(
         "Access denied. Please sign in with an authorized account."
       );
+      expect(isAuthErrorInstance(thrown)).toBe(true);
+      expect(getAuthErrorStatus(thrown)).toBe(403);
     });
 
     it("should throw original error for non-auth errors", () => {
@@ -154,6 +174,33 @@ describe("API Error Utilities", () => {
       const error = createAuthError();
       expect(error).toBeInstanceOf(Error);
       expect(error.message).toBe("Access denied. Please sign in with an authorized account.");
+    });
+
+    it("tags the error with the optional HTTP status", () => {
+      expect(getAuthErrorStatus(createAuthError())).toBeUndefined();
+      expect(getAuthErrorStatus(createAuthError(401))).toBe(401);
+      expect(getAuthErrorStatus(createAuthError(403))).toBe(403);
+    });
+  });
+
+  describe("isAuthErrorInstance", () => {
+    it("returns true for errors created by createAuthError()", () => {
+      expect(isAuthErrorInstance(createAuthError())).toBe(true);
+      expect(isAuthErrorInstance(createAuthError(401))).toBe(true);
+      expect(isAuthErrorInstance(createAuthError(403))).toBe(true);
+    });
+
+    it("returns false for plain Errors even with the same message", () => {
+      const spoofed = new Error("Access denied. Please sign in with an authorized account.");
+      expect(isAuthErrorInstance(spoofed)).toBe(false);
+      expect(getAuthErrorStatus(spoofed)).toBeUndefined();
+    });
+
+    it("returns false for non-Error values", () => {
+      expect(isAuthErrorInstance(null)).toBe(false);
+      expect(isAuthErrorInstance(undefined)).toBe(false);
+      expect(isAuthErrorInstance("Access denied")).toBe(false);
+      expect(isAuthErrorInstance({})).toBe(false);
     });
   });
 

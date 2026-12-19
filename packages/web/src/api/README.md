@@ -35,7 +35,9 @@ allowed to receive one:
 ```typescript
 import {
   isCancellationError, // Check if error is a cancellation
-  isAuthError, // Check if error is 401/403
+  isAuthError, // Check if Axios error is 401/403
+  isAuthErrorInstance, // Check if thrown Error came from createAuthError()
+  getAuthErrorStatus, // Read tagged 401/403 status from a createAuthError() Error
   redactAuthorizationHeader, // Strip credentials before an error is logged
   logApiError, // Log without throwing
   throwApiError, // Standard error handler (logs + throws)

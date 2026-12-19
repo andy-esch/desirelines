@@ -61,11 +61,40 @@ export function isAuthError(err: unknown): boolean {
   return false;
 }
 
+export type AuthErrorStatus = 401 | 403;
+
+const AUTH_ERROR_MARKER = Symbol("authError");
+const AUTH_ERROR_STATUS = Symbol("authErrorStatus");
+
+type TaggedAuthError = Error & {
+  [AUTH_ERROR_MARKER]?: true;
+  [AUTH_ERROR_STATUS]?: AuthErrorStatus;
+};
+
 /**
- * Create a standardized auth error with user-friendly message.
+ * Create a standardized auth error with user-friendly message, tagged so UI
+ * layers (like AuthErrorBanner) can distinguish it from generic failures
+ * without string matching.
  */
-export function createAuthError(): Error {
-  return new Error("Access denied. Please sign in with an authorized account.");
+export function createAuthError(status?: AuthErrorStatus): Error {
+  const err: TaggedAuthError = new Error(
+    "Access denied. Please sign in with an authorized account."
+  );
+  err[AUTH_ERROR_MARKER] = true;
+  if (status !== undefined) {
+    err[AUTH_ERROR_STATUS] = status;
+  }
+  return err;
+}
+
+/** Returns true if the error was created by `createAuthError()`. */
+export function isAuthErrorInstance(err: unknown): boolean {
+  return err instanceof Error && (err as TaggedAuthError)[AUTH_ERROR_MARKER] === true;
+}
+
+/** Returns the HTTP status (401 or 403) tagged on an auth error, if known. */
+export function getAuthErrorStatus(err: unknown): AuthErrorStatus | undefined {
+  return isAuthErrorInstance(err) ? (err as TaggedAuthError)[AUTH_ERROR_STATUS] : undefined;
 }
 
 /**
@@ -119,7 +148,8 @@ export function throwApiError(err: unknown, context: string): never {
   redactAuthorizationHeader(err);
   if (isAuthError(err)) {
     logApiError(err, context);
-    throw createAuthError();
+    const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+    throw createAuthError(status === 401 || status === 403 ? status : undefined);
   }
   logApiError(err, context);
   if (err instanceof Error) {

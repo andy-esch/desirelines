@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import Header from "../components/layout/Header";
 import { Footer } from "../components/layout/Footer";
+import { AuthErrorBanner } from "../components/AuthErrorBanner";
 import PageLoader from "../components/PageLoader";
 import PageTransition from "../components/PageTransition";
 import { PageErrorFallback } from "../components/PageErrorFallback";
@@ -36,6 +37,7 @@ function RootLayout() {
   const mainRef = useRef<HTMLElement>(null);
   const isFirstRender = useRef(true);
   const hideFooter = FOOTERLESS_ROUTES.includes(location.pathname);
+  const isDemoRoute = location.pathname === "/demo" || location.pathname.startsWith("/demo/");
 
   useEffect(() => {
     // Skip initial mount — only focus on subsequent navigations
@@ -61,6 +63,7 @@ function RootLayout() {
         tabIndex={-1}
         className="grow flex flex-col outline-none"
       >
+        {!isDemoRoute && <AuthErrorBanner />}
         <Suspense fallback={<PageLoader />}>
           <PageTransition>
             <Outlet />
