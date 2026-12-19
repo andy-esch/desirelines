@@ -210,9 +210,8 @@ output "monitoring_dashboard_url" {
   value       = "https://console.cloud.google.com/monitoring/dashboards/custom/${google_monitoring_dashboard.desirelines_observability.id}"
 }
 
-# Output alert policy IDs
 output "alert_policy_ids" {
-  description = "IDs of created alert policies"
+  description = "Alert policy IDs by name, with null for policies absent from this environment."
   value = {
     dlq_postgres_writer           = google_monitoring_alert_policy.dlq_postgres_writer.id
     dlq_deletion_service          = google_monitoring_alert_policy.dlq_deletion_service.id

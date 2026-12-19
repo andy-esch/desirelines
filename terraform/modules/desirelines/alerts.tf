@@ -547,33 +547,11 @@ resource "google_monitoring_alert_policy" "old_messages" {
 # ============================================================================
 # Application-metric Alerts (OTel histograms + gauges)
 # ============================================================================
-# Thresholds were initially shipped as placeholders. As of 2026-05-31 all six
-# are tuned: four (strava_api, firestore_operation, pubsub_publish,
-# postgres_pool) to ~2× observed 7-day P99. All five PromQL latency alerts use a
-# 600s alert duration — strictly greater than their 5m rate window — so a single
-# slow op clears the window before the duration elapses and can't page; only
-# sustained degradation fires. Thresholds are bucket-boundary-aligned where the
-# tuned value permits: http/postgres at 15s (first boundary above the ~10s
-# scale-to-zero cold-start ceiling); firestore (1000) and pubsub (500) already
-# land on boundaries; strava_api stays mid-bucket by design (2× its worst-op
-# P99). See each policy's documentation for details.
+# Latency alerts compare P99 in milliseconds over a 5m rate window and require
+# 10m above threshold. See each policy's documentation for tuning and diagnosis.
 #
-# Format: histogram-based latency alerts and the webhook-absence alert use
-# `condition_prometheus_query_language` (not `condition_threshold`) because
-# these metrics are CUMULATIVE distributions and counters, and Cloud
-# Monitoring's `condition_threshold` aligners (ALIGN_PERCENTILE_99,
-# ALIGN_SUM) don't accept those metric kinds. PromQL's
-# `histogram_quantile` and `rate`/`increase` handle cumulative series
-# natively, so the threshold is encoded directly in the query.
-#
-# Discipline going forward: if an alert fires repeatedly on normal traffic,
-# loosen the threshold; if it never fires when something clearly went wrong,
-# tighten it. All histograms are emitted with WithUnit("ms"), so the
-# numeric comparison in each query is in milliseconds.
-#
-# Enable application alerts after their required metrics have been emitted.
-# Dev latency policies allow sparse metrics to arrive after the first apply.
-# Dev has no Strava webhook traffic, so its webhook health alerts stay absent.
+# Four dev latency policies can be installed before their metrics are emitted.
+# Webhook health alerts run in prod, where Strava sends webhooks.
 locals {
   enable_webhook_metric_alerts = var.enable_application_metric_alerts && var.environment == "prod"
 }
@@ -861,12 +839,7 @@ resource "google_monitoring_alert_policy" "pubsub_publish_latency" {
   }
 }
 
-# CRITICAL: No webhook events received for 24h. Catches the silent-
-# failure case (Strava down, OAuth revoked, dispatcher crashed-but-
-# healthy) that 5xx/DLQ/latency alerts can't see because they require
-# traffic to fire. 24h window naturally tolerates rest days and short
-# trips; sustained silence past that is the real signal.
-#
+# Alert on 24h of silence even when the webhook series has no samples.
 resource "google_monitoring_alert_policy" "webhook_events_absent" {
   count = local.enable_webhook_metric_alerts ? 1 : 0
 
@@ -942,27 +915,6 @@ resource "google_monitoring_alert_policy" "webhook_events_absent" {
   }
 }
 
-# Alert-shape convention for `webhook_owner_check_*`:
-#   duration=0s  → single event (use when one occurrence is the signal).
-#   duration > 0 → sustained rate (use when one-offs are noise).
-
-# Alert-shape convention for the owner_check alerts below:
-#
-#   - duration = "0s" + trigger { count = 1 }  → fire on the FIRST event.
-#     For one-shot signals where a single occurrence is the whole story
-#     (orphan tokens here; unknown_sport_type_detected in monitoring.tf).
-#
-#   - duration > "0s", default trigger         → sustained-rate gate.
-#     For operational noise filters where only a persistent condition is
-#     actionable (owner_check_error below; latency and error-rate alerts).
-#
-# Picking the wrong shape fails silently — a one-shot signal behind a
-# sustained-rate gate is an alert that never fires. The mechanism: ALIGN_RATE
-# turns a single counter increment into a non-zero rate for one alignment
-# window only, then back to zero. Any duration longer than that window
-# therefore demands consecutive events across multiple windows, which a
-# one-shot signal by definition never produces.
-
 # HIGH: Orphan tokens — an allowlisted athlete's webhook arrived but the
 # dispatcher had no Firestore tokens for them. This indicates real data loss
 # (Firestore wipe, deauth/re-auth race, partial migration) rather than the
@@ -973,7 +925,6 @@ resource "google_monitoring_alert_policy" "webhook_events_absent" {
 #
 # Stray (`result=stray`) is intentionally NOT alerted — those are routine
 # byproducts of cross-env or post-deauth Strava grants, ack'd silently.
-#
 resource "google_monitoring_alert_policy" "webhook_owner_check_orphan" {
   count = local.enable_webhook_metric_alerts ? 1 : 0
 
@@ -1183,13 +1134,7 @@ resource "google_monitoring_alert_policy" "dlq_activity_rows" {
 # next webhook recovers from. Mirrors webhook_owner_check_error rather than the
 # single-event orphan template.
 resource "google_monitoring_alert_policy" "activity_row_publish_errors" {
-  # Gated on its own switch, not on whether the dispatcher publishes. The
-  # counter this watches only exists in a project once a row has been published
-  # THERE, so creating the policy before that fails the apply with a 404 on the
-  # metric type. Enabling publishing in a new environment therefore takes two
-  # applies: one to start publishing, one to add the alert — and in an
-  # environment that receives no webhooks the counter never appears at all, so
-  # the alert can never be created regardless. See the variable's description.
+  # The publisher must emit the counter before this policy can be installed.
   count = var.enable_application_metric_alerts && var.enable_activity_row_publish_alert ? 1 : 0
 
   display_name = "⚠️ Activity-row publish failing"

@@ -25,13 +25,7 @@ increments over 24 hours.
 
 - Manual test: upload an activity to Strava, watch dispatcher logs
   for webhook arrival.
-- Re-create the Strava webhook subscription if missing (see
-  `docs/guides/strava-webhook.md`).
-- Force OAuth token refresh — see
-  [Force an OAuth token refresh](../guides/operations.md#force-an-oauth-token-refresh).
-  Short version: there is no admin-side refresh; the athlete must re-authorize
-  through the app's sign-in flow.
-
-If the counter is flat or absent, compare it with request logs. Webhook
-requests with no counter increments point to handler instrumentation or metric
-export. Check the provider subscription if requests are also absent.
+- If requests are absent, [verify the Strava webhook subscription](../guides/operations.md#verify-the-strava-webhook-subscription).
+- If requests arrive while the counter is flat, check dispatcher logs for
+  rejected requests or handler failures and verify OTLP export.
+- If a grant was revoked, [restore the athlete's Strava authorization](../guides/operations.md#force-an-oauth-token-refresh).
