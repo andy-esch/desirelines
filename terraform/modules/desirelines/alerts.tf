@@ -571,12 +571,12 @@ resource "google_monitoring_alert_policy" "old_messages" {
 # tighten it. All histograms are emitted with WithUnit("ms"), so the
 # numeric comparison in each query is in milliseconds.
 #
-# All alerts in this block are gated on var.enable_application_metric_alerts.
-# Cloud Monitoring rejects an alert that references a metric descriptor which
-# doesn't exist yet, and these descriptors are auto-created by the OTel GCP
-# exporter only after the app emits each metric at least once. So: leave the
-# flag false for a first-ever deploy; flip true on a follow-up apply after
-# the services have run long enough for one metrics flush (~60s default).
+# Enable application alerts after their required metrics have been emitted.
+# Dev latency policies allow sparse metrics to arrive after the first apply.
+# Dev has no Strava webhook traffic, so its webhook health alerts stay absent.
+locals {
+  enable_webhook_metric_alerts = var.enable_application_metric_alerts && var.environment == "prod"
+}
 
 resource "google_monitoring_alert_policy" "postgres_pool_exhaustion" {
   count = var.enable_application_metric_alerts ? 1 : 0
@@ -653,15 +653,16 @@ resource "google_monitoring_alert_policy" "strava_api_latency" {
     display_name = "strava/api.duration P99 > 1500ms"
 
     condition_prometheus_query_language {
-      query               = <<-EOT
+      disable_metric_validation = var.environment == "dev"
+      query                     = <<-EOT
         histogram_quantile(0.99,
           sum by (le, metric_operation) (
             rate({__name__="desirelines.io/strava/api.duration_bucket"}[5m])
           )
         ) > 1500
       EOT
-      duration            = "600s"
-      evaluation_interval = "60s"
+      duration                  = "600s"
+      evaluation_interval       = "60s"
     }
   }
 
@@ -755,15 +756,16 @@ resource "google_monitoring_alert_policy" "postgres_query_latency" {
     display_name = "postgres/query.duration P99 > 15000ms"
 
     condition_prometheus_query_language {
-      query               = <<-EOT
+      disable_metric_validation = var.environment == "dev"
+      query                     = <<-EOT
         histogram_quantile(0.99,
           sum by (le, metric_operation) (
             rate({__name__="desirelines.io/postgres/query.duration_bucket"}[5m])
           )
         ) > 15000
       EOT
-      duration            = "600s"
-      evaluation_interval = "60s"
+      duration                  = "600s"
+      evaluation_interval       = "60s"
     }
   }
 
@@ -796,15 +798,16 @@ resource "google_monitoring_alert_policy" "firestore_operation_latency" {
     display_name = "firestore/operation.duration P99 > 1000ms"
 
     condition_prometheus_query_language {
-      query               = <<-EOT
+      disable_metric_validation = var.environment == "dev"
+      query                     = <<-EOT
         histogram_quantile(0.99,
           sum by (le, metric_operation) (
             rate({__name__="desirelines.io/firestore/operation.duration_bucket"}[5m])
           )
         ) > 1000
       EOT
-      duration            = "600s"
-      evaluation_interval = "60s"
+      duration                  = "600s"
+      evaluation_interval       = "60s"
     }
   }
 
@@ -838,15 +841,16 @@ resource "google_monitoring_alert_policy" "pubsub_publish_latency" {
     display_name = "pubsub/publish.duration P99 > 500ms"
 
     condition_prometheus_query_language {
-      query               = <<-EOT
+      disable_metric_validation = var.environment == "dev"
+      query                     = <<-EOT
         histogram_quantile(0.99,
           sum by (le) (
             rate({__name__="desirelines.io/pubsub/publish.duration_bucket"}[5m])
           )
         ) > 500
       EOT
-      duration            = "600s"
-      evaluation_interval = "60s"
+      duration                  = "600s"
+      evaluation_interval       = "60s"
     }
   }
 
@@ -863,16 +867,8 @@ resource "google_monitoring_alert_policy" "pubsub_publish_latency" {
 # traffic to fire. 24h window naturally tolerates rest days and short
 # trips; sustained silence past that is the real signal.
 #
-# Gated on var.enable_application_metric_alerts (same pattern as the
-# OTel histogram alerts below). The "metric must exist before alert
-# can be created" trap caught us on the first tf-52 deploy: presence
-# of the metric in a dashboard tile does NOT prove the descriptor
-# exists — the descriptor is auto-created only when the dispatcher
-# emits the counter for the first time. Keep this alert gated until a
-# webhook has actually fired in the target environment, then flip
-# enable_application_metric_alerts = true on a follow-up apply.
 resource "google_monitoring_alert_policy" "webhook_events_absent" {
-  count = var.enable_application_metric_alerts ? 1 : 0
+  count = local.enable_webhook_metric_alerts ? 1 : 0
 
   display_name = "🚨 No Strava webhook events received in 24h"
   combiner     = "OR"
@@ -978,11 +974,8 @@ resource "google_monitoring_alert_policy" "webhook_events_absent" {
 # Stray (`result=stray`) is intentionally NOT alerted — those are routine
 # byproducts of cross-env or post-deauth Strava grants, ack'd silently.
 #
-# Gated on enable_application_metric_alerts for the same reason as the other
-# OTel-derived alerts: the metric descriptor must exist before the alert can
-# be created.
 resource "google_monitoring_alert_policy" "webhook_owner_check_orphan" {
-  count = var.enable_application_metric_alerts ? 1 : 0
+  count = local.enable_webhook_metric_alerts ? 1 : 0
 
   display_name = "🚨 Webhook for allowlisted athlete with no tokens (orphan)"
   combiner     = "OR"
@@ -1063,7 +1056,7 @@ resource "google_monitoring_alert_policy" "webhook_owner_check_orphan" {
 # sustained outage means legitimate webhooks are dropped after Strava gives up.
 # This catches failed owner checks, including hard errors rather than only latency.
 resource "google_monitoring_alert_policy" "webhook_owner_check_error" {
-  count = var.enable_application_metric_alerts ? 1 : 0
+  count = local.enable_webhook_metric_alerts ? 1 : 0
 
   display_name = "⚠️ Ownership or admission checks failing"
   combiner     = "OR"

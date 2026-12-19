@@ -1,8 +1,7 @@
 # Alert: No Strava webhook events received in 24h
 
-**Symptom**: zero increments to
-`custom.googleapis.com/desirelines.io/webhook/events` over a rolling
-24h window.
+This production alert fires when the dispatcher's webhook counter has no
+increments over 24 hours.
 
 **First place to look**:
 
@@ -11,9 +10,9 @@
   `resource.type="cloud_run_revision"
    resource.labels.service_name="desirelines-dispatcher"
    "webhook"`
-- GCP Console → Monitoring → Metrics Explorer — query the
-  `webhook/events` custom metric to see whether the stream is flat
-  or absent.
+- In Metrics Explorer, check the dispatcher's
+  `prometheus.googleapis.com/desirelines.io/webhook/events/counter` series.
+  See the [metric naming guide](../architecture/observability.md#metrics).
 
 **Likely causes** (ranked):
 
@@ -33,8 +32,6 @@
   Short version: there is no admin-side refresh; the athlete must re-authorize
   through the app's sign-in flow.
 
-**If still stuck**: check dispatcher's `custom.googleapis.com/desirelines.io/webhook/events` raw
-data in Cloud Monitoring metrics explorer — is the metric stream
-present at all? If yes but flat, the dispatcher is receiving and
-parsing webhooks but not incrementing — proto/handler bug. If
-absent, no webhooks are arriving at all — Strava-side problem.
+If the counter is flat or absent, compare it with request logs. Webhook
+requests with no counter increments point to handler instrumentation or metric
+export. Check the provider subscription if requests are also absent.
