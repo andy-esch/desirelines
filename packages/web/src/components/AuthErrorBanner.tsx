@@ -1,6 +1,7 @@
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { getAuthErrorStatus, isAuthErrorInstance } from "../api/errors";
+import { useAuth } from "../hooks/useAuth";
 import { CloseIcon, WarningIcon } from "./icons";
 import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
@@ -37,21 +38,17 @@ function readAuthErrorKey(queryClient: QueryClient): string {
   return `expired:${latestExpiredAt}`;
 }
 
-export interface AuthErrorBannerProps {
-  /** Override for tests; defaults to reloading the current page. */
-  onReload?: () => void;
-}
-
 /**
  * Sticky global banner surfaced at the top of `<main>` when any TanStack Query
  * fails with a tagged auth error (after the Axios 401 retry has been exhausted).
  *
  * Distinguishes 401 (session expired → offer reload) from 403 (account not
- * authorized → avoid misleading "session expired" copy). Dismissal keys on the
- * latest error timestamp so unrelated query cache events don't re-open it, while
- * a genuinely new auth failure does.
+ * authorized → avoid misleading "session expired" copy), hides immediately when
+ * signed out, and keys dismissal on the latest error timestamp so unrelated
+ * query cache events don't re-open it while a genuinely new auth failure does.
  */
-export function AuthErrorBanner({ onReload }: AuthErrorBannerProps) {
+export function AuthErrorBanner() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
 
   const subscribe = useCallback(
@@ -64,12 +61,12 @@ export function AuthErrorBanner({ onReload }: AuthErrorBannerProps) {
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
 
   // Clear dismissal once all auth errors leave the cache so a future failure
-  // (even at an identical timestamp in tests) surfaces cleanly.
+  // surfaces cleanly even if it lands on an identical timestamp.
   if (errorKey === "" && dismissedKey !== null) {
     setDismissedKey(null);
   }
 
-  if (errorKey === "" || errorKey === dismissedKey) {
+  if (!user || errorKey === "" || errorKey === dismissedKey) {
     return null;
   }
 
@@ -79,8 +76,6 @@ export function AuthErrorBanner({ onReload }: AuthErrorBannerProps) {
       ? "Access denied. Your account is not authorized to load this data."
       : "Your session has expired and data cannot be loaded.";
 
-  const handleReload = onReload ?? (() => window.location.reload());
-
   return (
     <div
       role="alert"
@@ -88,22 +83,29 @@ export function AuthErrorBanner({ onReload }: AuthErrorBannerProps) {
     >
       <Alert
         variant="warning"
-        className="rounded-none border-0 px-4 py-2 md:px-6 flex items-center justify-center gap-3 flex-wrap text-sm text-body-text"
+        className="rounded-none border-0 px-4 py-2 md:px-6 flex items-center justify-between gap-3 text-sm text-body-text"
       >
-        <span aria-hidden="true" className="shrink-0 text-warning inline-flex">
-          <WarningIcon size={16} />
-        </span>
-        <span>{message}</span>
-        {kind === "expired" && (
-          <Button type="button" variant="outline-warning" size="sm" onClick={handleReload}>
-            Reload page
-          </Button>
-        )}
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <span aria-hidden="true" className="shrink-0 text-warning inline-flex">
+            <WarningIcon size={16} />
+          </span>
+          <span>{message}</span>
+          {kind === "expired" && (
+            <Button
+              type="button"
+              variant="outline-warning"
+              size="sm"
+              onClick={() => window.location.reload()}
+            >
+              Reload page
+            </Button>
+          )}
+        </div>
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="ml-auto h-7 w-7 text-body-text hover:bg-warning/20"
+          className="shrink-0 h-7 w-7 text-body-text hover:bg-warning/20"
           aria-label="Dismiss"
           onClick={() => setDismissedKey(errorKey)}
         >
