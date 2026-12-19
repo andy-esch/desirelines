@@ -1,6 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React, { useRef } from "react";
 import { renderHook, act, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createAuthError } from "../api/errors";
 import { AuthProvider, AuthContext, TestAuthProvider } from "./AuthContext";
 import { TestServiceProvider } from "./ServiceContext";
 import { ToastProvider } from "./ToastContext";
@@ -24,20 +26,30 @@ function useAuthContext() {
 
 describe("AuthProvider", () => {
   let mockAuthService: MockAuthService;
+  let queryClient: QueryClient;
 
   function createWrapper(authService: MockAuthService) {
     return ({ children }: { children: React.ReactNode }) => (
-      <TestServiceProvider authService={authService}>
-        <ToastProvider>
-          <AuthProvider>{children}</AuthProvider>
-        </ToastProvider>
-      </TestServiceProvider>
+      <QueryClientProvider client={queryClient}>
+        <TestServiceProvider authService={authService}>
+          <ToastProvider>
+            <AuthProvider>{children}</AuthProvider>
+          </ToastProvider>
+        </TestServiceProvider>
+      </QueryClientProvider>
     );
   }
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockAuthService = new MockAuthService();
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+  });
+
+  afterEach(() => {
+    queryClient.clear();
   });
 
   it("starts in loading state", () => {
@@ -157,6 +169,86 @@ describe("AuthProvider", () => {
     });
 
     expect(result.current.renderCount.current).toBe(countAfterInit);
+  });
+
+  it("clears cached queries and auth errors on signOut", async () => {
+    mockAuthService = new MockAuthService(MockAuthService.createMockUser({ uid: "alice" }));
+    queryClient.setQueryData(["activities", "alice"], [{ id: 1 }]);
+    await queryClient
+      .fetchQuery({
+        queryKey: ["metrics", "alice"],
+        queryFn: () => Promise.reject(createAuthError(401)),
+      })
+      .catch(() => {});
+
+    const { result } = renderHook(() => useAuthContext(), {
+      wrapper: createWrapper(mockAuthService),
+    });
+
+    await waitFor(() => expect(result.current.user?.uid).toBe("alice"));
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(2);
+
+    await act(async () => {
+      await result.current.signOut();
+    });
+
+    expect(result.current.user).toBeNull();
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+  });
+
+  it("clears the query cache on external sign-out and direct account switch", async () => {
+    mockAuthService = new MockAuthService(MockAuthService.createMockUser({ uid: "alice" }));
+    const { result } = renderHook(() => useAuthContext(), {
+      wrapper: createWrapper(mockAuthService),
+    });
+    await waitFor(() => expect(result.current.user?.uid).toBe("alice"));
+
+    // Direct account switch (alice -> bob) clears alice's cached queries
+    queryClient.setQueryData(["activities", "alice"], [{ id: 1 }]);
+    act(() => {
+      mockAuthService.setCurrentUser(MockAuthService.createMockUser({ uid: "bob" }));
+    });
+    await waitFor(() => expect(result.current.user?.uid).toBe("bob"));
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+
+    // External sign-out (e.g., another tab or revoked session) clears bob's cached queries
+    queryClient.setQueryData(["activities", "bob"], [{ id: 2 }]);
+    act(() => {
+      mockAuthService.setCurrentUser(null);
+    });
+    await waitFor(() => expect(result.current.user).toBeNull());
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+  });
+
+  it("preserves the query cache on token refresh, initial sign-in, and failed signOut", async () => {
+    // Initial sign-in (null -> alice) preserves pre-existing public/demo queries
+    queryClient.setQueryData(["sportConfig"], { version: 1 });
+    const { result } = renderHook(() => useAuthContext(), {
+      wrapper: createWrapper(mockAuthService),
+    });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.signIn();
+    });
+    expect(queryClient.getQueryData(["sportConfig"])).toEqual({ version: 1 });
+
+    // Same-uid auth emission (e.g., token refresh or displayName update) preserves cache
+    queryClient.setQueryData(["activities", "test-user-123"], [{ id: 1 }]);
+    act(() => {
+      mockAuthService.setCurrentUser(
+        MockAuthService.createMockUser({ uid: "test-user-123", displayName: "Updated Name" })
+      );
+    });
+    expect(queryClient.getQueryData(["activities", "test-user-123"])).toEqual([{ id: 1 }]);
+
+    // Failed signOut leaves cache intact and surfaces the error
+    mockAuthService.signOut = vi.fn().mockRejectedValue(new Error("Sign out failed"));
+    await act(async () => {
+      await result.current.signOut().catch(() => {});
+    });
+    expect(result.current.error?.message).toBe("Sign out failed");
+    expect(queryClient.getQueryData(["activities", "test-user-123"])).toEqual([{ id: 1 }]);
   });
 });
 
