@@ -12,6 +12,9 @@ from stravapipe.shared.logging import get_logger
 
 logger = get_logger(__name__)
 
+# The live analytics table. The deletion service's readiness check probes it too.
+LIVE_ACTIVITIES_TABLE = "activities_live"
+
 
 @dataclass
 class BQDeletionResult:
@@ -62,7 +65,7 @@ class BQUserDeletionService:
 
         activities_deleted = purge("activities")
         staging_deleted = purge("activities_staging")
-        live_deleted = purge("activities_live")
+        live_deleted = purge(LIVE_ACTIVITIES_TABLE)
 
         # The deletion record: who, when, how much — and none of what was
         # deleted. Retained in Cloud Logging.
