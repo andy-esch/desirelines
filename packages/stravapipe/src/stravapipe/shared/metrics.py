@@ -63,8 +63,9 @@ _EXTENDED_DURATION_BUCKETS = [
     60000,
 ]
 
-# The same boundaries in seconds, for FastAPI's http.server.request.duration:
-# OpenTelemetry's standard HTTP histogram is recorded in seconds.
+# The same boundaries in seconds, for http.server.request.duration, which
+# FastAPI's built-in telemetry records in seconds as OpenTelemetry's HTTP
+# conventions specify.
 _HTTP_SERVER_DURATION_BUCKETS = [b / 1000 for b in _EXTENDED_DURATION_BUCKETS]
 
 # Module-level reference for shutdown.

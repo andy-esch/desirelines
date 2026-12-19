@@ -69,9 +69,7 @@ def test_another_meters_duration_histogram_keeps_default_buckets() -> None:
 
 
 def test_http_server_request_duration_gets_second_buckets() -> None:
-    bounds = _record_and_get_bounds(
-        "http.server.request.duration", 0.2, "opentelemetry.instrumentation.fastapi"
-    )
+    bounds = _record_and_get_bounds("http.server.request.duration", 0.2, "fastapi")
     assert bounds == [float(b) / 1000 for b in _EXTENDED_DURATION_BUCKETS]
     assert bounds[0] == 0.001
     assert bounds[-1] == 60

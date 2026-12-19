@@ -45,7 +45,7 @@ from stravapipe.shared.readiness import (
 )
 from stravapipe.shared.responses import UserDeletionResponse
 from stravapipe.shared.tracing import (
-    instrument_fastapi_app,
+    FASTAPI_TELEMETRY,
     instrument_sqlalchemy_engine,
     record_span,
     setup_tracing,
@@ -238,10 +238,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Initialize OTel tracing
         app.state.tracer = setup_tracing("desirelines-deletion-service")
 
-        # FastAPI server span + http.server.* metrics; SQLAlchemy
-        # statement spans on the pooled engine. After both OTel providers
-        # and the engine exist.
-        instrument_fastapi_app(app)
+        # SQLAlchemy statement spans on the pooled engine, once the tracer
+        # provider and the engine exist. FASTAPI_TELEMETRY on the app gives
+        # each request its server span and http.server.request.duration.
         instrument_sqlalchemy_engine(app.state.db_engine)
 
         yield
@@ -256,6 +255,7 @@ app = FastAPI(
     title="Deletion Service",
     description="Deletes all user data on Strava deauthorization",
     lifespan=lifespan,
+    telemetry=FASTAPI_TELEMETRY,
 )
 
 

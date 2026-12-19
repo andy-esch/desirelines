@@ -20,7 +20,6 @@
 //     "opentelemetry-exporter-gcp-monitoring>=1.8.0a0",
 //     "opentelemetry-exporter-gcp-trace>=1.8.0a0",
 //     "opentelemetry-exporter-otlp-proto-grpc>=1.28.0",
-//     "opentelemetry-instrumentation-fastapi>=0.49b0",
 //     "opentelemetry-instrumentation-sqlalchemy>=0.49b0",
 //     "opentelemetry-resourcedetector-gcp>=1.8.0a0",
 //     "opentelemetry-sdk>=1.28.0",
@@ -148,29 +147,6 @@
           ],
           "requires_python": ">=3.10",
           "version": "4.15.1"
-        },
-        {
-          "artifacts": [
-            {
-              "algorithm": "sha256",
-              "hash": "fe386d1c2bff7259ea95929266d12a8cf9a8b5a1c2598402967d8792e7a7c094",
-              "url": "https://files.pythonhosted.org/packages/c0/1b/54f4ad77cd8a584fa70746c47df988e002cf1ee1eba43364d46f87803647/asgiref-3.12.1-py3-none-any.whl"
-            },
-            {
-              "algorithm": "sha256",
-              "hash": "59dcb51c272ad209d59bed5708a64a333083e86017d7fcdd67498eeab7784340",
-              "url": "https://files.pythonhosted.org/packages/e6/26/3b59f2bdae5f640389becb1f673cded775287f5fc4f816309d9ca9a3f93d/asgiref-3.12.1.tar.gz"
-            }
-          ],
-          "project_name": "asgiref",
-          "requires_dists": [
-            "mypy>=1.14.0; extra == \"mypy\"",
-            "pytest-asyncio; extra == \"tests\"",
-            "pytest; extra == \"tests\"",
-            "typing_extensions>=4; python_version < \"3.11\""
-          ],
-          "requires_python": ">=3.10",
-          "version": "3.12.1"
         },
         {
           "artifacts": [
@@ -2876,56 +2852,6 @@
           "artifacts": [
             {
               "algorithm": "sha256",
-              "hash": "78b3f9bdf0fa38c65935a2ab46d59e0f9de873a51e0c95b0329f106e2ccb5274",
-              "url": "https://files.pythonhosted.org/packages/67/ea/10ba99110bf3c9fb736af39c96ca8f3668b988cabb6b59309e058c44461c/opentelemetry_instrumentation_asgi-0.66b1-py3-none-any.whl"
-            },
-            {
-              "algorithm": "sha256",
-              "hash": "78cdc5e45e897e16a8dac9d282e8d5bdf9af2d58e1313fa0bdd4a134c6f9dafc",
-              "url": "https://files.pythonhosted.org/packages/5a/d9/ff522f5c3e340e9007554923b1a4d2ac451676f8757bafb3d0057f68b5c3/opentelemetry_instrumentation_asgi-0.66b1.tar.gz"
-            }
-          ],
-          "project_name": "opentelemetry-instrumentation-asgi",
-          "requires_dists": [
-            "asgiref~=3.0",
-            "asgiref~=3.0; extra == \"instruments\"",
-            "opentelemetry-api~=1.12",
-            "opentelemetry-instrumentation==0.66b1",
-            "opentelemetry-semantic-conventions==0.66b1",
-            "opentelemetry-util-http==0.66b1"
-          ],
-          "requires_python": ">=3.10",
-          "version": "0.66b1"
-        },
-        {
-          "artifacts": [
-            {
-              "algorithm": "sha256",
-              "hash": "97f8ac8fd7537517f9e6988bd0aca04bfa5aad564bcd46c245530739e2be72d1",
-              "url": "https://files.pythonhosted.org/packages/75/70/676928d537978acc7bff2ac8657bd0836ba608ffc8f65455238f1fa2bd0f/opentelemetry_instrumentation_fastapi-0.66b1-py3-none-any.whl"
-            },
-            {
-              "algorithm": "sha256",
-              "hash": "584cf9d2c4417ff8b2d6ff2bc606bfe13c8b3456018bf94f50f2cf658492505b",
-              "url": "https://files.pythonhosted.org/packages/5d/2a/cd4125b7acbea2ed17f1d31b58c184cb0a79fcb5541ceb4de90ffc6d8c01/opentelemetry_instrumentation_fastapi-0.66b1.tar.gz"
-            }
-          ],
-          "project_name": "opentelemetry-instrumentation-fastapi",
-          "requires_dists": [
-            "fastapi~=0.92; extra == \"instruments\"",
-            "opentelemetry-api~=1.12",
-            "opentelemetry-instrumentation-asgi==0.66b1",
-            "opentelemetry-instrumentation==0.66b1",
-            "opentelemetry-semantic-conventions==0.66b1",
-            "opentelemetry-util-http==0.66b1"
-          ],
-          "requires_python": ">=3.10",
-          "version": "0.66b1"
-        },
-        {
-          "artifacts": [
-            {
-              "algorithm": "sha256",
               "hash": "aa30b10d880d7e91cf94b23a92ac85cec09ffddd8f0d40256d7c510e3dd33971",
               "url": "https://files.pythonhosted.org/packages/08/05/f8cff0c68a7f9ab8fab01904be5a49c5214435109c2a6b6d173a974c10d9/opentelemetry_instrumentation_sqlalchemy-0.66b1-py3-none-any.whl"
             },
@@ -3030,24 +2956,6 @@
             "opentelemetry-api==1.45.1",
             "typing-extensions>=4.5.0"
           ],
-          "requires_python": ">=3.10",
-          "version": "0.66b1"
-        },
-        {
-          "artifacts": [
-            {
-              "algorithm": "sha256",
-              "hash": "8f443d7abcaf29c4a07b373bbd31b5b39132c0ed3c27d015a59dc0323d5b1c58",
-              "url": "https://files.pythonhosted.org/packages/eb/9b/c77ecaea79ba0de1a11e7f06a7f5eea7043ec23f1860dcf5f03536698e4c/opentelemetry_util_http-0.66b1-py3-none-any.whl"
-            },
-            {
-              "algorithm": "sha256",
-              "hash": "047dea1a628031f857a5a32261dc0e955bc162d39993ed1cffb8f2cff5ba8a62",
-              "url": "https://files.pythonhosted.org/packages/7c/b5/df4b61da899f6ebdffdbdf0c8b0f3189ee57151694ccd5b7d50ee2906241/opentelemetry_util_http-0.66b1.tar.gz"
-            }
-          ],
-          "project_name": "opentelemetry-util-http",
-          "requires_dists": [],
           "requires_python": ">=3.10",
           "version": "0.66b1"
         },
@@ -5156,7 +5064,6 @@
     "opentelemetry-exporter-gcp-monitoring>=1.8.0a0",
     "opentelemetry-exporter-gcp-trace>=1.8.0a0",
     "opentelemetry-exporter-otlp-proto-grpc>=1.28.0",
-    "opentelemetry-instrumentation-fastapi>=0.49b0",
     "opentelemetry-instrumentation-sqlalchemy>=0.49b0",
     "opentelemetry-resourcedetector-gcp>=1.8.0a0",
     "opentelemetry-sdk>=1.28.0",

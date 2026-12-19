@@ -57,8 +57,8 @@ from stravapipe.shared.readiness import (
 )
 from stravapipe.shared.responses import WebhookResponse
 from stravapipe.shared.tracing import (
+    FASTAPI_TELEMETRY,
     db_attributes,
-    instrument_fastapi_app,
     instrument_sqlalchemy_engine,
     record_span,
     setup_tracing,
@@ -222,10 +222,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Initialize OTel tracing
         app.state.tracer = setup_tracing("desirelines-postgres-writer")
 
-        # FastAPI server span + http.server.* metrics; SQLAlchemy
-        # statement spans on the pooled engine. After both OTel providers
-        # and the engine exist.
-        instrument_fastapi_app(app)
+        # SQLAlchemy statement spans on the pooled engine, once the tracer
+        # provider and the engine exist. FASTAPI_TELEMETRY on the app gives
+        # each request its server span and http.server.request.duration.
         instrument_sqlalchemy_engine(app.state.db_engine)
 
         yield
@@ -250,6 +249,7 @@ app = FastAPI(
     title="PostgreSQL Writer",
     description="Syncs Strava activities to PostgreSQL via Pub/Sub CloudEvents",
     lifespan=lifespan,
+    telemetry=FASTAPI_TELEMETRY,
 )
 
 
