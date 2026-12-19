@@ -36,7 +36,6 @@ logger.info(
 // Expose version on window for easy checking in browser console
 window.DESIRELINES_VERSION = __COMMIT_HASH__;
 
-// Initialize React Query client
 const queryClient = createAppQueryClient();
 
 // Create router instance
