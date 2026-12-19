@@ -13,8 +13,9 @@ from stravapipe.adapters.firestore.activity_connection import validate_generatio
 from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.types.generated.bq_activity_rows_pb2 import ActivityRow
 
-PROJECT = "desirelines-dev"
-ACTIVITY_TABLE = f"{PROJECT}.desirelines.activities_guarded"
+PROJECTS = {"dev": "desirelines-dev", "prod": "desirelines-prod"}
+DATASET = "desirelines"
+ACTIVITY_TABLE = "activities_guarded"
 SEQUENCE = re.compile(r"[0-9A-F]{16}/[0-9A-F]{16}")
 
 
@@ -109,32 +110,39 @@ class GuardedWriter:
         acknowledge: Callable[[str, list[str]], None],
         schema: list[bigquery.SchemaField],
         *,
+        environment: str = "dev",
         scratch_suffix: str | None = None,
     ) -> None:
-        if db.project != PROJECT:
-            raise ValueError("expected a dev guarded analytics writer")
+        project_id = PROJECTS.get(environment)
+        if project_id is None or db.project != project_id:
+            raise ValueError(
+                "BigQuery project does not match the guarded writer target"
+            )
+        if scratch_suffix is not None and (
+            environment != "dev" or not re.fullmatch(r"[0-9a-f]{12}", scratch_suffix)
+        ):
+            raise ValueError("scratch mode requires a disposable dev suffix")
+
         _validate_schema(schema)
         self.db = db
         self.acknowledge = acknowledge
         if scratch_suffix is None:
-            self.dataset = f"{PROJECT}.desirelines"
-            subscription = "desirelines-activity-rows-guarded-writer-dev"
+            self.dataset = f"{project_id}.{DATASET}"
+            subscription = f"desirelines-activity-rows-guarded-writer-{environment}"
             activity, connections, order = (
-                "activities_guarded",
+                ACTIVITY_TABLE,
                 "activities_guarded_connections",
                 "activities_guarded_order",
             )
         else:
-            if not re.fullmatch(r"[0-9a-f]{12}", scratch_suffix):
-                raise ValueError("expected a scratch dev suffix")
-            self.dataset = f"{PROJECT}.scratch_shadow_{scratch_suffix}"
+            self.dataset = f"{project_id}.scratch_shadow_{scratch_suffix}"
             subscription = f"scratch-shadow-{scratch_suffix}"
             activity, connections, order = (
                 "activities_live",
                 "connections",
                 "activity_order",
             )
-        self.subscription = f"projects/{PROJECT}/subscriptions/{subscription}"
+        self.subscription = f"projects/{project_id}/subscriptions/{subscription}"
         self.activity = f"`{self.dataset}.{activity}`"
         self.connections = f"`{self.dataset}.{connections}`"
         self.order = f"`{self.dataset}.{order}`"

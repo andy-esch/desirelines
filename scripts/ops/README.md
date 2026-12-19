@@ -61,6 +61,18 @@ delivery, the batch stays queued. Reconcile the binding before retention
 expires. If ACK fails after commit, use the logged BigQuery job ID to verify
 the write before retrying.
 
+### Staging the production job
+
+Rehearse the updated job in dev, then promote its pipeline image. Pin the
+released module and enable `enable_guarded_analytics_prod_job` with guarded
+analytics staging already in place. Expect the hosted plan to add only the job.
+Use the [deployment readback](../../docs/guides/deployment.md#verify-deployment)
+to verify its digest, readiness and guarded writer identity. Confirm zero
+executions, an idle guarded queue, and native CDC delivery to `activities_live`.
+
+Keep the prod job idle until the cutover review verifies connection bindings,
+accounts for pending deliveries and holds, and passes the cutover gate below.
+
 ## Analytics cutover gate
 
 Drain and detach direct BigQuery subscriptions for the source and copy. Keep

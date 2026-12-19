@@ -257,8 +257,57 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
       length(google_service_account_iam_member.guarded_analytics_impersonation) == 0 &&
       length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
     )
-    error_message = "Production stages the writer identity. Execution and fixture grants are dev-only."
+    error_message = "Production stages the writer identity. The job requires a separate opt-in, and fixture grants stay in dev."
   }
+}
+
+run "prod_stages_idle_guarded_job" {
+  command = plan
+  variables {
+    environment                       = "prod"
+    enable_guarded_analytics_staging  = true
+    enable_guarded_analytics_prod_job = true
+  }
+
+  override_resource {
+    target          = google_service_account.guarded_analytics_writer[0]
+    override_during = plan
+    values = {
+      email = "guarded-analytics-writer@desirelines-test.iam.gserviceaccount.com"
+    }
+  }
+
+  assert {
+    condition = (
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].task_count == 1 &&
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].template[0].max_retries == 0 &&
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].template[0].service_account == google_service_account.guarded_analytics_writer[0].email &&
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].template[0].containers[0].image == google_cloud_run_v2_job.backfill.template[0].template[0].containers[0].image &&
+      google_cloud_run_v2_job.guarded_analytics[0].template[0].template[0].containers[0].args == tolist([
+        "-m", "stravapipe.cloudrun.guarded_analytics_job", "--environment", "prod"
+      ])
+    )
+    error_message = "The prod job must run a single batch with the guarded identity and verified pipeline image."
+  }
+
+  assert {
+    condition = (
+      google_pubsub_subscription.activities_live_writer.topic == google_pubsub_topic.activity_rows.name &&
+      google_pubsub_subscription.activities_live_writer.bigquery_config[0].table == "${var.gcp_project_id}.desirelines.activities_live" &&
+      length(google_service_account_iam_member.guarded_analytics_impersonation) == 0 &&
+      length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
+    )
+    error_message = "The prod job must leave native CDC in place and keep fixture privileges in dev."
+  }
+}
+
+run "prod_job_requires_staging" {
+  command = plan
+  variables {
+    environment                       = "prod"
+    enable_guarded_analytics_prod_job = true
+  }
+  expect_failures = [var.enable_guarded_analytics_prod_job]
 }
 
 run "scope_deletion_service_to_purge_tables" {

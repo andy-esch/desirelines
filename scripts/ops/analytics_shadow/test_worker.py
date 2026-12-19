@@ -2,10 +2,16 @@ from pathlib import Path
 from unittest.mock import Mock, call
 
 from google.cloud import bigquery
-from ops.analytics_shadow.rehearse import GUARDED_TOPIC, OLD, Fixture, exercise_staged
+from ops.analytics_shadow.rehearse import (
+    GUARDED_TOPIC,
+    OLD,
+    PROJECT,
+    Fixture,
+    exercise_staged,
+)
 import pytest
 
-from stravapipe.adapters.gcp.guarded_analytics import PROJECT, GuardedWriter
+from stravapipe.adapters.gcp.guarded_analytics import GuardedWriter
 
 Harness = tuple[GuardedWriter, Mock]
 

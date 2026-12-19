@@ -24,7 +24,7 @@ from google.cloud import bigquery
 from ops.dlq_replay import PubSub
 
 from stravapipe.adapters.gcp.guarded_analytics import (
-    PROJECT,
+    PROJECTS,
     GuardedWriter,
     decode,
 )
@@ -33,6 +33,7 @@ from stravapipe.domain.ownership import ActivityOwner
 ROOT = Path(__file__).resolve().parents[3]
 PROTO = ROOT / "schemas/proto/desirelines/bigquery/cdc/v1/bq_activity_rows.proto"
 SCHEMA = ROOT / "schemas/bigquery/activities_live.json"
+PROJECT = PROJECTS["dev"]
 GUARDED_TOPIC = "desirelines-activity-rows-guarded-dev"
 LABELS = {"purpose": "synthetic-shadow-writer"}
 OLD, NEW = "2026-12-01T00:00:00.123456781Z", "2026-12-01T00:00:00.123456782Z"
