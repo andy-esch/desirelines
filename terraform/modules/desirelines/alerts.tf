@@ -634,7 +634,7 @@ resource "google_monitoring_alert_policy" "strava_api_latency" {
       disable_metric_validation = var.environment == "dev"
       query                     = <<-EOT
         histogram_quantile(0.99,
-          sum by (le, metric_operation) (
+          sum by (le, operation) (
             rate({__name__="desirelines.io/strava/api.duration_bucket"}[5m])
           )
         ) > 1500
@@ -737,7 +737,7 @@ resource "google_monitoring_alert_policy" "postgres_query_latency" {
       disable_metric_validation = var.environment == "dev"
       query                     = <<-EOT
         histogram_quantile(0.99,
-          sum by (le, metric_operation) (
+          sum by (le, operation) (
             rate({__name__="desirelines.io/postgres/query.duration_bucket"}[5m])
           )
         ) > 15000
@@ -779,7 +779,7 @@ resource "google_monitoring_alert_policy" "firestore_operation_latency" {
       disable_metric_validation = var.environment == "dev"
       query                     = <<-EOT
         histogram_quantile(0.99,
-          sum by (le, metric_operation) (
+          sum by (le, operation) (
             rate({__name__="desirelines.io/firestore/operation.duration_bucket"}[5m])
           )
         ) > 1000

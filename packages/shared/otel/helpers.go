@@ -18,7 +18,7 @@ import (
 // Pass an "operation" attribute to split the histogram per logical
 // operation. This restates what the enclosing span's name already says,
 // but the two live on different planes: the metric label is what the
-// latency alerts group P99 by (`sum by (le, metric_operation)` in
+// latency alerts group P99 by (`sum by (le, operation)` in
 // alerts.tf). Keep it — dropping it silently collapses per-operation
 // latency into one undifferentiated figure.
 //
