@@ -2,11 +2,12 @@
 import "./configCheck";
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import App from "./App";
 import { ErrorBoundary } from "react-error-boundary";
 import { PageErrorFallback } from "./components/PageErrorFallback";
 import { createAppRouter } from "./router";
+import { createAppQueryClient } from "./lib/queryClient";
 import { logger } from "./lib/logger";
 import { installGlobalErrorHandlers } from "./lib/global-error-handlers";
 import { preloadThemeFonts } from "./themes/fontPreloads";
@@ -35,16 +36,7 @@ logger.info(
 // Expose version on window for easy checking in browser console
 window.DESIRELINES_VERSION = __COMMIT_HASH__;
 
-// Initialize React Query client
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      refetchOnWindowFocus: false, // Prevents excessive refetching
-      staleTime: 5 * 60 * 1000, // 5 minutes stale time default
-    },
-  },
-});
+const queryClient = createAppQueryClient();
 
 // Create router instance
 const router = createAppRouter();
