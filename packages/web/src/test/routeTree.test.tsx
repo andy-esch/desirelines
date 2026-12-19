@@ -41,6 +41,9 @@ vi.mock("../components/layout/Header", () => ({
 vi.mock("../components/layout/Footer", () => ({
   Footer: () => <div data-testid="footer">Footer</div>,
 }));
+vi.mock("../components/AuthErrorBanner", () => ({
+  AuthErrorBanner: () => <div data-testid="auth-error-banner" />,
+}));
 vi.mock("../components/PageLoader", () => ({
   default: () => null,
 }));
@@ -85,6 +88,7 @@ describe("route tree", () => {
       await waitFor(() => {
         expect(screen.getByTestId("page-dashboard")).toBeInTheDocument();
       });
+      expect(screen.getByTestId("auth-error-banner")).toBeInTheDocument();
     });
   });
 
@@ -190,6 +194,7 @@ describe("route tree", () => {
       await waitFor(() => {
         expect(screen.getByTestId("page-demo-sport-year")).toHaveTextContent("demo/cycling/2025");
       });
+      expect(screen.queryByTestId("auth-error-banner")).not.toBeInTheDocument();
     });
 
     it("redirects invalid demo sport to /demo", async () => {
