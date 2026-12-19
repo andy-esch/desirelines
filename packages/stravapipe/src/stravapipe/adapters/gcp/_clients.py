@@ -22,9 +22,9 @@ class BigQueryClientWrapper:
         self.project_id = project_id
         self._client = BigQueryClient(project=project_id)
 
-    def get_dataset(self, dataset_id: str) -> Any:
-        """Fetch dataset metadata. Used as a lightweight readiness probe."""
-        return self._client.get_dataset(dataset_id)
+    def get_table(self, table_id: str) -> Any:
+        """Fetch table metadata. Used as a lightweight readiness probe."""
+        return self._client.get_table(table_id)
 
     def execute_dml_query(
         self,

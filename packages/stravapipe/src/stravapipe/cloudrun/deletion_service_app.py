@@ -261,16 +261,20 @@ app = FastAPI(
 
 register_health_route(app)
 
+# A purge target the service holds a table grant on. It has no dataset-level
+# access, so readiness probes a table it deletes from.
+_READINESS_TABLE = "activities_live"
+
 
 @app.get("/ready")
 async def ready(request: Request) -> JSONResponse:
     """Readiness probe — verifies BigQuery and Firestore. Hit hourly by Cloud Scheduler."""
     bq_client = request.app.state.bq_client
-    dataset_id = request.app.state.bq_dataset
+    table_id = f"{request.app.state.bq_dataset}.{_READINESS_TABLE}"
     firestore_client = request.app.state.firestore_client
     checks = await run_checks(
         {
-            "bigquery": lambda: check_bigquery(bq_client, dataset_id),
+            "bigquery": lambda: check_bigquery(bq_client, table_id),
             "firestore": lambda: check_firestore(firestore_client),
         },
         timeout=request.app.state.readiness_timeout,
