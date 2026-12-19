@@ -26,7 +26,7 @@ from stravapipe.adapters.firestore.activity_connection import (
 from stravapipe.adapters.gcp import BigQueryClientWrapper
 from stravapipe.adapters.postgres import SqlAlchemyUnitOfWork
 from stravapipe.adapters.postgres._unit_of_work import create_session_factory
-from stravapipe.application.deletion import BQUserDeletionService
+from stravapipe.application.deletion import LIVE_ACTIVITIES_TABLE, BQUserDeletionService
 from stravapipe.cloudrun._lifespan import shutdown_app_resources
 from stravapipe.cloudrun._request_context import (
     PubSubRequestContext,
@@ -264,13 +264,15 @@ register_health_route(app)
 
 @app.get("/ready")
 async def ready(request: Request) -> JSONResponse:
-    """Readiness probe — verifies BigQuery and Firestore. Hit hourly by Cloud Scheduler."""
+    """Readiness probe: verifies BigQuery and Firestore. Hit hourly by Cloud Scheduler."""
     bq_client = request.app.state.bq_client
-    dataset_id = request.app.state.bq_dataset
+    # A purged table rather than the dataset: the service's BigQuery grants may
+    # be table-scoped (see check_bigquery).
+    table_id = f"{request.app.state.bq_dataset}.{LIVE_ACTIVITIES_TABLE}"
     firestore_client = request.app.state.firestore_client
     checks = await run_checks(
         {
-            "bigquery": lambda: check_bigquery(bq_client, dataset_id),
+            "bigquery": lambda: check_bigquery(bq_client, table_id),
             "firestore": lambda: check_firestore(firestore_client),
         },
         timeout=request.app.state.readiness_timeout,

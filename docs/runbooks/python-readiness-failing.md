@@ -21,13 +21,18 @@ alert's `service` label names which service.
 
 **Likely causes** (ranked, by service):
 
-1. **postgres-writer** — Neon down, or pool exhausted.
-2. **deletion-service** — BigQuery or Firestore credentials expired.
+1. **postgres-writer**: Neon down, or pool exhausted.
+2. **deletion-service**: BigQuery or Firestore access lost, through expired
+   credentials or a missing grant. The BigQuery check reads the
+   `activities_live` table's metadata, so a `403` in the event message means
+   the service account can't read that table. Its BigQuery grants are the
+   `deletion_service_data_editor` resources in
+   [`main.tf`](../../terraform/modules/desirelines/main.tf).
 
 **Quick mitigations**:
 
 - Test the endpoint directly via the scheduler's **Run now** button.
-- For `403`, check the [scheduler invoker grant](../../terraform/modules/desirelines/readiness_probes.tf):
+- For a `403` status on the Scheduler job itself, check the [scheduler invoker grant](../../terraform/modules/desirelines/readiness_probes.tf):
   it permits exactly `/ready`. The job URL must include `/ready`, while its OIDC
   audience remains the service URI. Check for IAM errors before investigating DB health.
 - Check the dependency named above for the specific failing service.

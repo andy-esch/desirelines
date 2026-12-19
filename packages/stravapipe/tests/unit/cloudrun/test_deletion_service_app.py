@@ -127,7 +127,7 @@ class TestReadyEndpoint:
         from stravapipe.cloudrun.deletion_service_app import app
 
         mock_bq = MagicMock()
-        mock_bq.get_dataset.return_value = MagicMock()
+        mock_bq.get_table.return_value = MagicMock()
         mock_fs = MagicMock()
         mock_fs.collection.return_value.limit.return_value.get.return_value = []
 
@@ -144,14 +144,14 @@ class TestReadyEndpoint:
             "bigquery": "healthy",
             "firestore": "healthy",
         }
-        mock_bq.get_dataset.assert_called_once_with("test_dataset")
+        mock_bq.get_table.assert_called_once_with("test_dataset.activities_live")
 
     def test_ready_returns_503_when_bigquery_fails(self, client):
         """BigQuery probe error → 503 even if Firestore is fine."""
         from stravapipe.cloudrun.deletion_service_app import app
 
         mock_bq = MagicMock()
-        mock_bq.get_dataset.side_effect = RuntimeError("bq down")
+        mock_bq.get_table.side_effect = RuntimeError("bq down")
         mock_fs = MagicMock()
         mock_fs.collection.return_value.limit.return_value.get.return_value = []
 
@@ -173,7 +173,7 @@ class TestReadyEndpoint:
         from stravapipe.cloudrun.deletion_service_app import app
 
         mock_bq = MagicMock()
-        mock_bq.get_dataset.return_value = MagicMock()
+        mock_bq.get_table.return_value = MagicMock()
         mock_fs = MagicMock()
         mock_fs.collection.return_value.limit.return_value.get.side_effect = (
             RuntimeError("firestore unavailable")
@@ -197,11 +197,11 @@ class TestReadyEndpoint:
 
         from stravapipe.cloudrun.deletion_service_app import app
 
-        def _block(_dataset):
+        def _block(_table):
             time.sleep(0.5)
 
         mock_bq = MagicMock()
-        mock_bq.get_dataset.side_effect = _block
+        mock_bq.get_table.side_effect = _block
         mock_fs = MagicMock()
         mock_fs.collection.return_value.limit.return_value.get.return_value = []
 

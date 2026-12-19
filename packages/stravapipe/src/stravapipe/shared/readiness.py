@@ -119,9 +119,14 @@ async def _run_with_timeout(
     return retry_err
 
 
-async def check_bigquery(client: BigQueryClientWrapper, dataset_id: str) -> None:
-    """Probe BigQuery by fetching dataset metadata (lightest check available)."""
-    await asyncio.to_thread(client.get_dataset, dataset_id)
+async def check_bigquery(client: BigQueryClientWrapper, table_id: str) -> None:
+    """Probe BigQuery by fetching one table's metadata.
+
+    A table rather than its dataset: a service granted access table by table
+    has no `bigquery.datasets.get`, so a dataset probe fails for it even when
+    every table it uses is reachable.
+    """
+    await asyncio.to_thread(client.get_table, table_id)
 
 
 async def check_postgres(session_factory: sessionmaker[Session]) -> None:
