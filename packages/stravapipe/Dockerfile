@@ -101,8 +101,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # `import stravapipe` fails with ModuleNotFoundError. Non-editable
 # packages `src/` into the venv as a wheel, byte-identical to the
 # pre-distroless `uv pip install .` (same uv_build backend, same
-# pyproject.toml) — so data files (`config/sport_types.json`,
-# generated `*_pb2.py`) come along unchanged.
+# pyproject.toml) — so generated `*_pb2.py` files come along unchanged.
 COPY src/ ./src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-editable --no-dev

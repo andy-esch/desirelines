@@ -1,6 +1,6 @@
 # Alert: Strava sport_type with no registry mapping
 
-**Symptom**: apigateway or stravapipe saw a Strava `sport_type` value with no
+**Symptom**: apigateway saw a Strava `sport_type` value with no
 entry in `schemas/sports/sport_types.json`. Fires as HIGH to email + Slack. The
 activity was bucketed into the "other" category so the user can still see it,
 but until the registry is updated all future activities of this type also land

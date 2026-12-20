@@ -67,7 +67,7 @@ just proto-check-backend # Regenerate the Go and Python protobuf code and diff i
 
 **What it checks:**
 
-- `sport_types.json` is identical across `schemas/sports/`, `packages/stravapipe/`, and `packages/apigateway/`
+- `sport_types.json` is identical across `schemas/sports/` and `packages/apigateway/`
 - Proto files pass buf lint rules
 - Pants BUILD files are up to date
 - The committed Go and Python protobuf code matches `schemas/proto` (see [Generated protobuf code](#generated-protobuf-code))

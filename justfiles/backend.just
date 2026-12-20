@@ -367,12 +367,10 @@ _bq-rehearse target:
     PYTHONPATH="$PWD/scripts" uv run --directory packages/stravapipe --frozen \
         python -m ops.analytics_shadow.rehearse "$scratch" {{quote(target)}}
 
-# Sync sport_types.json to all backend packages
+# Sync sport_types.json to apigateway (embedded via go:embed)
 sync-sport-config:
-    @echo "📋 Syncing sport config to packages..."
-    @mkdir -p packages/stravapipe/src/stravapipe/config
+    @echo "📋 Syncing sport config to apigateway..."
     @mkdir -p packages/apigateway/config
-    @cp schemas/sports/sport_types.json packages/stravapipe/src/stravapipe/config/
     @cp schemas/sports/sport_types.json packages/apigateway/config/
     @echo "✅ Sport config synced"
 
@@ -392,8 +390,6 @@ verify-webhook-adapters:
 # Verify schema files are in sync (used in CI)
 verify-schemas: verify-webhook-adapters
     @echo "🔍 Verifying schemas are in sync..."
-    @diff -q schemas/sports/sport_types.json packages/stravapipe/src/stravapipe/config/sport_types.json || \
-        (echo "❌ stravapipe sport config out of sync! Run: just sync-sport-config" && exit 1)
     @diff -q schemas/sports/sport_types.json packages/apigateway/config/sport_types.json || \
         (echo "❌ apigateway sport config out of sync! Run: just sync-sport-config" && exit 1)
     @echo "🔍 Verifying BQ proto matches BQ JSON schema..."

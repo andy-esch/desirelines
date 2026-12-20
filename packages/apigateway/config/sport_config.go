@@ -35,7 +35,7 @@ import (
 // activities visible in the UI ("Other") instead of silently dropping them.
 //
 // Operators are alerted via the "Unknown Strava sport_type detected" log-based
-// metric (see terraform/modules/desirelines/alerts.tf). When the alert fires,
+// metric (see terraform/modules/desirelines/monitoring.tf). When the alert fires,
 // add the upstream sport to schemas/sports/sport_types.json so it lands in its
 // proper category.
 const UnknownSportCategory = "other"
@@ -49,8 +49,7 @@ const unknownSportLogMessage = "Unknown Strava sport_type detected"
 // log-based metric (terraform/modules/desirelines/monitoring.tf) filters on:
 // jsonPayload.event="unknown_sport_type". Keying the metric on this machine
 // field instead of the prose message means a reworded message can't silently
-// break the alert. It is a MONITORING CONTRACT shared across two runtimes —
-// keep byte-identical with the Python emitter (UNKNOWN_SPORT_LOG_EVENT) and the
+// break the alert. It is a MONITORING CONTRACT — keep byte-identical with the
 // terraform filter; pinned by TestGetCategoryForStravaType_UnknownLogsWarning.
 const unknownSportLogEvent = "unknown_sport_type"
 
@@ -62,6 +61,9 @@ const stravaSportTypeVocabulary = "strava.sport_type"
 // SportTypeMapping associates values in one input vocabulary with a category.
 // Currently only Strava sport_type is supported. These specific values match
 // the database's 'sport' column, not its broad/deprecated Strava 'type' column.
+// ExcludedTypes carves specific values out of Types for both forward
+// (GetStravaTypes) and reverse (GetCategoryForStravaType) categorization while
+// still being projected onto the public /v1/sports/config response.
 type SportTypeMapping struct {
 	Types         []string `json:"types" validate:"required,min=1,dive,required"`
 	ExcludedTypes []string `json:"excludedTypes"`
@@ -131,7 +133,7 @@ type SportConfigData struct {
 }
 
 // The public version-1.0 response remains stable while the internal registry
-// evolves. Web settings and map styles still consume stravaTypes/excludedTypes.
+// evolves, preserving stravaTypes and excludedTypes in the API contract.
 type sportCategoryResponse struct {
 	SportMetadata
 	StravaTypes   []string `json:"stravaTypes"`
@@ -146,6 +148,10 @@ type sportConfigResponse struct {
 // SportConfig contains the data as a SportConfigData struct
 type SportConfig struct {
 	data SportConfigData
+	// effectiveTypes maps each category name to its Strava sport_type values
+	// after applying ExcludedTypes. Built at load time so forward query filters
+	// (GetStravaTypes) and reverse categorization (reverseMap) always agree.
+	effectiveTypes map[string][]string
 	// reverseMap maps Strava sport_type values to category names.
 	// Built at load time for O(1) lookups. E.g., "Ride" → "cycling".
 	reverseMap map[string]string
@@ -225,18 +231,28 @@ func NewSportConfig(configPath string) (*SportConfig, error) {
 		)
 	}
 
-	// Build reverse lookup map: Strava sport_type → category name.
-	// Fail fast if a sport_type appears under more than one category: the map
-	// range order is randomized per process, so a collision would otherwise
-	// resolve to whichever category was visited last — silently miscategorizing
-	// and changing the answer on every restart.
+	// Build effective forward type lists and reverse lookup map:
+	// Strava sport_type → category name.
+	//
+	// A category's ExcludedTypes carve values out of its own Types list so
+	// excluded values neither match GetStravaTypes nor reverse-map to this
+	// category (allowing another category to claim them, or letting them fall
+	// back to UnknownSportCategory). Fail fast if a sport_type maps to more
+	// than one category after exclusions: map range order is randomized per
+	// process, so a collision would otherwise resolve nondeterministically
+	// across restarts.
+	effectiveTypes := make(map[string][]string, len(configData.SportCategories))
 	reverseMap := make(map[string]string)
 	for categoryName := range configData.SportCategories {
-		// Index the map for just the slice we need rather than ranging the
+		// Index the map for just the mapping we need rather than ranging the
 		// value: `k, v := range` would copy the whole SportCategory struct each
 		// iteration (gocritic rangeValCopy) now that it carries optional config.
-		stravaTypes := configData.SportCategories[categoryName].Mappings[stravaSportTypeVocabulary].Types
-		for _, stravaType := range stravaTypes {
+		mapping := configData.SportCategories[categoryName].Mappings[stravaSportTypeVocabulary]
+		filtered := make([]string, 0, len(mapping.Types))
+		for _, stravaType := range mapping.Types {
+			if slices.Contains(mapping.ExcludedTypes, stravaType) {
+				continue
+			}
 			if existing, dup := reverseMap[stravaType]; dup {
 				return nil, fmt.Errorf(
 					"invalid sport config: sport_type %q maps to multiple categories "+
@@ -245,7 +261,15 @@ func NewSportConfig(configPath string) (*SportConfig, error) {
 				)
 			}
 			reverseMap[stravaType] = categoryName
+			filtered = append(filtered, stravaType)
 		}
+		if len(filtered) == 0 {
+			return nil, fmt.Errorf(
+				"invalid sport config: category %q has no effective sport_type values after applying excludedTypes",
+				categoryName,
+			)
+		}
+		effectiveTypes[categoryName] = filtered
 	}
 
 	response := sportConfigResponse{
@@ -262,7 +286,7 @@ func NewSportConfig(configPath string) (*SportConfig, error) {
 		}
 		response.SportCategories[categoryName] = sportCategoryResponse{
 			SportMetadata: category.SportMetadata,
-			StravaTypes:   mapping.Types,
+			StravaTypes:   effectiveTypes[categoryName],
 			ExcludedTypes: excludedTypes,
 		}
 	}
@@ -270,7 +294,12 @@ func NewSportConfig(configPath string) (*SportConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode public sport config: %w", err)
 	}
-	return &SportConfig{data: configData, reverseMap: reverseMap, apiJSON: apiJSON}, nil
+	return &SportConfig{
+		data:           configData,
+		effectiveTypes: effectiveTypes,
+		reverseMap:     reverseMap,
+		apiJSON:        apiJSON,
+	}, nil
 }
 
 // ListSports returns all available sports
@@ -282,15 +311,11 @@ func (c *SportConfig) ListSports() []string {
 	return sports
 }
 
-// GetStravaTypes returns the Strava sport_type values that map to a category.
-// For example, "cycling" returns ["Ride", "VirtualRide"].
-// Returns nil if the category doesn't exist.
+// GetStravaTypes returns the effective Strava sport_type values that map to a
+// category (Types minus ExcludedTypes). For example, "cycling" returns
+// ["Ride", "VirtualRide", ...]. Returns nil if the category doesn't exist.
 func (c *SportConfig) GetStravaTypes(category string) []string {
-	cat, ok := c.data.SportCategories[category]
-	if !ok {
-		return nil
-	}
-	return cat.Mappings[stravaSportTypeVocabulary].Types
+	return c.effectiveTypes[category]
 }
 
 // GetCategoryForStravaType returns the category name for a Strava sport_type value.

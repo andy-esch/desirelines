@@ -2,8 +2,7 @@
 # stable. Do NOT exclude `src/`, `uv.lock`, `pyproject.toml`, or
 # `README.md` — they're build-required.
 #
-# Note: `src/stravapipe/types/generated/*_pb2.py` and
-# `src/stravapipe/config/sport_types.json` are committed,
+# Note: `src/stravapipe/types/generated/*_pb2.py` are committed,
 # build-required files; do not add patterns that exclude them.
 
 .venv/

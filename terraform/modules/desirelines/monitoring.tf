@@ -83,20 +83,20 @@ locals {
 # Unknown Strava sport_type — log-based metric + alert
 # ============================================================================
 # Surfaces sport_type values that Strava added upstream before we registered
-# them in schemas/sports/sport_types.json. apigateway (Go) and stravapipe
-# (Python) both emit a structured WARNING log
+# them in schemas/sports/sport_types.json. apigateway (Go) emits a structured
+# WARNING log
 #   "Unknown Strava sport_type detected"
-# from their sport-config layer on first sighting (deduped per process); the
+# from its sport-config layer on first sighting (deduped per process); the
 # unmapped activity is bucketed to the "other" category so it still renders
 # in the UI. This metric counts those WARNINGs and the alert pages on the
 # first one so an operator can extend the registry.
 #
 # Filter keys on the structured `jsonPayload.event="unknown_sport_type"` field,
 # NOT the human-readable log message, so a reworded message can't silently break
-# this metric. The `event` value is the contract: both runtimes pin it with a
-# contract test (Go apigateway and Python stravapipe sport-config layers). If
-# that event value ever changes, update it here in lockstep — otherwise the
-# alert silently goes dark. See the inline comment on the filter below.
+# this metric. The `event` value is the contract pinned by apigateway's
+# sport-config contract test. If that event value ever changes, update it here
+# in lockstep — otherwise the alert silently goes dark. See the inline comment
+# on the filter below.
 #
 # Not gated on enable_application_metric_alerts: log-based metric descriptors
 # are created with the Terraform resource itself (no app emission required),
@@ -107,13 +107,11 @@ resource "google_logging_metric" "unknown_sport_type" {
   description = "Strava sport_type values seen by apigateway/stravapipe that have no mapping in schemas/sports/sport_types.json. Each datapoint is one first-sighting WARNING; per-process dedup means the count tracks distinct unknown types observed (not raw activity count)."
 
   # Keyed on the structured `event` field, NOT the human-readable message — so a
-  # reworded message can't silently break this metric (the message is duplicated
-  # across two runtimes, doubling the drift risk). Both emitters set
-  # jsonPayload.event="unknown_sport_type": Go slog attr (apigateway
-  # config/sport_config.go unknownSportLogEvent), Python json_fields (stravapipe
-  # config/sport_config.py UNKNOWN_SPORT_LOG_EVENT). Each side pins it with a
-  # contract test. `severity=WARNING` + cloud_run_revision keep an unrelated
-  # emitter of the same event value from false-positiving.
+  # reworded message can't silently break this metric. apigateway sets
+  # jsonPayload.event="unknown_sport_type" via slog attr
+  # (config/sport_config.go unknownSportLogEvent), pinned by a contract test.
+  # `severity=WARNING` + cloud_run_revision keep an unrelated emitter of the
+  # same event value from false-positiving.
   filter = <<-EOT
     resource.type="cloud_run_revision"
     severity=WARNING

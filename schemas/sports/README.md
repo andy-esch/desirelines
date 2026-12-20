@@ -81,39 +81,38 @@ hours for time sports). In `chartIntervals`, the final catch-all bucket omits
 
 ## Consumers
 
-`just sync-schemas` copies the registry to the Go and Python packages. The web
+`just sync-schemas` copies the registry to `packages/apigateway/config/sport_types.json`. The web
 reads a compatible projection from `/v1/sports/config`: version `1.0`, with
-`stravaTypes` and `excludedTypes` derived from `mappings["strava.sport_type"]`.
+`stravaTypes` (effective `types` minus `excludedTypes`) and `excludedTypes` derived from `mappings["strava.sport_type"]`.
 Category metadata passes through unchanged. The internal registry is not served
 directly, so existing settings, map styles and cached clients keep their contract.
 An omitted mapping `excludedTypes` defaults to an empty array in the response.
 Optional metadata retains field presence, including an explicit empty
 `goalDefaults.chartIntervals` override.
 
-| Field | apigateway (Go) | stravapipe (Python) | web (TypeScript) |
-|-------|-----------------|---------------------|-------------------|
-| `mappings["strava.sport_type"].types` | Query filters, reverse categorization map; projects `stravaTypes` | Matches incoming activities via `matches()` | API `stravaTypes`: settings labels/search and map colors |
-| `mappings["strava.sport_type"].excludedTypes` | Projects `excludedTypes` | Used in `matches()` filtering | Retained in API contract |
-| `displayName` | Loaded | Loaded | Sport labels in UI |
-| `primaryMetric` | Loaded, passed through | Loaded | Metric selection |
-| `metrics` | Loaded | Loaded | Chart configuration |
-| `hasDistance` | Loaded, passed through | Loaded | — |
-| `hasElevation` | Loaded, passed through | Loaded | — |
-| `dangerPace` | Loaded, passed through | Loaded, ignored | Danger-zone rendering in charts |
-| `goalDefaults` | Loaded, passed through | Loaded, ignored | Per-sport goal tuning in `getMetricConfig` |
+| Field | apigateway (Go) | web (TypeScript) |
+|-------|-----------------|------------------|
+| `mappings["strava.sport_type"].types` | Query filters, reverse categorization map; projects `stravaTypes` | API `stravaTypes`: settings labels/search and map colors |
+| `mappings["strava.sport_type"].excludedTypes` | Filters `types` in forward/reverse categorization; projects `excludedTypes` | Retained in API contract |
+| `displayName` | Loaded | Sport labels in UI |
+| `primaryMetric` | Loaded, passed through | Metric selection |
+| `metrics` | Loaded | Chart configuration |
+| `hasDistance` | Loaded, passed through | — |
+| `hasElevation` | Loaded, passed through | — |
+| `dangerPace` | Loaded, passed through | Danger-zone rendering in charts |
+| `goalDefaults` | Loaded, passed through | Per-sport goal tuning in `getMetricConfig` |
 
-**Note:** The backend packages (`apigateway`, `stravapipe`) are synced automatically via `just sync-sport-config`. The web app reads this config from the public `/v1/sports/config` endpoint — there is no separate synced web fixture. The one remaining **manual-sync** surface is the demo data generator's `DEMO_SPORT_CONFIG` (`packages/web/src/constants/demoConfig.ts`), which still hard-codes per-sport metadata (Strava types, primary metric) and must be updated by hand when adding a sport.
+**Note:** `apigateway` is synced automatically via `just sync-sport-config`. The web app reads this config from the public `/v1/sports/config` endpoint — there is no separate synced web fixture. The one remaining **manual-sync** surface is the demo data generator's `DEMO_SPORT_CONFIG` (`packages/web/src/constants/demoConfig.ts`), which still hard-codes per-sport metadata (Strava types, primary metric) and must be updated by hand when adding a sport.
 
 `testdata/config-v1.json` freezes the pre-v2 public config for compatibility tests.
-Go compares the entire projected response and every forward/reverse mapping to it;
-Python checks all type memberships/exclusions and TypeScript validates the shared
-public contract. Keep this fixture independent of schema sync. Intentional future
-category or metadata changes must explicitly update the compatibility expectation.
+Go compares the entire projected response and every forward/reverse mapping to it,
+and TypeScript validates the shared public contract. Keep this fixture independent
+of schema sync. Intentional future category or metadata changes must explicitly
+update the compatibility expectation.
 
 ### Source files
 
 - **apigateway**: `config/sport_config.go`, `internal/sports/handler.go`
-- **stravapipe**: `stravapipe/config/sport_config.py`
 - **web**: `api/activities.ts` (type definition), `utils/sportConfig.ts` (field access)
 
 ## Unknown Sport Detection
@@ -129,12 +128,11 @@ that happens, the system has two layers of protection:
    satisfies the `min=1` schema validator — real Strava webhooks never
    send that value; the category is populated by the fallback path.
 
-2. **`Unknown Strava sport_type detected` log + alert** — Both
-   `apigateway` (Go) and `stravapipe` (Python) emit a structured `WARNING`
-   log the first time a process encounters an unmapped type, with the
-   value attached as `unmapped_sport_type`. The GCP log-based metric
-   `${project}_${env}_unknown_sport_type` counts these and the alert
-   `Strava sport_type detected with no registry mapping` pages on the
+2. **`Unknown Strava sport_type detected` log + alert** — `apigateway` (Go)
+   emits a structured `WARNING` log the first time a process encounters an
+   unmapped type, with the value attached as `unmapped_sport_type`. The GCP
+   log-based metric `${project}_${env}_unknown_sport_type` counts these and the
+   alert `Strava sport_type detected with no registry mapping` pages on the
    first occurrence.
 
 When the alert fires, follow the
