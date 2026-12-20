@@ -107,6 +107,23 @@ variable "enable_guarded_analytics_prod_job" {
   }
 }
 
+variable "route_activity_rows_to_guarded" {
+  description = "Route the dev dispatcher's protobuf activity rows to the guarded pull queue for rehearsal."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.route_activity_rows_to_guarded || var.environment == "dev"
+    error_message = "The guarded activity-row route is available only in dev until the production handoff is ready."
+  }
+
+  validation {
+    condition     = !var.route_activity_rows_to_guarded || var.app_config.dispatcher_activity_row_encoding == "proto"
+    error_message = "The guarded activity-row route requires dispatcher_activity_row_encoding = \"proto\"."
+  }
+}
+
 variable "stage_deletion_service_bigquery_table_grants" {
   description = "Limit deletion service Data Editor access to the three existing purge tables. Stage the direct grants before revoking dataset access."
   type        = bool
@@ -240,21 +257,13 @@ variable "app_config" {
     # staleness bug, settable via GitOps with no code change.
     dispatcher_allowlist_cache_ttl = optional(string, "5m")
     dispatcher_token_cache_ttl     = optional(string, "5m")
-    # Best-effort publish of activity rows to the BigQuery CDC topic — the only
-    # path by which activity rows reach BigQuery — and the kill switch for it:
-    # set false to stop publishing in place during an incident (GitOps apply, no
-    # code change). Safe to stop, because nothing reads BigQuery; the cost is a
-    # stale activities_live. Named as the mitigation in
-    # docs/runbooks/activity-row-publish-failing.md and dlq-activity-rows.md.
-    #
-    # Default off so a new environment does not publish before its topic and
-    # subscription exist — which means an environment that never sets it true
-    # publishes nothing, silently. The publish cannot fail a webhook.
+    # Enables best-effort activity-row publishing to the selected topic.
+    # The incident kill switch pauses analytics publishing while primary
+    # webhook delivery continues. See docs/runbooks/activity-row-publish-failing.md.
     dispatcher_activity_row_publish_enabled = optional(bool, false)
-    # Wire format for activity rows: "json" or "proto". Drives the dispatcher's
-    # ACTIVITY_ROW_ENCODING, whether the topic carries a protobuf schema, and
-    # whether the subscription maps by topic or table schema — they must agree,
-    # so they read one value.
+    # Wire format for activity rows. Native CDC uses this value for the
+    # producer, topic schema and subscription mapping. The guarded route
+    # requires "proto".
     dispatcher_activity_row_encoding = optional(string, "json")
   })
   default = {
