@@ -43,8 +43,13 @@ func newTestRouter(allowedOrigins []string, logger *slog.Logger) http.Handler {
 	return newTestRouterWithDB(nil, allowedOrigins, logger)
 }
 
-// newTestRouterWithDB creates a router with mock database for testing
+// newTestRouterWithDB creates a router with mock database and default test-user auth.
 func newTestRouterWithDB(activityRepo repository.ActivityRepository, allowedOrigins []string, logger *slog.Logger) http.Handler {
+	return newTestRouterWithAuth(activityRepo, &testutil.AuthMiddleware{UserID: "test-user"}, allowedOrigins, logger)
+}
+
+// newTestRouterWithAuth creates a router wired with the real handlers, CORS, and supplied auth middleware.
+func newTestRouterWithAuth(activityRepo repository.ActivityRepository, authMW server.AuthMiddleware, allowedOrigins []string, logger *slog.Logger) http.Handler {
 	// Load sport config for tests (uses embedded config)
 	sportConfig, err := config.NewSportConfig("")
 	if err != nil {
@@ -59,9 +64,6 @@ func newTestRouterWithDB(activityRepo repository.ActivityRepository, allowedOrig
 		panic(fmt.Sprintf("failed to create CORS handler for tests: %v", err))
 	}
 
-	// Create a mock auth middleware for testing
-	mockAuth := &testutil.AuthMiddleware{UserID: "test-user"}
-
 	// Create feature handlers. Zero retry backoff so failure-path tests don't
 	// pay the production retry pause; retry behavior is covered in
 	// internal/health/handler_test.go.
@@ -72,7 +74,7 @@ func newTestRouterWithDB(activityRepo repository.ActivityRepository, allowedOrig
 	// Configure and create router
 	routerCfg := server.RouterConfig{
 		CORSHandler:    corsHandler,
-		AuthMiddleware: mockAuth,
+		AuthMiddleware: authMW,
 	}
 
 	noopHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
@@ -90,6 +92,7 @@ func newTestRouterWithDB(activityRepo repository.ActivityRepository, allowedOrig
 		GetMetrics:         activitiesHandler.HandleMetrics,
 		GetSource:          activitiesHandler.HandleSource,
 		GetMapTile:         activitiesHandler.HandleMapTile,
+		GetMapTileJSON:     activitiesHandler.HandleMapTileJSON,
 		GetMapRegions:      activitiesHandler.HandleMapRegions,
 		GetMapDataset:      activitiesHandler.HandleMapDataset,
 		ListActivities:     activitiesHandler.HandleListActivities,

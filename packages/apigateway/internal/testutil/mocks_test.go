@@ -75,3 +75,18 @@ func TestAuthMiddleware(t *testing.T) {
 		}
 	})
 }
+
+func TestHeaderHasToken(t *testing.T) {
+	h := http.Header{}
+	h.Add("Vary", "Origin")
+	h.Add("Vary", "Accept-Encoding, Authorization")
+
+	for _, want := range []string{"origin", "Origin", "Authorization", "accept-encoding"} {
+		if !HeaderHasToken(h, "Vary", want) {
+			t.Errorf("HeaderHasToken(%q) = false, want true", want)
+		}
+	}
+	if HeaderHasToken(h, "Vary", "Cookie") {
+		t.Error("HeaderHasToken(Cookie) = true, want false")
+	}
+}

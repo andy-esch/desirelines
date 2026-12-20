@@ -73,7 +73,9 @@ in the [ownership handoff](../guides/deauthorization-cleanup.md).
   bound to a Secure, HttpOnly, SameSite=Lax, host-only `__session` cookie
 - Custom token delivered via URL fragment (never sent to server in logs or Referer headers)
 - Firestore allowlist checked during OAuth callback and protected API requests
-- `Cache-Control: private, no-store` on authenticated responses
+- `Cache-Control: no-store` by default on authenticated responses (including
+  auth rejections), with `Cache-Control: private, max-age=...` and
+  `Vary: Authorization` on immutable past-year activity and routes-map reads
 
 **Access control**:
 
