@@ -569,9 +569,10 @@ func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 	deps.firestoreClient = firestoreClient
 	log.Info("Firestore client initialized", "database", cfg.FirestoreDatabase)
 
-	var allowChecker allowlist.Checker = allowlist.NewFirestoreChecker(firestoreClient)
+	rawAllowChecker := allowlist.NewFirestoreChecker(firestoreClient)
+	var allowChecker allowlist.Checker = rawAllowChecker
 	if cfg.AllowlistCacheTTL > 0 {
-		allowChecker = allowlist.NewCachingChecker(allowChecker, cfg.AllowlistCacheTTL, 0)
+		allowChecker = allowlist.NewCachingChecker(rawAllowChecker, cfg.AllowlistCacheTTL, 0)
 	}
 	log.Info("API allowlist cache configured", "ttl", cfg.AllowlistCacheTTL)
 	authMiddleware, err := middleware.NewAuthMiddleware(authClient, allowChecker, log, authHist, accessHist, tracer)
@@ -580,7 +581,9 @@ func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 	}
 	deps.authMiddleware = authMiddleware
 
-	authHandler, err := initAuthHandler(cfg, authClient, firestoreClient, allowChecker, log, oauthHist)
+	// Pass the uncached checker to the OAuth callback handler: logins are
+	// infrequent and must never observe a stale positive allowlist cache entry.
+	authHandler, err := initAuthHandler(cfg, authClient, firestoreClient, rawAllowChecker, log, oauthHist)
 	if err != nil {
 		return fmt.Errorf("failed to initialize auth handler: %w", err)
 	}
