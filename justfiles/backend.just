@@ -352,7 +352,7 @@ bq-shadow-rehearse: (_bq-rehearse 'scratch')
 # Run synthetic fixtures through the staged dev queue and scoped writer identity.
 bq-guarded-dev-rehearse: (_bq-rehearse 'staged')
 
-# Verify the frozen analytics copy and its proposed ordering seed.
+# Verify the frozen analytics copy, ordering seed and live connection bindings.
 bq-guarded-cutover-check evidence environment='dev' dataset='desirelines':
     PYTHONPATH="$PWD/scripts" uv run --directory packages/stravapipe --frozen \
         python -m ops.analytics_shadow.cutover {{quote(absolute_path(evidence))}} \
