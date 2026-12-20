@@ -1,7 +1,9 @@
 """Read the active Strava bindings from the sealed connection registry."""
 
-from google.api_core.datetime_helpers import DatetimeWithNanoseconds
+from typing import cast
+
 from google.cloud import firestore_v1
+from google.protobuf.timestamp_pb2 import Timestamp
 
 from stravapipe.adapters.firestore.activity_connection import (
     LOOKUPS_COLLECTION,
@@ -20,7 +22,8 @@ def read_registry_bindings(
     client: firestore_v1.Client, sealed_control_update_time: str
 ) -> frozenset[ActivityOwner]:
     """Read control, active pairs and cleanup markers in one read-only snapshot."""
-    expected_seal = DatetimeWithNanoseconds.from_rfc3339(sealed_control_update_time)
+    expected_seal = Timestamp()
+    expected_seal.FromJsonString(sealed_control_update_time)
     resolver = ConnectionResolver(client)
 
     @firestore_v1.transactional
@@ -33,7 +36,7 @@ def read_registry_bindings(
             state.get("frozen") is not True
             or state.get("rollback_allowed") is not False
             or control.update_time is None
-            or control.update_time.timestamp_pb() != expected_seal.timestamp_pb()
+            or control.update_time.timestamp_pb() != expected_seal
         ):
             raise ValueError("live registry control differs from the reviewed seal")
 
@@ -56,4 +59,4 @@ def read_registry_bindings(
                 "the registry contains an unresolved Strava binding"
             ) from exc
 
-    return read(client.transaction(read_only=True))
+    return cast(frozenset[ActivityOwner], read(client.transaction(read_only=True)))

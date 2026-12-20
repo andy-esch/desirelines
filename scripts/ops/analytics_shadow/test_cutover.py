@@ -1,8 +1,9 @@
 from datetime import UTC, datetime, timedelta
 import json
+from typing import TypedDict
 from unittest.mock import Mock, call
 
-from ops.analytics_shadow.cutover import read_evidence, verify
+from ops.analytics_shadow.cutover import Evidence, read_evidence, verify
 import pytest
 
 from stravapipe.domain.ownership import ActivityOwner
@@ -139,7 +140,15 @@ def test_renamed_direct_subscription_stops_before_bigquery(table: str) -> None:
     clients.db.get_table.assert_not_called()
 
 
-def frozen_clients(evidence):
+class GateReport(TypedDict):
+    source_watermark: datetime
+    copy_watermark: datetime | None
+    applied_row_differences: int
+    captured_owner_differences: int
+    binding_checks: dict[str, int]
+
+
+def frozen_clients(evidence: Evidence) -> tuple[Mock, GateReport]:
     clients = Mock()
     clients.db.project = PROJECT
     clients.pubsub.request.return_value = {}
@@ -148,9 +157,11 @@ def frozen_clients(evidence):
     table.table_constraints.primary_key.columns = ["id"]
     job = clients.db.query.return_value
     job.job_id = "sample-job"
-    report = {
+    report: GateReport = {
         "source_watermark": evidence.native_apply_watermark,
         "copy_watermark": None,
+        "applied_row_differences": 0,
+        "captured_owner_differences": 0,
         "binding_checks": {
             "connection_seed_differences": 0,
             "duplicate_connection_subjects": 0,
@@ -280,7 +291,9 @@ def test_live_gate_rejects_captured_activity_owned_by_another_copied_subject() -
         frozenset({ActivityOwner(OWNER.uid, OWNER.subject, "2026-12-02T00:00:00Z")}),
     ],
 )
-def test_live_gate_rejects_unresolved_pending_receipts(registry) -> None:
+def test_live_gate_rejects_unresolved_pending_receipts(
+    registry: frozenset[ActivityOwner],
+) -> None:
     evidence = read_evidence(capture(receipt("DELETE", 2, "pending")), NOW)
     clients, _ = frozen_clients(evidence)
 
