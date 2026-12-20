@@ -71,6 +71,12 @@ locals {
     ? [var.slack_notification_channel_id]
     : []
   )
+
+  # Reminder cadence for open incidents on the critical (🚨) policies. A policy
+  # otherwise notifies once when an incident opens and then stays quiet for as
+  # long as it remains open. Give any new 🚨 policy the same
+  # notification_channel_strategy block in its alert_strategy.
+  critical_renotify_interval = "86400s"
 }
 
 # ============================================================================
