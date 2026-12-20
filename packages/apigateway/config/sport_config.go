@@ -35,7 +35,7 @@ import (
 // activities visible in the UI ("Other") instead of silently dropping them.
 //
 // Operators are alerted via the "Unknown Strava sport_type detected" log-based
-// metric (see terraform/modules/desirelines/alerts.tf). When the alert fires,
+// metric (see terraform/modules/desirelines/monitoring.tf). When the alert fires,
 // add the upstream sport to schemas/sports/sport_types.json so it lands in its
 // proper category.
 const UnknownSportCategory = "other"
@@ -286,7 +286,7 @@ func NewSportConfig(configPath string) (*SportConfig, error) {
 		}
 		response.SportCategories[categoryName] = sportCategoryResponse{
 			SportMetadata: category.SportMetadata,
-			StravaTypes:   mapping.Types,
+			StravaTypes:   effectiveTypes[categoryName],
 			ExcludedTypes: excludedTypes,
 		}
 	}

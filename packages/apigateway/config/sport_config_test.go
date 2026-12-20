@@ -207,6 +207,9 @@ func TestExcludedTypes_FallsBackToOtherAndPreservesPublicProjection(t *testing.T
 	if got := cfg.GetStravaTypes("cycling"); !slices.Equal(got, []string{"Ride"}) {
 		t.Errorf("GetStravaTypes(cycling) = %v, want [Ride]", got)
 	}
+	if got := cfg.GetStravaTypes("nonexistent"); got != nil {
+		t.Errorf("GetStravaTypes(nonexistent) = %v, want nil", got)
+	}
 	if got := cfg.GetCategoryForStravaType("Ride"); got != "cycling" {
 		t.Errorf("GetCategoryForStravaType(Ride) = %q, want cycling", got)
 	}
@@ -214,10 +217,15 @@ func TestExcludedTypes_FallsBackToOtherAndPreservesPublicProjection(t *testing.T
 		t.Errorf("GetCategoryForStravaType(EBikeRide) = %q, want %q", got, UnknownSportCategory)
 	}
 
-	// Public /v1/sports/config projection retains raw types and excludedTypes.
+	// Public /v1/sports/config projection exposes effective stravaTypes (so web
+	// map styling never assigns an excluded type to this category) while retaining
+	// excludedTypes in the API contract.
 	var pub sportConfigResponse
 	if err = json.Unmarshal(cfg.APIJSON(), &pub); err != nil {
 		t.Fatalf("unmarshal APIJSON: %v", err)
+	}
+	if !slices.Equal(pub.SportCategories["cycling"].StravaTypes, []string{"Ride"}) {
+		t.Errorf("APIJSON stravaTypes = %v, want [Ride]", pub.SportCategories["cycling"].StravaTypes)
 	}
 	if !slices.Equal(pub.SportCategories["cycling"].ExcludedTypes, []string{"EBikeRide"}) {
 		t.Errorf("APIJSON excludedTypes = %v, want [EBikeRide]", pub.SportCategories["cycling"].ExcludedTypes)
@@ -260,6 +268,17 @@ func TestExcludedTypes_ClaimedByAnotherCategoryWithoutCollision(t *testing.T) {
 	}
 	if got := cfg.GetCategoryForStravaType("EBikeRide"); got != "ebike" {
 		t.Errorf("GetCategoryForStravaType(EBikeRide) = %q, want ebike", got)
+	}
+
+	var pub sportConfigResponse
+	if err = json.Unmarshal(cfg.APIJSON(), &pub); err != nil {
+		t.Fatalf("unmarshal APIJSON: %v", err)
+	}
+	if !slices.Equal(pub.SportCategories["cycling"].StravaTypes, []string{"Ride"}) {
+		t.Errorf("APIJSON cycling.stravaTypes = %v, want [Ride]", pub.SportCategories["cycling"].StravaTypes)
+	}
+	if !slices.Equal(pub.SportCategories["ebike"].StravaTypes, []string{"EBikeRide"}) {
+		t.Errorf("APIJSON ebike.stravaTypes = %v, want [EBikeRide]", pub.SportCategories["ebike"].StravaTypes)
 	}
 }
 

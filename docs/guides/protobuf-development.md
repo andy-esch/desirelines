@@ -61,7 +61,6 @@ packages/
 │   └── types/generated/*.pb.go     # Generated
 ├── stravapipe/
 │   └── src/stravapipe/
-│       ├── config/sport_types.json # Copy (synced)
 │       └── types/generated/*_pb2.py # Generated
 └── web/
     └── src/types/generated/*.ts     # Generated

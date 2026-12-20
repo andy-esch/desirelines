@@ -234,7 +234,7 @@ All proto files live in `schemas/proto/desirelines/` and are the source of truth
 
 | File | Used By | Purpose |
 |------|---------|---------|
-| `schemas/sports/sport_types.json` | apigateway, stravapipe, web (via API) | Canonical sport category registry |
+| `schemas/sports/sport_types.json` | apigateway, web (via API) | Canonical sport category registry |
 
 ### Shared Go Library
 
