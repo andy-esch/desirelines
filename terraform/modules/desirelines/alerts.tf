@@ -84,6 +84,13 @@ resource "google_monitoring_alert_policy" "dlq_deletion_service" {
 
   alert_strategy {
     auto_close = "1800s" # Auto-resolve after 30 minutes of no messages
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
   }
 }
 
@@ -135,6 +142,13 @@ resource "google_monitoring_alert_policy" "dlq_postgres_writer" {
 
   alert_strategy {
     auto_close = "1800s" # Auto-resolve after 30 minutes of no messages
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
   }
 }
 
@@ -483,6 +497,13 @@ resource "google_monitoring_alert_policy" "service_5xx_errors" {
 
   alert_strategy {
     auto_close = "3600s" # Auto-resolve after 1 hour
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
   }
 }
 
@@ -912,6 +933,13 @@ resource "google_monitoring_alert_policy" "webhook_events_absent" {
     # policy re-evaluates, creating notification churn. 7 days gives ample
     # investigation time without manufacturing a fake "resolved" state.
     auto_close = "604800s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
   }
 }
 
@@ -999,6 +1027,13 @@ resource "google_monitoring_alert_policy" "webhook_owner_check_orphan" {
 
   alert_strategy {
     auto_close = "3600s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
   }
 }
 
@@ -1122,6 +1157,13 @@ resource "google_monitoring_alert_policy" "dlq_activity_rows" {
 
   alert_strategy {
     auto_close = "1800s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
   }
 }
 

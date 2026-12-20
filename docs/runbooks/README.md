@@ -2,7 +2,9 @@
 
 When a Desirelines alert fires (email + Slack), find the matching runbook below.
 Severity buckets match the `**SEVERITY**` prefix in each alert's
-`documentation.content`.
+`documentation.content`. Alerts whose name starts with 🚨 notify again every
+24 hours while their incident stays open, so an unresolved incident keeps
+coming back until it closes.
 
 Each runbook follows the same shape: **Symptom** (what fired), **First place to
 look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.

@@ -133,6 +133,13 @@ resource "google_monitoring_alert_policy" "apigateway_uptime" {
 
   alert_strategy {
     auto_close = "3600s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
   }
 }
 
@@ -180,5 +187,12 @@ resource "google_monitoring_alert_policy" "frontend_uptime" {
 
   alert_strategy {
     auto_close = "3600s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
   }
 }
