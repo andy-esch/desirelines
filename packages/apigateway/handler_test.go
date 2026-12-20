@@ -18,6 +18,7 @@ import (
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/health"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/server"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/sports"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/synthetic"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
 	"github.com/andy-esch/desirelines/packages/apigateway/pkg/cors"
 	"github.com/andy-esch/desirelines/packages/apigateway/pkg/validate"
@@ -50,6 +51,12 @@ func newTestRouterWithDB(activityRepo repository.ActivityRepository, allowedOrig
 
 // newTestRouterWithAuth creates a router wired with the real handlers, CORS, and supplied auth middleware.
 func newTestRouterWithAuth(activityRepo repository.ActivityRepository, authMW server.AuthMiddleware, allowedOrigins []string, logger *slog.Logger) http.Handler {
+	return newTestRouterWithSynthetic(activityRepo, authMW, allowedOrigins, false, logger)
+}
+
+// newTestRouterWithSynthetic creates a chi.Router wired with the real handlers, CORS, auth middleware,
+// and optional dev-only synthetic fault route.
+func newTestRouterWithSynthetic(activityRepo repository.ActivityRepository, authMW server.AuthMiddleware, allowedOrigins []string, enableSynthetic bool, logger *slog.Logger) chi.Router {
 	// Load sport config for tests (uses embedded config)
 	sportConfig, err := config.NewSportConfig("")
 	if err != nil {
@@ -70,11 +77,13 @@ func newTestRouterWithAuth(activityRepo repository.ActivityRepository, authMW se
 	healthHandler := health.NewHandlerWithOptions(activityRepo, logger, health.DefaultHealthCheckTimeout, 0)
 	sportsHandler := sports.NewHandler(logger, sportConfig)
 	activitiesHandler := activities.NewHandler(activityRepo, sportConfig, logger)
+	syntheticHandler := synthetic.NewHandler(logger)
 
 	// Configure and create router
 	routerCfg := server.RouterConfig{
-		CORSHandler:    corsHandler,
-		AuthMiddleware: authMW,
+		CORSHandler:           corsHandler,
+		AuthMiddleware:        authMW,
+		EnableSyntheticFaults: enableSynthetic,
 	}
 
 	noopHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
@@ -98,6 +107,7 @@ func newTestRouterWithAuth(activityRepo repository.ActivityRepository, authMW se
 		ListActivities:     activitiesHandler.HandleListActivities,
 		GetActivitySummary: activitiesHandler.HandleActivitySummary,
 		GetActivityByID:    activitiesHandler.HandleGetActivity,
+		SyntheticFault:     syntheticHandler.Fault,
 	}
 
 	return server.NewRouter(routerCfg, publicRoutes, authRoutes, logger)

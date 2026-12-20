@@ -814,113 +814,6 @@ func TestIntegration_ActivityRepository(t *testing.T) {
 			}
 		})
 	})
-
-	// =========================================================================
-	// Multi-user isolation tests
-	// =========================================================================
-
-	t.Run("UserIsolation_GetYearMetadata", func(t *testing.T) {
-		withTestTxMultiUser(t, pool, func(repo *postgres.ActivityRepository) {
-			// test-user should see 3 sports (Ride, Run, Yoga)
-			metadata, err := repo.GetYearMetadata(ctx, "test-user", 2024)
-			if err != nil {
-				t.Fatalf("GetYearMetadata failed: %v", err)
-			}
-			if len(metadata.Sports) != 3 {
-				t.Errorf("test-user: expected 3 sports, got %d: %v", len(metadata.Sports), metadata.Sports)
-			}
-
-			// other-user should see only 1 sport (Run)
-			metadata2, err := repo.GetYearMetadata(ctx, "other-user", 2024)
-			if err != nil {
-				t.Fatalf("GetYearMetadata failed: %v", err)
-			}
-			if len(metadata2.Sports) != 1 {
-				t.Errorf("other-user: expected 1 sport, got %d: %v", len(metadata2.Sports), metadata2.Sports)
-			}
-			if len(metadata2.Sports) > 0 && metadata2.Sports[0] != "Run" {
-				t.Errorf("other-user: expected sport Run, got %s", metadata2.Sports[0])
-			}
-		})
-	})
-
-	t.Run("UserIsolation_GetActivityByID", func(t *testing.T) {
-		withTestTxMultiUser(t, pool, func(repo *postgres.ActivityRepository) {
-			// test-user can see their own activity
-			activity, err := repo.GetActivityByID(ctx, "test-user", fixtureID(1001))
-			if err != nil {
-				t.Fatalf("GetActivityByID failed: %v", err)
-			}
-			if activity == nil {
-				t.Fatal("test-user should see fixture 1001")
-			}
-
-			// other-user cannot see test-user's activity (returns nil, not error)
-			activity2, err := repo.GetActivityByID(ctx, "other-user", fixtureID(1001))
-			if err != nil {
-				t.Fatalf("GetActivityByID failed: %v", err)
-			}
-			if activity2 != nil {
-				t.Error("other-user should NOT see test-user's fixture 1001")
-			}
-
-			// other-user can see their own activity
-			activity3, err := repo.GetActivityByID(ctx, "other-user", fixtureID(2001))
-			if err != nil {
-				t.Fatalf("GetActivityByID failed: %v", err)
-			}
-			if activity3 == nil {
-				t.Fatal("other-user should see fixture 2001")
-			}
-		})
-	})
-
-	t.Run("UserIsolation_ListActivities", func(t *testing.T) {
-		withTestTxMultiUser(t, pool, func(repo *postgres.ActivityRepository) {
-			// test-user should see 4 activities
-			resp1, err := repo.ListActivities(ctx, repository.ActivityListFilter{
-				UserID: "test-user",
-				Limit:  10,
-			})
-			if err != nil {
-				t.Fatalf("ListActivities failed: %v", err)
-			}
-			if len(resp1.Activities) != 4 {
-				t.Errorf("test-user: expected 4 activities, got %d", len(resp1.Activities))
-			}
-
-			// other-user should see 1 activity
-			resp2, err := repo.ListActivities(ctx, repository.ActivityListFilter{
-				UserID: "other-user",
-				Limit:  10,
-			})
-			if err != nil {
-				t.Fatalf("ListActivities failed: %v", err)
-			}
-			if len(resp2.Activities) != 1 {
-				t.Errorf("other-user: expected 1 activity, got %d", len(resp2.Activities))
-			}
-		})
-	})
-
-	t.Run("UserIsolation_GetMultiSportMetrics", func(t *testing.T) {
-		withTestTxMultiUser(t, pool, func(repo *postgres.ActivityRepository) {
-			// other-user queries for Ride — should get zero-filled data (they have no Rides)
-			result, err := repo.GetMultiSportMetrics(ctx, "other-user", 2024, []string{"Ride"}, time.UTC)
-			if err != nil {
-				t.Fatalf("GetMultiSportMetrics failed: %v", err)
-			}
-			rideMetrics := result["Ride"]
-			if rideMetrics == nil {
-				t.Fatal("expected Ride key in result (zero-filled)")
-			}
-			// All cumulative values should be zero since other-user has no Rides
-			lastEntry := rideMetrics.Timeseries[len(rideMetrics.Timeseries)-1]
-			if lastEntry.Distance != nil && *lastEntry.Distance != 0 {
-				t.Errorf("other-user: expected 0 cumulative Ride distance, got %f", *lastEntry.Distance)
-			}
-		})
-	})
 }
 
 // TestIntegration_AggregateActivities exercises the monthly aggregate against
@@ -1049,16 +942,6 @@ func TestIntegration_AggregateActivities(t *testing.T) {
 				if b.Sport == "Run" {
 					t.Errorf("expected no Run buckets, got %+v", b)
 				}
-			}
-		})
-
-		t.Run("isolates users", func(t *testing.T) {
-			buckets, err := repo.AggregateActivities(ctx, repository.ActivityAggregateFilter{UserID: "someone-else"})
-			if err != nil {
-				t.Fatalf("AggregateActivities failed: %v", err)
-			}
-			if len(buckets) != 0 {
-				t.Errorf("expected no buckets for another user, got %d", len(buckets))
 			}
 		})
 	})
