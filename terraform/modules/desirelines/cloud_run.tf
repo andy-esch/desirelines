@@ -162,11 +162,8 @@ resource "google_cloud_run_v2_service" "dispatcher" {
         value = var.app_config.dispatcher_token_cache_ttl
       }
 
-      # Best-effort publish of each activity as a BigQuery CDC row, alongside
-      # the primary activity_events publish. Also the kill switch for that path:
-      # set false to stop publishing in place during an incident (GitOps apply,
-      # no code change). The topic is always wired, so toggling costs one value.
-      # See bigquery_subscription.tf for what consumes the topic.
+      # Best-effort analytics publish alongside the primary activity event.
+      # The incident kill switch is independent of the selected topic.
       env {
         name  = "ACTIVITY_ROW_PUBLISH_ENABLED"
         value = tostring(var.app_config.dispatcher_activity_row_publish_enabled)
@@ -174,7 +171,7 @@ resource "google_cloud_run_v2_service" "dispatcher" {
 
       env {
         name  = "GCP_PUBSUB_ACTIVITY_ROWS_TOPIC"
-        value = google_pubsub_topic.activity_rows.name
+        value = var.route_activity_rows_to_guarded ? one(google_pubsub_topic.activity_rows_guarded[*].name) : google_pubsub_topic.activity_rows.name
       }
 
       env {
@@ -238,7 +235,9 @@ resource "google_cloud_run_v2_service" "dispatcher" {
   depends_on = [
     google_secret_manager_secret_iam_member.dispatcher_webhook_tokens,
     google_secret_manager_secret_iam_member.dispatcher_api_tokens,
-    google_project_iam_member.dispatcher_firestore
+    google_project_iam_member.dispatcher_firestore,
+    google_pubsub_subscription.activity_rows_guarded,
+    google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher
   ]
 }
 

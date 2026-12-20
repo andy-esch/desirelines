@@ -76,6 +76,7 @@ run "dev_preserves_deployed_schema" {
     condition = (
       google_pubsub_subscription.activities_live_writer.topic == google_pubsub_topic.activity_rows.name &&
       google_pubsub_topic_iam_member.dispatcher_activity_rows_publisher.topic == google_pubsub_topic.activity_rows.name &&
+      length(google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher) == 1 &&
       one([
         for env in google_cloud_run_v2_service.dispatcher.template[0].containers[0].env : env.value
         if env.name == "GCP_PUBSUB_ACTIVITY_ROWS_TOPIC"
@@ -154,6 +155,94 @@ run "dev_preserves_deployed_schema" {
     )
     error_message = "The operator must be able to impersonate the writer and publish to the guarded fixture topic."
   }
+}
+
+run "dev_routes_activity_rows_to_the_guarded_queue" {
+  command = plan
+  variables {
+    route_activity_rows_to_guarded = true
+    app_config = {
+      log_level                               = "INFO"
+      dispatcher_activity_row_encoding        = "proto"
+      dispatcher_activity_row_publish_enabled = true
+    }
+  }
+
+  override_resource {
+    target          = google_service_account.dispatcher
+    override_during = plan
+    values = {
+      email = "dispatcher@desirelines-test.iam.gserviceaccount.com"
+      name  = "projects/desirelines-test/serviceAccounts/dispatcher@desirelines-test.iam.gserviceaccount.com"
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      for name, value in {
+        GCP_PUBSUB_ACTIVITY_ROWS_TOPIC = google_pubsub_topic.activity_rows_guarded[0].name
+        ACTIVITY_ROW_ENCODING          = "proto"
+        ACTIVITY_ROW_PUBLISH_ENABLED   = "true"
+        } : one([
+          for env in google_cloud_run_v2_service.dispatcher.template[0].containers[0].env : env.value
+          if env.name == name
+      ]) == value
+    ])
+    error_message = "The dev dispatcher must publish protobuf activity rows to the guarded topic."
+  }
+
+  assert {
+    condition = (
+      google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher[0].topic == google_pubsub_topic.activity_rows_guarded[0].name &&
+      google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher[0].role == "roles/pubsub.publisher" &&
+      google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher[0].member == "serviceAccount:${google_service_account.dispatcher.email}" &&
+      google_pubsub_topic_iam_member.dispatcher_activity_rows_publisher.topic == google_pubsub_topic.activity_rows.name &&
+      google_pubsub_subscription.activities_live_writer.topic == google_pubsub_topic.activity_rows.name
+    )
+    error_message = "The dispatcher needs topic-scoped publisher access to both routes while the native sink remains attached to its own topic."
+  }
+}
+
+run "dev_can_select_the_guarded_route_without_enabling_publishing" {
+  command = plan
+  variables {
+    route_activity_rows_to_guarded = true
+  }
+
+  assert {
+    condition = alltrue([
+      for name, value in {
+        GCP_PUBSUB_ACTIVITY_ROWS_TOPIC = google_pubsub_topic.activity_rows_guarded[0].name
+        ACTIVITY_ROW_PUBLISH_ENABLED   = "false"
+        } : one([
+          for env in google_cloud_run_v2_service.dispatcher.template[0].containers[0].env : env.value
+          if env.name == name
+      ]) == value
+    ])
+    error_message = "Selecting the guarded route must preserve the default publishing-off setting."
+  }
+}
+
+run "dev_rejects_json_on_the_guarded_route" {
+  command = plan
+  variables {
+    route_activity_rows_to_guarded = true
+    app_config = {
+      log_level = "INFO"
+    }
+  }
+  expect_failures = [var.route_activity_rows_to_guarded]
+}
+
+run "prod_rejects_guarded_routing_during_staging" {
+  command = plan
+  variables {
+    environment                       = "prod"
+    enable_guarded_analytics_staging  = true
+    enable_guarded_analytics_prod_job = true
+    route_activity_rows_to_guarded    = true
+  }
+  expect_failures = [var.route_activity_rows_to_guarded]
 }
 
 run "prod_preserves_deployed_schema" {
@@ -255,9 +344,10 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
       google_pubsub_subscription_iam_member.guarded_analytics_subscriber[0].subscription == google_pubsub_subscription.activity_rows_guarded[0].name &&
       length(google_cloud_run_v2_job.guarded_analytics) == 0 &&
       length(google_service_account_iam_member.guarded_analytics_impersonation) == 0 &&
-      length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
+      length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0 &&
+      length(google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher) == 0
     )
-    error_message = "Production stages the writer identity. The job requires a separate opt-in, and fixture grants stay in dev."
+    error_message = "Production stages the writer identity. The job requires a separate opt-in, and rehearsal grants stay in dev."
   }
 }
 

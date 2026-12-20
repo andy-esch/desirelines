@@ -73,6 +73,22 @@ executions, an idle guarded queue, and native CDC delivery to `activities_live`.
 Keep the prod job idle until the cutover review verifies connection bindings,
 accounts for pending deliveries and holds, and passes the cutover gate below.
 
+## Rehearse the dispatcher route in dev
+
+Deploy the default native route first to stage the guarded publisher grant.
+Verify the grant, pull subscription and existing protobuf encoding before
+setting `route_activity_rows_to_guarded = true` in dev. With publishing off,
+verify the dispatcher revision serving all traffic targets the guarded topic.
+
+For a delivery rehearsal, start on the native route with publishing enabled.
+Use a dev webhook fixture with an active
+[connection binding](../../docs/guides/activity-connection-registry.md#activity-events-and-backfill).
+Create separate capture subscriptions on both topics before switching. Verify
+the fixture's publication and binding on the guarded topic. Keep publishing
+and both captures active while restoring native routing and draining in-flight
+guarded requests. Reconcile guarded deliveries and restore the prior publishing
+setting.
+
 ## Analytics cutover gate
 
 Drain and detach direct BigQuery subscriptions for the source and copy. Keep
