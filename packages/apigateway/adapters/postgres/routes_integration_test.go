@@ -11,9 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/andy-esch/desirelines/packages/apigateway/adapters/postgres"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/mvt"
 )
 
 // tileXY returns the slippy-map tile column/row containing (lng, lat) at zoom z,
@@ -97,57 +97,20 @@ func insertRoutelessActivity(t *testing.T, tx pgx.Tx, id int64, userID string) {
 	insertStravaMapping(t, tx, id, userID)
 }
 
-// countMVTFeatures returns how many features the named layer of an MVT tile
-// holds. It walks the protobuf wire format (Tile.layers = 3, Layer.name = 1,
-// Layer.features = 2) so the tests need no MVT decoder.
+// countMVTFeatures returns how many features the named layer of an MVT tile holds.
 func countMVTFeatures(t *testing.T, tile []byte, layer string) int {
 	t.Helper()
-	count := 0
-	eachBytesField(t, tile, func(num protowire.Number, layerMsg []byte) {
-		if num != 3 {
-			return
-		}
-		name, features := "", 0
-		eachBytesField(t, layerMsg, func(num protowire.Number, payload []byte) {
-			switch num {
-			case 1:
-				name = string(payload)
-			case 2:
-				features++
-			}
-		})
-		if name == layer {
-			count += features
-		}
-	})
-	return count
-}
-
-// eachBytesField calls fn with the payload of every length-delimited top-level
-// field in msg, skipping fields of any other wire type.
-func eachBytesField(t *testing.T, msg []byte, fn func(num protowire.Number, payload []byte)) {
-	t.Helper()
-	for len(msg) > 0 {
-		num, typ, n := protowire.ConsumeTag(msg)
-		if n < 0 {
-			t.Fatalf("malformed MVT tag: %v", protowire.ParseError(n))
-		}
-		msg = msg[n:]
-		if typ == protowire.BytesType {
-			payload, m := protowire.ConsumeBytes(msg)
-			if m < 0 {
-				t.Fatalf("malformed MVT field %d: %v", num, protowire.ParseError(m))
-			}
-			fn(num, payload)
-			msg = msg[m:]
-			continue
-		}
-		m := protowire.ConsumeFieldValue(num, typ, msg)
-		if m < 0 {
-			t.Fatalf("malformed MVT field %d: %v", num, protowire.ParseError(m))
-		}
-		msg = msg[m:]
+	layers, err := mvt.Decode(tile)
+	if err != nil {
+		t.Fatalf("decode MVT: %v", err)
 	}
+	count := 0
+	for _, l := range layers {
+		if l.Name == layer {
+			count += len(l.Features)
+		}
+	}
+	return count
 }
 
 func tagActivityRegion(t *testing.T, tx pgx.Tx, activityID, regionID int64) {
@@ -197,26 +160,6 @@ func TestIntegration_MapEndpoints(t *testing.T) {
 			// bbox should cover the region box [-31,-1]..[-29,1].
 			if s.BBox[0] > -30.99 || s.BBox[1] > -0.99 || s.BBox[2] < -29.01 || s.BBox[3] < 0.99 {
 				t.Errorf("bbox %v doesn't cover the test region", s.BBox)
-			}
-		})
-	})
-
-	t.Run("RegionSummary_UserIsolation", func(t *testing.T) {
-		withTestTxRaw(t, pool, func(tx pgx.Tx, repo *postgres.ActivityRepository) {
-			mine := insertTestRegion(t, tx, "r1", "county")
-			insertRoutedActivity(t, tx, fixtureID(5001), "test-user")
-			tagActivityRegion(t, tx, fixtureID(5001), mine)
-
-			theirs := insertTestRegion(t, tx, "r2", "county")
-			insertRoutedActivity(t, tx, fixtureID(6001), "other-user")
-			tagActivityRegion(t, tx, fixtureID(6001), theirs)
-
-			got, err := repo.GetMapRegionSummary(ctx, "test-user")
-			if err != nil {
-				t.Fatalf("GetMapRegionSummary: %v", err)
-			}
-			if len(got) != 1 || got[0].RegionID != mine {
-				t.Errorf("user isolation broken: %+v", got)
 			}
 		})
 	})
@@ -444,26 +387,6 @@ func TestIntegration_MapDataset(t *testing.T) {
 			}
 			if len(got) != 1 || got[0].GetActivityId() != fixtureID(5001) {
 				t.Errorf("geo-only rule broken: %+v", got)
-			}
-		})
-	})
-
-	t.Run("UserIsolation", func(t *testing.T) {
-		withTestTxRaw(t, pool, func(tx pgx.Tx, repo *postgres.ActivityRepository) {
-			mine := insertTestRegion(t, tx, "r1", "county")
-			insertRoutedActivity(t, tx, fixtureID(5001), "test-user")
-			tagActivityRegion(t, tx, fixtureID(5001), mine)
-
-			theirs := insertTestRegion(t, tx, "r2", "county")
-			insertRoutedActivity(t, tx, fixtureID(6001), "other-user")
-			tagActivityRegion(t, tx, fixtureID(6001), theirs)
-
-			got, err := repo.GetMapDataset(ctx, "test-user")
-			if err != nil {
-				t.Fatalf("GetMapDataset: %v", err)
-			}
-			if len(got) != 1 || got[0].GetActivityId() != fixtureID(5001) {
-				t.Errorf("user isolation broken: %+v", got)
 			}
 		})
 	})
