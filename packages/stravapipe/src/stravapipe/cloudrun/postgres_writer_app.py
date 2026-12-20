@@ -174,9 +174,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             unit="ms",
             description="PostgreSQL operation duration",
         )
+        # Named for this service: the dispatcher counts webhooks received as
+        # desirelines.io/webhook/events, and both languages export to the same
+        # metric namespace, so a shared name would merge the two stages into
+        # one metric and double-count every event.
         app.state.webhook_counter = meter.create_counter(
-            "desirelines.io/webhook/events",
-            description="Webhook events processed",
+            "desirelines.io/postgres_writer/events",
+            description="Webhook events processed by the postgres-writer",
         )
         # Out-of-order fence: incremented whenever a live UPDATE is dropped
         # because its event_time is older than the row's stored last_event_time

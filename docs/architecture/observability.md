@@ -268,28 +268,33 @@ Result: open a trace in Cloud Trace, click "Show logs", see all related log entr
 
 ## Metrics
 
-All custom OTel metrics use the `desirelines.io/` namespace. Where one lands
-in Cloud Monitoring depends on which language emits it, because the two use
-different exporters:
+All custom OTel metrics use the `desirelines.io/` namespace. Both languages
+export over OTLP to Google Cloud's telemetry endpoint (`telemetry.googleapis.com`):
+Go from [`provider.go`](../../packages/shared/otel/provider.go), Python from
+[`metrics.py`](../../packages/stravapipe/src/stravapipe/shared/metrics.py).
+Every metric lands the same way:
 
-| Emitted by | Exporter | Metric type | Resource | Label keys |
-|---|---|---|---|---|
-| Go (apigateway, dispatcher) | OTLP to `telemetry.googleapis.com` ([`provider.go`](../../packages/shared/otel/provider.go)) | `prometheus.googleapis.com/<name>/<kind>`, `<kind>` being `histogram`, `counter` or `gauge` | `prometheus_target`; `job` is the service | As written: `http.route` |
-| Python (postgres-writer, deletion-service) | Cloud Monitoring exporter ([`metrics.py`](../../packages/stravapipe/src/stravapipe/shared/metrics.py)) | `workload.googleapis.com/<name>` | `generic_task`; `job` is the service | Dots become underscores: `http_route` |
+| Metric type | Resource | Label keys |
+|---|---|---|
+| `prometheus.googleapis.com/<name>/<kind>`, `<kind>` being `histogram`, `counter` or `gauge` | `prometheus_target`; `job` is the service, `instance` the Cloud Run instance | As written, dots included: `http.route` |
 
-In PromQL, a Go metric is `{__name__="desirelines.io/http/request.duration_bucket"}`
-and a Python one is
-`{__name__="workload.googleapis.com/desirelines.io/webhook/end_to_end.duration_bucket", monitored_resource="generic_task"}`.
-In a filter (`condition_threshold`, dashboard charts) they are
-`metric.type="prometheus.googleapis.com/desirelines.io/strava/api.duration/histogram" AND resource.type="prometheus_target"`
-and `metric.type="workload.googleapis.com/desirelines.io/webhook/end_to_end.duration" AND resource.type="generic_task"`.
+In PromQL a metric is its name, with `_bucket`, `_sum` or `_count` on a
+histogram: `{__name__="desirelines.io/webhook/end_to_end.duration_bucket"}`.
+In a filter (`condition_threshold`, dashboard charts) it is
+`metric.type="prometheus.googleapis.com/desirelines.io/webhook/end_to_end.duration/histogram" AND resource.type="prometheus_target"`.
 
-**Check which language emits a metric before querying it.** Querying a Go
-metric by a `workload.googleapis.com/` name matches nothing, and an alert built
-that way can never fire. Metrics Explorer still lists `workload.googleapis.com/`
-descriptors for the Go metrics, left from an earlier Go exporter; they receive
-no data. **Don't use the legacy `custom.googleapis.com/...` prefix** either:
-it's empty under current SDK versions.
+Two services emitting the same name write one metric, told apart only by
+`job`. Give a new instrument a name no other service uses unless the two
+really measure the same thing: the postgres-writer counts its processed events
+as `postgres_writer/events` because the dispatcher's `webhook/events` counts
+webhooks received.
+
+**Don't query a `workload.googleapis.com/` type.** Metrics Explorer still
+lists `workload.googleapis.com/desirelines.io/...` descriptors from the earlier
+exporters (Go's until 2026-09, Python's until 2026-12); they receive no
+data, so a chart or alert on one reads nothing. **Don't use the legacy
+`custom.googleapis.com/...` prefix** either: it's empty under current SDK
+versions.
 
 Counters are cumulative, so a dashboard chart aligns them with `ALIGN_DELTA`
 (count per alignment period) or `ALIGN_RATE` (per second). `ALIGN_SUM` is
@@ -310,14 +315,15 @@ resolution for custom metrics).
 | `pubsub/publish.duration` | dispatcher | (per topic) | Publish latency |
 | `firestore/operation.duration` | dispatcher | (per op) | Firestore read/write latency |
 | `http/request.duration` | apigateway, dispatcher | `http.method`, `http.status_code`, `http.route` (chi route pattern, e.g. `/activities/{id}`) | Emitted by `gcplog.HTTPRequestLoggerWithMetrics` (`packages/shared/gcplog/middleware.go`) — **not** otelhttp, whose built-in HTTP server metrics are deliberately left unregistered ([`provider.go`](../../packages/shared/otel/provider.go)). **Excludes** probe paths `/health`+`/ready` (`!isProbePath`). Anchors apigateway availability/latency — see [SLO 4](../slo.md#slo-4--apigateway-availability). |
-| `http.server.request.duration` | postgres-writer, deletion-service | `http.request.method`, `http.response.status_code`, `http.route`, `error.type` | Emitted by FastAPI's built-in telemetry (`FASTAPI_TELEMETRY` in [`tracing.py`](../../packages/stravapipe/src/stravapipe/shared/tracing.py)) under OpenTelemetry's standard name and unit: **seconds**, with buckets matching the millisecond ones above ([`metrics.py`](../../packages/stravapipe/src/stravapipe/shared/metrics.py)). **Excludes** `/health` and `/ready` through its `exclude` hook, like `http/request.duration`. The two stay separate metrics: Go and Python export to different metric types (see the table above), so no single metric can cover all four services until Python exports over OTLP too. The Go histogram keeps its `desirelines.io/` name and milliseconds, like every other desirelines histogram and the alert thresholds tuned on it. |
+| `http.server.request.duration` | postgres-writer, deletion-service | `http.request.method`, `http.response.status_code`, `http.route`, `error.type` | Emitted by FastAPI's built-in telemetry (`FASTAPI_TELEMETRY` in [`tracing.py`](../../packages/stravapipe/src/stravapipe/shared/tracing.py)) under OpenTelemetry's standard name and unit: **seconds**, with buckets matching the millisecond ones above ([`metrics.py`](../../packages/stravapipe/src/stravapipe/shared/metrics.py)). **Excludes** `/health` and `/ready` through its `exclude` hook, like `http/request.duration`. The two are separate metrics because their names and units differ. The Go histogram keeps its `desirelines.io/` name and milliseconds, like every other desirelines histogram and the alert thresholds tuned on it. |
 | `webhook/end_to_end.duration` | postgres-writer | `aspect_type=create\|update\|delete` | End-to-end webhook freshness from dispatcher receive to postgres row visible/updated/removed. Anchors [SLO 3](../slo.md#slo-3--webhook-ingest-latency-data-freshness). Emitted only on success paths (new insert, metadata updated, row deleted) so skips and DLQ don't pollute the latency distribution. |
 
 ### Counters
 
 | Metric | Service | Labels | Notes |
 |---|---|---|---|
-| `webhook/events` | dispatcher, postgres-writer | `aspect_type`, `object_type` | Webhook events processed |
+| `webhook/events` | dispatcher | `aspect_type`, `object_type` | Webhooks received from Strava. The `webhook_events_absent` alert reads it. |
+| `postgres_writer/events` | postgres-writer | `aspect_type`, `object_type` | Webhook events the postgres-writer processed |
 | `webhook/owner_check` | dispatcher | `result=allowed\|stray\|orphan\|error` | Allowlist outcomes |
 | `ratelimit/rejected` | apigateway, dispatcher | `reason=over_limit\|map_full`, `limiter=default\|auth\|tile\|dispatcher` | Requests rejected (429) by the per-IP rate limiter. `over_limit` = the IP's token bucket is empty; `map_full` = the per-IP client map is at `MaxClients`. Rejections short-circuit before `HTTPRequestLoggerWithMetrics`, so this counter (not the request-duration histogram) is the app-level signal for rate-limiting. |
 

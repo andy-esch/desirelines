@@ -827,18 +827,21 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
           }
         },
 
-        # Webhook Events Counter - Row 62
+        # Webhook Events Processed - Row 62
+        # The postgres-writer's count of events it processed. The dispatcher's
+        # count of webhooks received is desirelines.io/webhook/events, which
+        # the webhook_events_absent alert reads.
         {
           yPos   = 62
           width  = 12
           height = 4
           widget = {
-            title = "Webhook Events (per minute)"
+            title = "Webhook Events Processed (per minute)"
             xyChart = {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/events\" AND resource.type=\"generic_task\""
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/postgres_writer/events/counter\" AND resource.type=\"prometheus_target\""
                     aggregation = {
                       alignmentPeriod    = "60s"
                       perSeriesAligner   = "ALIGN_DELTA"
@@ -1032,7 +1035,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/postgres/operation.duration\" AND resource.type=\"generic_task\""
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/postgres/operation.duration/histogram\" AND resource.type=\"prometheus_target\""
                     aggregation = {
                       alignmentPeriod    = "60s"
                       perSeriesAligner   = "ALIGN_DELTA"
@@ -1072,7 +1075,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
               dataSets = [{
                 timeSeriesQuery = {
                   timeSeriesFilter = {
-                    filter = "metric.type=\"workload.googleapis.com/desirelines.io/webhook/end_to_end.duration\" AND resource.type=\"generic_task\""
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/end_to_end.duration/histogram\" AND resource.type=\"prometheus_target\""
                     aggregation = {
                       alignmentPeriod    = "60s"
                       perSeriesAligner   = "ALIGN_DELTA"

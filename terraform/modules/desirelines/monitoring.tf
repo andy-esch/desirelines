@@ -17,14 +17,15 @@
 #   - Notification channels (email + Slack composite locals)
 #   - Top-level outputs (dashboard URL + alert policy IDs)
 #
-# Custom OTel metrics land under a type that depends on the emitting language:
-# Go's as `prometheus.googleapis.com/desirelines.io/<name>/<kind>` on
-# `prometheus_target`, Python's as `workload.googleapis.com/desirelines.io/<name>`
-# on `generic_task`. A Go metric queried by its workload name matches nothing.
-# See "Metrics" in docs/architecture/observability.md.
+# Custom OTel metrics from both languages land as
+# `prometheus.googleapis.com/desirelines.io/<name>/<kind>` on
+# `prometheus_target`, with `job` set to the service. The
+# `workload.googleapis.com/desirelines.io/...` types left in Metrics Explorer
+# receive no data, and a query on one matches nothing. See "Metrics" in
+# docs/architecture/observability.md.
 #
-# PromQL sees metric labels on both types under their attribute names
-# (`operation`, not `metric_operation`). Grouping by a label that doesn't exist
+# PromQL sees metric labels under their attribute names (`operation`, not
+# `metric_operation`). Grouping by a label that doesn't exist
 # raises no error: `sum by (le, <missing>)` collapses every series into one, so
 # a per-operation alert silently becomes an all-operations alert. Before
 # relying on a new grouping, run the query in Metrics Explorer and check that

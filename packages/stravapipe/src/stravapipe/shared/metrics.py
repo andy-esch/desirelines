@@ -1,8 +1,8 @@
 """OpenTelemetry metrics setup for Cloud Run Python services.
 
-Provides setup_metrics() for initializing a MeterProvider with GCP Cloud
-Monitoring exporter, and record_duration() context manager for timing
-adapter calls.
+Provides setup_metrics() for initializing a MeterProvider that exports over
+OTLP to Google Cloud's telemetry endpoint, as the Go services do, and
+record_duration() context manager for timing adapter calls.
 
 Graceful degradation: if OTel setup fails, the meter returns no-op
 instruments and services continue without metrics.
@@ -21,7 +21,10 @@ from opentelemetry.metrics import (
     set_meter_provider,
 )
 from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.sdk.metrics.export import (
+    MetricExporter,
+    PeriodicExportingMetricReader,
+)
 from opentelemetry.sdk.metrics.view import (
     DropAggregation,
     ExplicitBucketHistogramAggregation,
@@ -35,6 +38,18 @@ logger = get_logger(__name__)
 
 # Export interval matching Cloud Monitoring's minimum resolution
 _EXPORT_INTERVAL_MS = 60_000
+
+# Google Cloud's OTLP ingestion endpoint, the one the Go services export to.
+# Metrics land as prometheus.googleapis.com/<name>/<kind> on prometheus_target,
+# with dots in metric names and label keys kept as written.
+_GCP_TELEMETRY_ENDPOINT = "https://telemetry.googleapis.com:443"
+
+# User Application Default Credentials (a local gcloud login) need this scope;
+# a Cloud Run service account works with or without it.
+_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+
+# The telemetry endpoint accepts at most 200 points per export request.
+_MAX_EXPORT_BATCH_SIZE = 200
 
 # Extended histogram buckets for `*.duration` metrics. The OTel default tops out
 # at 10s, which clipped webhook/end_to_end.duration (CREATE freshness runs past
@@ -88,22 +103,16 @@ def _report_duration_metric_failure(phase: str, error: Exception) -> None:
 def _metric_views() -> list[View]:
     """MeterProvider views. Extracted from setup_metrics for testability."""
     return [
-        # Drop OTel SDK self-monitoring metrics (otel.sdk.processor.span.*).
-        # They're emitted by BatchSpanProcessor in opentelemetry-sdk >= 1.41,
-        # and Cloud Monitoring's create_metric_descriptor times out on them
-        # without adding actionable observability for our use case.
+        # Drop OTel SDK self-monitoring metrics (otel.sdk.processor.span.*),
+        # which BatchSpanProcessor emits in opentelemetry-sdk >= 1.41. Nothing
+        # reads them, and every series costs ingestion.
         View(meter_name="opentelemetry-sdk", aggregation=DropAggregation()),
-        # Drop the SQLAlchemy connection-pool metrics (db.client.connections.*).
-        # SQLAlchemyInstrumentor (shared/tracing.py) auto-emits these against
-        # our generic_task resource, but Cloud Monitoring rejects the export
-        # every interval with INVALID_ARGUMENT ("One or more TimeSeries could
-        # not be written: timeSeries[0,1] ... written more frequently than the
-        # maximum sampling period") — the idle/used series collide on identical
-        # resource+label identity. The rejected write produces a noisy gRPC
-        # traceback per export and yields zero usable pool observability (the
-        # points never land). Wildcard so sibling pool metrics can't silently
-        # re-introduce the same noise. Same rationale as the opentelemetry-sdk
-        # drop above: a low-value auto-metric Cloud Monitoring chokes on.
+        # Drop the SQLAlchemy connection-pool metrics (db.client.connections.*)
+        # that SQLAlchemyInstrumentor (shared/tracing.py) emits. Nothing reads
+        # them, and their idle and used series have collided on one identity
+        # before, failing every export with "written more frequently than the
+        # maximum sampling period". Wildcard so sibling pool metrics stay out
+        # too. Remove this drop only with a chart or alert that needs them.
         View(instrument_name="db.client.connections.*", aggregation=DropAggregation()),
         # Resolve every desirelines `*.duration` histogram past the 10s default
         # ceiling (see _EXTENDED_DURATION_BUCKETS). Scoped to our meter because
@@ -143,13 +152,33 @@ def _merge_service_name(base: Resource, service_name: str) -> Resource:
     return base.merge(Resource.create({"service.name": service_name}))
 
 
+def _project_attributes() -> dict[str, str]:
+    """``gcp.project_id`` and ``cloud.account.id`` from the project env vars.
+
+    Mirrors the Go provider (``setup`` in packages/shared/otel/provider.go),
+    which names the project on the resource from ``GCP_PROJECT_ID``, falling
+    back to ``GOOGLE_CLOUD_PROJECT``, instead of leaving it to the credentials.
+    """
+    project_id = os.environ.get("GCP_PROJECT_ID") or os.environ.get(
+        "GOOGLE_CLOUD_PROJECT"
+    )
+    if not project_id:
+        return {}
+    return {"gcp.project_id": project_id, "cloud.account.id": project_id}
+
+
 def build_gcp_resource(service_name: str) -> Resource:
     """Build the OTel ``Resource`` for a GCP Cloud Run service.
 
-    Detects GCP environment attributes and merges an explicit ``service.name``
-    that wins on conflict (see ``_merge_service_name``). Shared by
-    ``setup_metrics`` here and ``setup_tracing`` in tracing.py so both
-    providers report the same resource.
+    Detects GCP environment attributes, then merges the project attributes
+    (see ``_project_attributes``) and an explicit ``service.name``, which win
+    on conflict (see ``_merge_service_name``). Shared by ``setup_metrics`` here
+    and ``setup_tracing`` in tracing.py so both providers report the same
+    resource.
+
+    On Cloud Run the detector supplies ``faas.instance`` and ``cloud.region``,
+    which the telemetry endpoint maps to ``prometheus_target``'s required
+    ``instance`` and ``location`` labels; ``service.name`` becomes ``job``.
 
     The GCP detector import is deferred to keep the dependency optional; an
     ImportError propagates to the caller's setup ``try/except`` → no-op provider.
@@ -158,11 +187,60 @@ def build_gcp_resource(service_name: str) -> Resource:
         GoogleCloudResourceDetector,
     )
 
-    return _merge_service_name(GoogleCloudResourceDetector().detect(), service_name)
+    detected = (
+        GoogleCloudResourceDetector()
+        .detect()
+        .merge(Resource.create(_project_attributes()))
+    )
+    return _merge_service_name(detected, service_name)
+
+
+def _metric_exporter() -> MetricExporter:
+    """Build the OTLP metric exporter, mirroring ``newMetricReader`` in
+    packages/shared/otel/provider.go.
+
+    When ``OTEL_EXPORTER_OTLP_ENDPOINT`` or ``OTEL_EXPORTER_OTLP_METRICS_ENDPOINT``
+    is set, the exporter takes its settings from the environment: point one at
+    a local Collector to inspect metrics. Otherwise it sends to Google Cloud's
+    telemetry endpoint with Application Default Credentials.
+
+    Imports are deferred like the rest of the optional OTel setup, so a missing
+    package sends ``setup_metrics`` down its no-op path.
+    """
+    from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import (  # noqa: PLC0415
+        OTLPMetricExporter,
+    )
+
+    if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") or os.environ.get(
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+    ):
+        return OTLPMetricExporter(max_export_batch_size=_MAX_EXPORT_BATCH_SIZE)
+
+    # The OTLP exporter supplies grpcio, and the google-cloud libraries supply
+    # google-auth.
+    import google.auth  # noqa: PLC0415  # pants: no-infer-dep
+    import google.auth.transport.grpc  # noqa: PLC0415  # pants: no-infer-dep
+    import google.auth.transport.requests  # noqa: PLC0415  # pants: no-infer-dep
+    import grpc  # noqa: PLC0415  # pants: no-infer-dep
+
+    credentials, _ = google.auth.default(scopes=[_CLOUD_PLATFORM_SCOPE])
+    # Refreshes the access token before it expires, on each export call.
+    auth_plugin = google.auth.transport.grpc.AuthMetadataPlugin(  # type: ignore[no-untyped-call]
+        credentials=credentials, request=google.auth.transport.requests.Request()
+    )
+    channel_credentials = grpc.composite_channel_credentials(
+        grpc.ssl_channel_credentials(), grpc.metadata_call_credentials(auth_plugin)
+    )
+    return OTLPMetricExporter(
+        endpoint=_GCP_TELEMETRY_ENDPOINT,
+        insecure=False,
+        credentials=channel_credentials,
+        max_export_batch_size=_MAX_EXPORT_BATCH_SIZE,
+    )
 
 
 def setup_metrics(service_name: str) -> Meter:
-    """Initialize OTel metrics with GCP Cloud Monitoring exporter.
+    """Initialize OTel metrics, exporting over OTLP (see ``_metric_exporter``).
 
     Returns a Meter for creating instruments. If ENABLE_OTEL_METRICS is not
     set to "true", or if initialization fails, returns a no-op meter.
@@ -174,19 +252,9 @@ def setup_metrics(service_name: str) -> Meter:
         return get_meter("desirelines.io")
 
     try:
-        # Deferred import: the GCP exporter is an optional runtime dep. Importing
-        # it lazily inside the feature-flagged branch keeps `setup_metrics` a
-        # no-op when the package isn't installed (e.g. local dev). The detector
-        # import is likewise deferred inside build_gcp_resource.
-        from opentelemetry.exporter.cloud_monitoring import (  # noqa: PLC0415
-            CloudMonitoringMetricsExporter,
-        )
-
         resource = build_gcp_resource(service_name)
-
-        exporter = CloudMonitoringMetricsExporter()
         reader = PeriodicExportingMetricReader(
-            exporter, export_interval_millis=_EXPORT_INTERVAL_MS
+            _metric_exporter(), export_interval_millis=_EXPORT_INTERVAL_MS
         )
 
         provider = MeterProvider(
