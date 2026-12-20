@@ -267,16 +267,23 @@ fi
 step "4. Metric label cardinality"
 # ---------------------------------------------------------------------------
 
-python3 - "$GCP_PROJECT_ID" <<'PY'
+# Each check prints "ok<TAB>message" or "bad<TAB>message", and the loop below
+# feeds those to ok/bad so this step counts toward the verdict like the others.
+# A failed query or a crash is a failure, never a silent pass.
+METRIC_RESULTS=$(
+  python3 - "$GCP_PROJECT_ID" <<'PY'
 import datetime, json, os, subprocess, sys, urllib.parse, urllib.request
 project = sys.argv[1]; cap = os.environ["CAP"]
 tok = subprocess.run(["gcloud","auth","print-access-token"],capture_output=True,text=True).stdout.strip()
 end = datetime.datetime.now(datetime.timezone.utc); start = end - datetime.timedelta(hours=1)
-GREEN, RED, OFF = "\033[32m✓\033[0m", "\033[31m✗\033[0m", ""
+
+def ok(message): print(f"ok\t{message}")
+def bad(message): print(f"bad\t{message}")
 
 # The dispatcher exports over OTLP: its metrics are prometheus.googleapis.com
 # types on prometheus_target, with label keys as written (http.route).
 def series(metric, kind):
+    """The metric's series from the last hour, or None if the query fails."""
     p = {"filter": f'metric.type="prometheus.googleapis.com/desirelines.io/{metric}/{kind}" AND resource.type="prometheus_target"',
          "interval.startTime": start.strftime('%Y-%m-%dT%H:%M:%SZ'),
          "interval.endTime": end.strftime('%Y-%m-%dT%H:%M:%SZ')}
@@ -284,27 +291,43 @@ def series(metric, kind):
     try:
         req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tok})
         return json.load(urllib.request.urlopen(req)).get("timeSeries", [])
-    except Exception:
-        return []
+    except Exception as e:
+        detail = f"HTTP {e.code}" if hasattr(e, "code") else type(e).__name__
+        bad(f"{metric} query failed ({detail}), so its check did not run")
+        return None
 
 ALLOWED = {"accepted", "rejected"}
-results = {s["metric"]["labels"].get("result") for s in series("webhook/callback_capability", "counter")} - {None}
-if not results:
-    print(f"  {RED} callback_capability has no data — probes never reached the counter")
-elif results <= ALLOWED:
-    print(f"  {GREEN} callback_capability result labels bounded: {sorted(results)}")
-else:
-    print(f"  {RED} callback_capability has unexpected labels: {sorted(results - ALLOWED)}")
+counter = series("webhook/callback_capability", "counter")
+if counter is not None:
+    results = {s["metric"]["labels"].get("result") for s in counter} - {None}
+    unexpected = results - ALLOWED
+    if not results:
+        bad("callback_capability has no data: probes never reached the counter")
+    elif any(cap in r for r in unexpected):
+        bad("callback_capability result label contains the capability")
+    elif unexpected:
+        bad(f"callback_capability has unexpected labels: {sorted(unexpected)}")
+    else:
+        ok(f"callback_capability result labels bounded: {sorted(results)}")
 
-routes = {s["metric"]["labels"].get("http.route") for s in series("http/request.duration", "histogram")} - {None}
-if not routes:
-    print(f"  {RED} http/request.duration has no data, so the route check did not run")
-elif any(cap in r for r in routes):
-    print(f"  {RED} http.route label contains the capability")
-else:
-    hooks = sorted(r for r in routes if "webhook" in r)
-    print(f"  {GREEN} http.route labels are templates: {hooks or '(no webhook route sampled yet)'}")
+histogram = series("http/request.duration", "histogram")
+if histogram is not None:
+    routes = {s["metric"]["labels"].get("http.route") for s in histogram} - {None}
+    if not routes:
+        bad("http/request.duration has no data, so the route check did not run")
+    elif any(cap in r for r in routes):
+        bad("http.route label contains the capability")
+    else:
+        hooks = sorted(r for r in routes if "webhook" in r)
+        ok(f"http.route labels are templates: {hooks or '(no webhook route sampled yet)'}")
 PY
+) || bad "metric label check exited early, so the results below may be incomplete"
+while IFS=$'\t' read -r verdict message; do
+  case "$verdict" in
+    ok) ok "$message" ;;
+    bad) bad "$message" ;;
+  esac
+done <<<"$METRIC_RESULTS"
 
 # ---------------------------------------------------------------------------
 step "Result"
