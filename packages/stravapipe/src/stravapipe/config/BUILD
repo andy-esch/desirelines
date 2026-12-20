@@ -1,5 +1,5 @@
 # Configuration resources
-# Include sport_types.json as a resource file so it's available at runtime
+# Keep sport_types.json owned as a resource target for schema sync parity
 resources(
     name="sport_config_json",
     sources=["sport_types.json"],
@@ -7,11 +7,4 @@ resources(
 
 python_sources(
     resolve="stravapipe",
-    overrides={
-        # sport_config.py loads sport_types.json via Path(__file__).parent
-        # Pants can't auto-infer this runtime file dependency
-        "sport_config.py": {
-            "dependencies": [":sport_config_json"],
-        },
-    },
 )

@@ -108,8 +108,6 @@ retains version `1.0`, deriving `stravaTypes` and `excludedTypes` from that mapp
 |-------|---------|------|------|
 | Canonical schema | schemas | JSON file (17 sport categories) | `schemas/sports/sport_types.json` |
 | Go config | apigateway | `config.SportConfig` / `config.SportCategory` | `packages/apigateway/config/sport_config.go` |
-| Python schema validation | stravapipe | `SportConfigModel` / `SportCategoryModel` | `packages/stravapipe/src/stravapipe/config/sport_config.py` |
-| Python runtime | stravapipe | `SportConfig` / `SportCategory` | `packages/stravapipe/src/stravapipe/config/sport_config.py` |
 | Frontend (API response) | web | `SportConfig` | `packages/web/src/api/activities.ts` |
 
 ### Cumulative Metrics

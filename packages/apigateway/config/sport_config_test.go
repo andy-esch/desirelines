@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -103,9 +104,8 @@ func TestListSports(t *testing.T) {
 	}
 }
 
-// TestExcludedTypesLoaded verifies that vocabulary exclusions are loaded from config.
-// Go retains exclusions for the compatible public response; its query membership
-// continues to use the existing positive type lists.
+// TestExcludedTypesLoaded verifies that vocabulary exclusions are loaded from config
+// and never belong to the excluding category's effective forward or reverse mappings.
 func TestExcludedTypesLoaded(t *testing.T) {
 	config, err := LoadSportConfig("sport_types.json")
 	if err != nil {
@@ -143,6 +143,143 @@ func TestExcludedTypesLoaded(t *testing.T) {
 
 	if len(running.Mappings[stravaSportTypeVocabulary].ExcludedTypes) != 0 {
 		t.Errorf("Expected running to have 0 excluded types, got %d", len(running.Mappings[stravaSportTypeVocabulary].ExcludedTypes))
+	}
+
+	// Forward/reverse invariant: no category's excludedTypes may appear in its
+	// own GetStravaTypes or reverse-map back to that category.
+	for catName := range config.data.SportCategories {
+		excluded := config.data.SportCategories[catName].Mappings[stravaSportTypeVocabulary].ExcludedTypes
+		effective := config.GetStravaTypes(catName)
+		for _, et := range excluded {
+			if slices.Contains(effective, et) {
+				t.Errorf("category %q GetStravaTypes still contains excluded type %q", catName, et)
+			}
+			if got := config.GetCategoryForStravaType(et); got == catName {
+				t.Errorf("excluded type %q reverse-mapped back to %q", et, catName)
+			}
+		}
+	}
+}
+
+func writeTestSportConfig(t *testing.T, data SportConfigData) string {
+	t.Helper()
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "sport_types.json")
+	if err = os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return path
+}
+
+func testSportMetadata(name string) SportMetadata {
+	return SportMetadata{
+		DisplayName:   name,
+		PrimaryMetric: "distance_meters",
+		Metrics:       []string{"distance_meters"},
+		HasDistance:   true,
+		HasElevation:  true,
+	}
+}
+
+func TestExcludedTypes_FallsBackToOtherAndPreservesPublicProjection(t *testing.T) {
+	path := writeTestSportConfig(t, SportConfigData{
+		Version: "2.0",
+		SportCategories: map[string]SportCategory{
+			"cycling": {
+				SportMetadata: testSportMetadata("Cycling"),
+				Mappings: map[string]SportTypeMapping{
+					stravaSportTypeVocabulary: {
+						Types:         []string{"Ride", "EBikeRide"},
+						ExcludedTypes: []string{"EBikeRide"},
+					},
+				},
+			},
+		},
+	})
+	cfg, err := NewSportConfig(path)
+	if err != nil {
+		t.Fatalf("NewSportConfig: %v", err)
+	}
+
+	if got := cfg.GetStravaTypes("cycling"); !slices.Equal(got, []string{"Ride"}) {
+		t.Errorf("GetStravaTypes(cycling) = %v, want [Ride]", got)
+	}
+	if got := cfg.GetCategoryForStravaType("Ride"); got != "cycling" {
+		t.Errorf("GetCategoryForStravaType(Ride) = %q, want cycling", got)
+	}
+	if got := cfg.GetCategoryForStravaType("EBikeRide"); got != UnknownSportCategory {
+		t.Errorf("GetCategoryForStravaType(EBikeRide) = %q, want %q", got, UnknownSportCategory)
+	}
+
+	// Public /v1/sports/config projection retains raw types and excludedTypes.
+	var pub sportConfigResponse
+	if err = json.Unmarshal(cfg.APIJSON(), &pub); err != nil {
+		t.Fatalf("unmarshal APIJSON: %v", err)
+	}
+	if !slices.Equal(pub.SportCategories["cycling"].ExcludedTypes, []string{"EBikeRide"}) {
+		t.Errorf("APIJSON excludedTypes = %v, want [EBikeRide]", pub.SportCategories["cycling"].ExcludedTypes)
+	}
+}
+
+func TestExcludedTypes_ClaimedByAnotherCategoryWithoutCollision(t *testing.T) {
+	path := writeTestSportConfig(t, SportConfigData{
+		Version: "2.0",
+		SportCategories: map[string]SportCategory{
+			"cycling": {
+				SportMetadata: testSportMetadata("Cycling"),
+				Mappings: map[string]SportTypeMapping{
+					stravaSportTypeVocabulary: {
+						Types:         []string{"Ride", "EBikeRide"},
+						ExcludedTypes: []string{"EBikeRide"},
+					},
+				},
+			},
+			"ebike": {
+				SportMetadata: testSportMetadata("E-Bike"),
+				Mappings: map[string]SportTypeMapping{
+					stravaSportTypeVocabulary: {
+						Types: []string{"EBikeRide"},
+					},
+				},
+			},
+		},
+	})
+	cfg, err := NewSportConfig(path)
+	if err != nil {
+		t.Fatalf("NewSportConfig: %v", err)
+	}
+
+	if got := cfg.GetStravaTypes("cycling"); !slices.Equal(got, []string{"Ride"}) {
+		t.Errorf("GetStravaTypes(cycling) = %v, want [Ride]", got)
+	}
+	if got := cfg.GetStravaTypes("ebike"); !slices.Equal(got, []string{"EBikeRide"}) {
+		t.Errorf("GetStravaTypes(ebike) = %v, want [EBikeRide]", got)
+	}
+	if got := cfg.GetCategoryForStravaType("EBikeRide"); got != "ebike" {
+		t.Errorf("GetCategoryForStravaType(EBikeRide) = %q, want ebike", got)
+	}
+}
+
+func TestExcludedTypes_ExcludingAllTypesFailsAtLoad(t *testing.T) {
+	path := writeTestSportConfig(t, SportConfigData{
+		Version: "2.0",
+		SportCategories: map[string]SportCategory{
+			"cycling": {
+				SportMetadata: testSportMetadata("Cycling"),
+				Mappings: map[string]SportTypeMapping{
+					stravaSportTypeVocabulary: {
+						Types:         []string{"Ride"},
+						ExcludedTypes: []string{"Ride"},
+					},
+				},
+			},
+		},
+	})
+	if _, err := NewSportConfig(path); err == nil || !strings.Contains(err.Error(), "no effective sport_type values") {
+		t.Errorf("expected no-effective-types error, got: %v", err)
 	}
 }
 
