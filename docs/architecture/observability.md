@@ -317,6 +317,7 @@ resolution for custom metrics).
 | `http/request.duration` | apigateway, dispatcher | `http.method`, `http.status_code`, `http.route` (chi route pattern, e.g. `/activities/{id}`) | Emitted by `gcplog.HTTPRequestLoggerWithMetrics` (`packages/shared/gcplog/middleware.go`) — **not** otelhttp, whose built-in HTTP server metrics are deliberately left unregistered ([`provider.go`](../../packages/shared/otel/provider.go)). **Excludes** probe paths `/health`+`/ready` (`!isProbePath`). Anchors apigateway availability/latency — see [SLO 4](../slo.md#slo-4--apigateway-availability). |
 | `http.server.request.duration` | postgres-writer, deletion-service | `http.request.method`, `http.response.status_code`, `http.route`, `error.type` | Emitted by FastAPI's built-in telemetry (`FASTAPI_TELEMETRY` in [`tracing.py`](../../packages/stravapipe/src/stravapipe/shared/tracing.py)) under OpenTelemetry's standard name and unit: **seconds**, with buckets matching the millisecond ones above ([`metrics.py`](../../packages/stravapipe/src/stravapipe/shared/metrics.py)). **Excludes** `/health` and `/ready` through its `exclude` hook, like `http/request.duration`. The two are separate metrics because their names and units differ. The Go histogram keeps its `desirelines.io/` name and milliseconds, like every other desirelines histogram and the alert thresholds tuned on it. |
 | `webhook/end_to_end.duration` | postgres-writer | `aspect_type=create\|update\|delete` | End-to-end webhook freshness from dispatcher receive to postgres row visible/updated/removed. Anchors [SLO 3](../slo.md#slo-3--webhook-ingest-latency-data-freshness). Emitted only on success paths (new insert, metadata updated, row deleted) so skips and DLQ don't pollute the latency distribution. |
+| `deletion/operation.duration` | deletion-service | none: labeled `store=postgres\|bigquery` instead | One store's cleanup during a user deletion |
 
 ### Counters
 
@@ -324,6 +325,9 @@ resolution for custom metrics).
 |---|---|---|---|
 | `webhook/events` | dispatcher | `aspect_type`, `object_type` | Webhooks received from Strava. The `webhook_events_absent` alert reads it. |
 | `postgres_writer/events` | postgres-writer | `aspect_type`, `object_type` | Webhook events the postgres-writer processed |
+| `stravapipe/write/stale_event_dropped` | postgres-writer | `aspect_type` | Live writes dropped by the `event_time` fence because a newer event for the activity already landed (out-of-order delivery) |
+| `stravapipe/write/resurrection_blocked` | postgres-writer | `aspect_type=create` | CREATEs rejected because a newer deletion tombstone exists (a late CREATE after a DELETE) |
+| `deletion/events` | deletion-service | `result=success\|partial_failure` | User deletions processed; `partial_failure` means at least one store's cleanup failed |
 | `webhook/owner_check` | dispatcher | `result=allowed\|stray\|orphan\|error` | Allowlist outcomes |
 | `ratelimit/rejected` | apigateway, dispatcher | `reason=over_limit\|map_full`, `limiter=default\|auth\|tile\|dispatcher` | Requests rejected (429) by the per-IP rate limiter. `over_limit` = the IP's token bucket is empty; `map_full` = the per-IP client map is at `MaxClients`. Rejections short-circuit before `HTTPRequestLoggerWithMetrics`, so this counter (not the request-duration histogram) is the app-level signal for rate-limiting. |
 
