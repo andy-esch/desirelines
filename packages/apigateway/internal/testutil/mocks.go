@@ -11,6 +11,7 @@ package testutil
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -190,4 +191,17 @@ func (m *AuthMiddleware) Called() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.called
+}
+
+// HeaderHasToken reports whether h[key] contains token (case-insensitive),
+// handling both multiple header lines and comma-separated lists per RFC 9110.
+func HeaderHasToken(h http.Header, key, token string) bool {
+	for _, line := range h.Values(key) {
+		for part := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
 }

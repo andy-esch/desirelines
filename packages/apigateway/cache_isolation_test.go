@@ -1,4 +1,4 @@
-package activities_test
+package apigateway_test
 
 import (
 	"context"
@@ -7,32 +7,19 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"firebase.google.com/go/v4/auth"
-	"github.com/andy-esch/desirelines/packages/apigateway/config"
-	"github.com/andy-esch/desirelines/packages/apigateway/internal/activities"
-	"github.com/andy-esch/desirelines/packages/apigateway/internal/server"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
 	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
-	"github.com/andy-esch/desirelines/packages/apigateway/pkg/cors"
 	"github.com/andy-esch/desirelines/packages/apigateway/repository"
 	"github.com/andy-esch/desirelines/packages/apigateway/types/generated"
 	activitiesv1 "github.com/andy-esch/desirelines/packages/apigateway/types/generated/activitiesv1"
 )
-
-func varyHeaderHas(h http.Header, token string) bool {
-	for _, line := range h.Values("Vary") {
-		for part := range strings.SplitSeq(line, ",") {
-			if strings.EqualFold(strings.TrimSpace(part), token) {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 // twoIdentityTokenVerifier maps bearer tokens to distinct Firebase UIDs.
 type twoIdentityTokenVerifier struct {
@@ -65,58 +52,51 @@ func (c *mutableAccessChecker) revoke(userID string) {
 	delete(c.allowed, userID)
 }
 
-// perUserActivityRepo returns distinct, user-tagged payloads for every read method
-// so cross-user cache leaks are immediately visible in response bodies.
-type perUserActivityRepo struct{}
+// perUserActivityRepo embeds testutil.ActivityRepository and overrides only the
+// cacheable read methods so each user receives a distinct, identifiable payload.
+type perUserActivityRepo struct {
+	testutil.ActivityRepository
+}
 
-var _ repository.ActivityRepository = (*perUserActivityRepo)(nil)
-
-func (r *perUserActivityRepo) Ping(context.Context) error { return nil }
-func (r *perUserActivityRepo) Close() error               { return nil }
 func (r *perUserActivityRepo) GetYearMetadata(_ context.Context, userID string, _ int) (*generated.YearMetadata, error) {
 	return &generated.YearMetadata{
-		Year:               2024,
 		Sports:             []string{"Ride"},
 		Totals:             map[string]*generated.SportTotals{"Ride": {Activities: 1, DistanceMeters: new(1000.0)}},
 		AggregationVersion: "v-" + userID,
 	}, nil
 }
+
 func (r *perUserActivityRepo) GetMultiSportMetrics(_ context.Context, userID string, _ int, _ []string, _ *time.Location) (map[string]*generated.SportMetrics, error) {
 	return map[string]*generated.SportMetrics{
 		"Ride": {Timeseries: []*generated.CumulativeMetricsEntry{{Date: userID + "-2024-01-01", Activities: new(int32(1))}}},
 	}, nil
 }
+
 func (r *perUserActivityRepo) GetMultiSportMetricsByDateRange(ctx context.Context, userID, _, _ string, sports []string) (map[string]*generated.SportMetrics, error) {
 	return r.GetMultiSportMetrics(ctx, userID, 0, sports, time.UTC)
 }
+
 func (r *perUserActivityRepo) GetMultiSportDailySummary(_ context.Context, userID string, _ int, _ []string, _ *time.Location) (map[string]*generated.DailySummary, error) {
 	return map[string]*generated.DailySummary{
 		"Ride": {Daily: map[string]*generated.DailyActivity{userID + "-2024-01-01": {Activities: 1}}},
 	}, nil
 }
+
 func (r *perUserActivityRepo) GetMultiSportDailySummaryByDateRange(ctx context.Context, userID, _, _ string, sports []string) (map[string]*generated.DailySummary, error) {
 	return r.GetMultiSportDailySummary(ctx, userID, 0, sports, time.UTC)
 }
-func (r *perUserActivityRepo) GetActivityByID(_ context.Context, userID string, id int64) (*activitiesv1.Activity, error) {
-	return &activitiesv1.Activity{Id: id, Name: "activity-for-" + userID, Sport: "Ride"}, nil
-}
-func (r *perUserActivityRepo) ListActivities(_ context.Context, filter repository.ActivityListFilter) (*activitiesv1.ListActivitiesResponse, error) {
-	return &activitiesv1.ListActivitiesResponse{
-		Activities: []*activitiesv1.ActivitySummary{{Id: 1, Name: "list-for-" + filter.UserID, Sport: "Ride"}},
-	}, nil
-}
-func (r *perUserActivityRepo) AggregateActivities(_ context.Context, _ repository.ActivityAggregateFilter) ([]*activitiesv1.ActivityBucket, error) {
-	return nil, nil
-}
+
 func (r *perUserActivityRepo) GetMapTile(_ context.Context, userID string, _, _, _ int) ([]byte, error) {
 	if userID == "alice" {
 		return []byte("mvt-tile-for-alice"), nil
 	}
 	return []byte("mvt-tile-for-bob"), nil
 }
+
 func (r *perUserActivityRepo) GetMapRegionSummary(_ context.Context, userID string) ([]repository.RegionSummary, error) {
 	return []repository.RegionSummary{{RegionID: 1, Name: "region-for-" + userID, Kind: "cbsa_metro", ActivityCount: 1}}, nil
 }
+
 func (r *perUserActivityRepo) GetMapDataset(_ context.Context, userID string) ([]*activitiesv1.MapActivity, error) {
 	return []*activitiesv1.MapActivity{{ActivityId: 1, Name: "dataset-for-" + userID, Sport: "Ride"}}, nil
 }
@@ -124,7 +104,7 @@ func (r *perUserActivityRepo) GetMapDataset(_ context.Context, userID string) ([
 // rfc9111PrivateCache models a single browser's private HTTP cache (RFC 9111 §4.1):
 // responses without `no-store` are stored under (method, URL) along with the request
 // headers nominated by `Vary`. A later request matches the stored entry only if every
-// `Vary`-nominated header has the same value. Without `Vary: Authorization`, user B's
+// `Vary`-nominated header has the same values. Without `Vary: Authorization`, user B's
 // request on the same browser would falsely hit user A's cached entry.
 type cachedEntry struct {
 	body        []byte
@@ -146,7 +126,7 @@ func (c *rfc9111PrivateCache) lookup(req *http.Request) ([]byte, bool) {
 		return nil, false
 	}
 	for _, hdr := range entry.varyHeaders {
-		if hdr == "*" || req.Header.Get(hdr) != entry.reqHeaders.Get(hdr) {
+		if hdr == "*" || !slices.Equal(req.Header.Values(hdr), entry.reqHeaders.Values(hdr)) {
 			return nil, false
 		}
 	}
@@ -176,11 +156,6 @@ func (c *rfc9111PrivateCache) store(req *http.Request, resp *httptest.ResponseRe
 func newTwoIdentityRouter(t *testing.T, access *mutableAccessChecker) http.Handler {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
-
-	corsHandler, err := cors.NewHandler([]string{"https://app.example.com"}, logger, false)
-	if err != nil {
-		t.Fatalf("cors.NewHandler: %v", err)
-	}
 	verifier := &twoIdentityTokenVerifier{
 		tokens: map[string]string{
 			"token-alice": "alice",
@@ -191,38 +166,20 @@ func newTwoIdentityRouter(t *testing.T, access *mutableAccessChecker) http.Handl
 	if err != nil {
 		t.Fatalf("NewAuthMiddleware: %v", err)
 	}
-	sportConfig, err := config.LoadSportConfig("")
-	if err != nil {
-		t.Fatalf("LoadSportConfig: %v", err)
+	repo := &perUserActivityRepo{
+		ActivityRepository: testutil.ActivityRepository{
+			Activity:     &activitiesv1.Activity{Id: 42, Name: "single", Sport: "Ride"},
+			ActivityList: &activitiesv1.ListActivitiesResponse{},
+		},
 	}
-	h := activities.NewHandler(&perUserActivityRepo{}, sportConfig, logger)
-
-	noop := func(http.ResponseWriter, *http.Request) {}
-	return server.NewRouter(
-		server.RouterConfig{CORSHandler: corsHandler, AuthMiddleware: authMW},
-		server.PublicRoutes{
-			Health: noop, Ready: noop, SportConfig: noop,
-			AuthInitiate: noop, AuthInitiateStart: noop, AuthCallback: noop,
-		},
-		server.AuthenticatedRoutes{
-			GetMetadata:        h.HandleMetadata,
-			GetMetrics:         h.HandleMetrics,
-			GetSource:          h.HandleSource,
-			GetMapTile:         h.HandleMapTile,
-			GetMapTileJSON:     h.HandleMapTileJSON,
-			GetMapRegions:      h.HandleMapRegions,
-			GetMapDataset:      h.HandleMapDataset,
-			ListActivities:     h.HandleListActivities,
-			GetActivitySummary: h.HandleActivitySummary,
-			GetActivityByID:    h.HandleGetActivity,
-		},
-		logger,
-	)
+	return newTestRouterWithAuth(repo, authMW, []string{"https://app.example.com"}, logger)
 }
 
-func authedCORSRequest(path, token string) *http.Request {
+func authedRequest(path, token, origin string) *http.Request {
 	req := httptest.NewRequest(http.MethodGet, path, nil)
-	req.Header.Set("Origin", "https://app.example.com")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	return req
 }
@@ -233,6 +190,7 @@ func TestTwoIdentityCacheIsolation(t *testing.T) {
 	router := newTwoIdentityRouter(t, access)
 
 	const (
+		origin               = "https://app.example.com"
 		wantPastCacheControl = "private, max-age=3600"
 		wantMapCacheControl  = "private, max-age=300, must-revalidate"
 	)
@@ -240,16 +198,19 @@ func TestTwoIdentityCacheIsolation(t *testing.T) {
 	cacheableRoutes := []struct {
 		name             string
 		path             string
+		origin           string
 		wantCacheControl string
 		userSpecific     bool
 	}{
-		{"past-year metadata", fmt.Sprintf("/v1/activities/%d/metadata", pastYear), wantPastCacheControl, true},
-		{"past-year metrics", fmt.Sprintf("/v1/activities/%d/metrics?sport=cycling", pastYear), wantPastCacheControl, true},
-		{"past-year source", fmt.Sprintf("/v1/activities/%d/source?sport=cycling", pastYear), wantPastCacheControl, true},
-		{"map tile", "/v1/activities/map/tiles/10/301/384", wantMapCacheControl, true},
-		{"map regions", "/v1/activities/map/regions", wantMapCacheControl, true},
-		{"map dataset", "/v1/activities/map/dataset", wantMapCacheControl, true},
-		{"map tilejson", "/v1/activities/map/tiles.json", wantMapCacheControl, false},
+		{"past-year metadata (CORS)", fmt.Sprintf("/v1/activities/%d/metadata", pastYear), origin, wantPastCacheControl, true},
+		{"past-year metadata (same-origin)", fmt.Sprintf("/v1/activities/%d/metadata", pastYear), "", wantPastCacheControl, true},
+		{"past-year metrics", fmt.Sprintf("/v1/activities/%d/metrics?sport=cycling", pastYear), origin, wantPastCacheControl, true},
+		{"past-year multi-sport date-range metrics", fmt.Sprintf("/v1/activities/%d/metrics?from=%d-01-01&to=%d-12-31&sports=cycling,running", pastYear, pastYear, pastYear), origin, wantPastCacheControl, true},
+		{"past-year source", fmt.Sprintf("/v1/activities/%d/source?sport=cycling", pastYear), origin, wantPastCacheControl, true},
+		{"map tile", "/v1/activities/map/tiles/10/301/384", origin, wantMapCacheControl, true},
+		{"map regions", "/v1/activities/map/regions", origin, wantMapCacheControl, true},
+		{"map dataset", "/v1/activities/map/dataset", origin, wantMapCacheControl, true},
+		{"map tilejson", "/v1/activities/map/tiles.json", origin, wantMapCacheControl, false},
 	}
 
 	for _, tc := range cacheableRoutes {
@@ -257,7 +218,7 @@ func TestTwoIdentityCacheIsolation(t *testing.T) {
 			cache := newRFC9111PrivateCache()
 
 			// 1. Alice fetches and populates the single-browser private cache.
-			reqAlice := authedCORSRequest(tc.path, "token-alice")
+			reqAlice := authedRequest(tc.path, "token-alice", tc.origin)
 			wAlice := httptest.NewRecorder()
 			router.ServeHTTP(wAlice, reqAlice)
 			if wAlice.Code != http.StatusOK {
@@ -266,10 +227,10 @@ func TestTwoIdentityCacheIsolation(t *testing.T) {
 			if got := wAlice.Header().Get("Cache-Control"); got != tc.wantCacheControl {
 				t.Errorf("Cache-Control = %q, want %q", got, tc.wantCacheControl)
 			}
-			if !varyHeaderHas(wAlice.Header(), "Authorization") {
+			if !testutil.HeaderHasToken(wAlice.Header(), "Vary", "Authorization") {
 				t.Errorf("Vary = %v, want Authorization included", wAlice.Header().Values("Vary"))
 			}
-			if !varyHeaderHas(wAlice.Header(), "Origin") {
+			if tc.origin != "" && !testutil.HeaderHasToken(wAlice.Header(), "Vary", "Origin") {
 				t.Errorf("Vary = %v, want CORS Origin preserved alongside Authorization", wAlice.Header().Values("Vary"))
 			}
 			if tc.userSpecific && !strings.Contains(wAlice.Body.String(), "alice") {
@@ -278,12 +239,12 @@ func TestTwoIdentityCacheIsolation(t *testing.T) {
 			cache.store(reqAlice, wAlice)
 
 			// 2. Same user (Alice) hits the private cache.
-			if _, hit := cache.lookup(authedCORSRequest(tc.path, "token-alice")); !hit {
+			if _, hit := cache.lookup(authedRequest(tc.path, "token-alice", tc.origin)); !hit {
 				t.Error("expected cache hit for same Authorization token")
 			}
 
 			// 3. Different user (Bob) on the same browser MUST miss the cache and get Bob's data.
-			reqBob := authedCORSRequest(tc.path, "token-bob")
+			reqBob := authedRequest(tc.path, "token-bob", tc.origin)
 			if cachedBody, hit := cache.lookup(reqBob); hit {
 				t.Fatalf("cross-user cache leak: bob hit alice's cached response (%q)", string(cachedBody))
 			}
@@ -301,13 +262,14 @@ func TestTwoIdentityCacheIsolation(t *testing.T) {
 	}
 }
 
-func TestTwoIdentityCacheIsolation_CurrentYearAndRevokedStayNoStore(t *testing.T) {
+func TestTwoIdentityCacheIsolation_CurrentYearAndRejectedStayNoStore(t *testing.T) {
 	currentYear := time.Now().Year()
 	pastYear := currentYear - 1
 	access := &mutableAccessChecker{allowed: map[string]bool{"alice": true, "bob": true}}
 	router := newTwoIdentityRouter(t, access)
+	const origin = "https://app.example.com"
 
-	// Current-year endpoints must stay no-store (not privately cached).
+	// Current-year and mutable endpoints must stay no-store (not privately cached).
 	for _, path := range []string{
 		fmt.Sprintf("/v1/activities/%d/metadata", currentYear),
 		fmt.Sprintf("/v1/activities/%d/metrics?sport=cycling", currentYear),
@@ -318,7 +280,7 @@ func TestTwoIdentityCacheIsolation_CurrentYearAndRevokedStayNoStore(t *testing.T
 	} {
 		t.Run("no-store "+path, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			router.ServeHTTP(w, authedCORSRequest(path, "token-alice"))
+			router.ServeHTTP(w, authedRequest(path, "token-alice", origin))
 			if w.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200", w.Code)
 			}
@@ -327,6 +289,18 @@ func TestTwoIdentityCacheIsolation_CurrentYearAndRevokedStayNoStore(t *testing.T
 			}
 		})
 	}
+
+	// Invalid bearer token on a privately cacheable route returns 401 + no-store.
+	t.Run("invalid token stays no-store", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, authedRequest(fmt.Sprintf("/v1/activities/%d/metadata", pastYear), "token-invalid", origin))
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("status = %d, want 401", w.Code)
+		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", got)
+		}
+	})
 
 	// Revoking Alice immediately denies reads with 403 + Cache-Control: no-store,
 	// while Bob continues reading normally.
@@ -337,7 +311,7 @@ func TestTwoIdentityCacheIsolation_CurrentYearAndRevokedStayNoStore(t *testing.T
 	} {
 		t.Run("revoked "+path, func(t *testing.T) {
 			wAlice := httptest.NewRecorder()
-			router.ServeHTTP(wAlice, authedCORSRequest(path, "token-alice"))
+			router.ServeHTTP(wAlice, authedRequest(path, "token-alice", origin))
 			if wAlice.Code != http.StatusForbidden {
 				t.Errorf("revoked alice status = %d, want 403", wAlice.Code)
 			}
@@ -346,7 +320,7 @@ func TestTwoIdentityCacheIsolation_CurrentYearAndRevokedStayNoStore(t *testing.T
 			}
 
 			wBob := httptest.NewRecorder()
-			router.ServeHTTP(wBob, authedCORSRequest(path, "token-bob"))
+			router.ServeHTTP(wBob, authedRequest(path, "token-bob", origin))
 			if wBob.Code != http.StatusOK {
 				t.Errorf("allowlisted bob status = %d, want 200", wBob.Code)
 			}

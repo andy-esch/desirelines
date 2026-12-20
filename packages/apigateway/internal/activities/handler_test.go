@@ -479,6 +479,8 @@ func TestHandleMapRegions(t *testing.T) {
 				if len(resp.Regions) != tt.wantLen {
 					t.Errorf("regions len = %d, want %d", len(resp.Regions), tt.wantLen)
 				}
+			} else if got := w.Header().Get("Cache-Control"); got != "" {
+				t.Errorf("unexpected Cache-Control %q on status %d", got, w.Code)
 			}
 		})
 	}
@@ -609,6 +611,9 @@ func TestHandleMapDataset(t *testing.T) {
 				t.Fatalf("status = %d, want %d", w.Code, tt.wantStatus)
 			}
 			if tt.wantLen < 0 {
+				if got := w.Header().Get("Cache-Control"); got != "" {
+					t.Errorf("unexpected Cache-Control %q on status %d", got, w.Code)
+				}
 				return
 			}
 			assertPrivateVaryAuth(t, w.Header(), mapCacheControl)
@@ -770,25 +775,12 @@ func TestHandleGetActivity(t *testing.T) {
 	}
 }
 
-// varyContains reports whether header's Vary values include token (case-insensitive,
-// handling both multiple Vary header lines and comma-separated lists per RFC 9110).
-func varyContains(h http.Header, token string) bool {
-	for _, line := range h.Values("Vary") {
-		for part := range strings.SplitSeq(line, ",") {
-			if strings.EqualFold(strings.TrimSpace(part), token) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func assertPrivateVaryAuth(t *testing.T, h http.Header, wantCacheControl string) {
 	t.Helper()
 	if got := h.Get("Cache-Control"); got != wantCacheControl {
 		t.Errorf("Cache-Control = %q, want %q", got, wantCacheControl)
 	}
-	if !varyContains(h, "Authorization") {
+	if !testutil.HeaderHasToken(h, "Vary", "Authorization") {
 		t.Errorf("Vary = %v, want Authorization included", h.Values("Vary"))
 	}
 }
@@ -804,7 +796,7 @@ func TestSetCachePastData(t *testing.T) {
 		setCachePastData(w, pastYear, "", false)
 
 		assertPrivateVaryAuth(t, w.Header(), pastDataCacheControl)
-		if !varyContains(w.Header(), "Origin") {
+		if !testutil.HeaderHasToken(w.Header(), "Vary", "Origin") {
 			t.Errorf("Vary = %v, want existing Origin preserved", w.Header().Values("Vary"))
 		}
 	})

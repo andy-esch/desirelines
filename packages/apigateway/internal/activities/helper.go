@@ -25,6 +25,8 @@ func (h *Handler) respondProtobuf(w http.ResponseWriter, r *http.Request, msg pr
 
 	data, err := protoMarshaler.Marshal(msg)
 	if err != nil {
+		// Restore no-store in case the caller already set private caching before marshaling.
+		w.Header().Set("Cache-Control", "no-store")
 		h.logger.Error("Error marshaling protobuf response", "error", err)
 		h.writeError(w, r, http.StatusInternalServerError, errMsgInternalServerError)
 		return
