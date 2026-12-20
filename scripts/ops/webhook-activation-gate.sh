@@ -274,8 +274,10 @@ tok = subprocess.run(["gcloud","auth","print-access-token"],capture_output=True,
 end = datetime.datetime.now(datetime.timezone.utc); start = end - datetime.timedelta(hours=1)
 GREEN, RED, OFF = "\033[32m✓\033[0m", "\033[31m✗\033[0m", ""
 
-def series(metric):
-    p = {"filter": f'metric.type="workload.googleapis.com/desirelines.io/{metric}"',
+# The dispatcher exports over OTLP: its metrics are prometheus.googleapis.com
+# types on prometheus_target, with label keys as written (http.route).
+def series(metric, kind):
+    p = {"filter": f'metric.type="prometheus.googleapis.com/desirelines.io/{metric}/{kind}" AND resource.type="prometheus_target"',
          "interval.startTime": start.strftime('%Y-%m-%dT%H:%M:%SZ'),
          "interval.endTime": end.strftime('%Y-%m-%dT%H:%M:%SZ')}
     url = f"https://monitoring.googleapis.com/v3/projects/{project}/timeSeries?" + urllib.parse.urlencode(p)
@@ -286,7 +288,7 @@ def series(metric):
         return []
 
 ALLOWED = {"accepted", "rejected"}
-results = {s["metric"]["labels"].get("result") for s in series("webhook/callback_capability")} - {None}
+results = {s["metric"]["labels"].get("result") for s in series("webhook/callback_capability", "counter")} - {None}
 if not results:
     print(f"  {RED} callback_capability has no data — probes never reached the counter")
 elif results <= ALLOWED:
@@ -294,7 +296,7 @@ elif results <= ALLOWED:
 else:
     print(f"  {RED} callback_capability has unexpected labels: {sorted(results - ALLOWED)}")
 
-routes = {s["metric"]["labels"].get("http_route") for s in series("http/request.duration")} - {None}
+routes = {s["metric"]["labels"].get("http.route") for s in series("http/request.duration", "histogram")} - {None}
 if any(cap in r for r in routes):
     print(f"  {RED} http_route label contains the capability")
 else:
