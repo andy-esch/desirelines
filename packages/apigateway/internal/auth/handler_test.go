@@ -219,6 +219,10 @@ func TestHandleInitiate_CanonicalizesHostingAlias(t *testing.T) {
 	)
 
 	req := httptest.NewRequest(http.MethodGet, "https://alias.example.com/api/auth/strava", nil)
+	req.Host = "evil.example"
+	req.Header.Set("X-Forwarded-Host", "evil.example")
+	req.Header.Set("X-Forwarded-Proto", "http")
+	req.Header.Set("Forwarded", "for=203.0.113.99;host=evil.example;proto=http")
 	w := httptest.NewRecorder()
 	h.HandleInitiate(w, req)
 

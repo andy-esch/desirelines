@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/andy-esch/desirelines/packages/shared/apierrors"
@@ -50,16 +49,14 @@ func NewOIDCAuthMiddleware(validator OIDCValidator, audience, expectedSubject st
 // immutable service-account subject before allowing the request through.
 func (m *OIDCAuthMiddleware) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authHeader := r.Header.Get("Authorization")
-		parts := strings.SplitN(authHeader, " ", 2)
-		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") ||
-			strings.TrimSpace(parts[1]) == "" || len(parts[1]) > maxBearerTokenLength {
-			m.reject(w, r, "missing_or_invalid_header", nil)
+		token, reason := extractBearerToken(r.Header)
+		if reason != "" {
+			m.reject(w, r, reason, nil)
 			return
 		}
 
 		ctx, cancel := context.WithTimeout(r.Context(), oidcValidationTimeout)
-		payload, err := m.validator.Validate(ctx, parts[1], m.audience)
+		payload, err := m.validator.Validate(ctx, token, m.audience)
 		cancel()
 		if err != nil {
 			m.reject(w, r, "token_validation_failed", err)
