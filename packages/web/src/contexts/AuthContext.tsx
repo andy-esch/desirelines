@@ -8,7 +8,8 @@
  * - With user → Authenticated mode (Firestore for config, API with auth token)
  */
 
-import React, { createContext, useState, useEffect, useCallback, useMemo } from "react";
+import React, { createContext, useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useAuthService } from "./ServiceContext";
 import { useToast } from "./ToastContext";
 import type { User } from "../services/auth/AuthService";
@@ -47,10 +48,12 @@ function usersEqual(a: User | null, b: User | null): boolean {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const authService = useAuthService();
+  const queryClient = useQueryClient();
   const { showToast } = useToast();
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+  const previousUidRef = useRef<string | null>(null);
 
   // Configure API client auth interceptor.
   // useEffect is sufficient here since configureClientAuth only registers an
@@ -63,11 +66,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const unsubscribe = authService.onAuthStateChanged((newUser) => {
+      const prevUid = previousUidRef.current;
+      const nextUid = newUser?.uid ?? null;
+      previousUidRef.current = nextUid;
+      // Evict all cached queries and errors (including 401/403 failures watched
+      // by AuthErrorBanner) when a signed-in session ends or switches accounts,
+      // before React commits the new user state.
+      if (prevUid !== null && prevUid !== nextUid) {
+        queryClient.clear();
+      }
       setUser((prev) => (usersEqual(prev, newUser) ? prev : newUser));
       setLoading(false);
     });
     return () => unsubscribe();
-  }, [authService]);
+  }, [authService, queryClient]);
 
   const signIn = useCallback(async () => {
     try {
