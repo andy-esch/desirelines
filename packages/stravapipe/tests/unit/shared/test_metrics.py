@@ -2,9 +2,11 @@
 
 import io
 import logging
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
-# The OTLP exporter supplies grpcio.
+# The OTLP exporter supplies grpcio, and the google-cloud libraries supply
+# google-auth.
+from google.auth.transport.grpc import AuthMetadataPlugin  # pants: no-infer-dep
 import grpc  # pants: no-infer-dep
 from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
 from opentelemetry.metrics import Histogram
@@ -325,8 +327,9 @@ def test_exporter_defaults_to_google_telemetry_with_adc(
 ) -> None:
     # An env var must not downgrade the Google path to plaintext.
     clean_env.setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
+    credentials = MagicMock()
     with (
-        patch("google.auth.default", return_value=(MagicMock(), "proj")) as adc,
+        patch("google.auth.default", return_value=(credentials, "proj")) as adc,
         patch(
             "grpc.metadata_call_credentials", wraps=grpc.metadata_call_credentials
         ) as call_creds,
@@ -334,7 +337,13 @@ def test_exporter_defaults_to_google_telemetry_with_adc(
         exporter = _metric_exporter()
     try:
         adc.assert_called_once_with(scopes=[_CLOUD_PLATFORM_SCOPE])
-        assert type(call_creds.call_args.args[0]).__name__ == "AuthMetadataPlugin"
+        # Each export call asks the ADC credentials for its auth headers.
+        plugin = call_creds.call_args.args[0]
+        assert isinstance(plugin, AuthMetadataPlugin)
+        plugin(MagicMock(method_name="Export", service_url="https://x"), MagicMock())
+        credentials.before_request.assert_called_once_with(
+            ANY, "Export", "https://x", ANY
+        )
         assert isinstance(exporter, OTLPMetricExporter)
         assert exporter._endpoint == "telemetry.googleapis.com:443"
         assert exporter._insecure is False
