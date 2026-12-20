@@ -1,20 +1,14 @@
 # Alert: Activity-row publish failing
 
-**Symptom**: the dispatcher is failing to publish activity rows to the BigQuery
-CDC topic, sustained above 1/min for 10 minutes. Fires as MEDIUM.
-
-**Why this is the only signal**: the publish is best-effort by construction —
-every failure is logged, counted and swallowed so it cannot affect the webhook
-response or the primary `activity_events` publish. Nothing else degrades
-visibly, so this counter is the sole evidence the feature works.
-
-**First place to look**: the `detail` label localizes the failure.
+The MEDIUM alert fires when activity-row publish failures exceed 1/min for
+10 minutes. Publishing is best effort. Webhook responses and the primary
+`activity_events` publish continue. The `detail` label locates the failure.
 
 | `detail`  | means                                                              |
 | --------- | ------------------------------------------------------------------ |
 | `refetch` | Strava will not re-serve an activity that still exists — outage, rate limit, token problem |
 | `build`   | the payload could not be mapped onto a row                          |
-| `publish` | the row was built but Pub/Sub rejected it — topic missing, or IAM   |
+| `publish` | Pub/Sub publishing failed or the dispatcher could not confirm it |
 | `panic`   | a bug in the mapping; should never appear                           |
 
 `result="skipped"` is normal and does not page — an activity deleted before the
@@ -27,13 +21,13 @@ jsonPayload.message=~"Activity-row publish failed|Failed to build activity row"
 
 **Quick mitigations**:
 
-- `publish` — confirm the dispatcher service account still holds
-  `roles/pubsub.publisher` on the activity-rows topic.
-- `refetch` — check Strava API health and cross-reference
-  [strava-api-latency.md](strava-api-latency.md); usually self-resolves.
-- Kill switch: set `dispatcher_activity_row_publish_enabled = false` and
-  redeploy.
+- `publish` — read the serving revision's `Activity-row publish configured` log.
+  Check its topic, encoding and the dispatcher's `roles/pubsub.publisher` grant.
+- `refetch` — check [Strava API health](strava-api-latency.md).
+- To pause publishing, set `dispatcher_activity_row_publish_enabled = false`
+  and redeploy.
 
-**If still stuck**: [dlq-activity-rows.md](dlq-activity-rows.md) covers rows
-BigQuery received and refused. Both green while `activities_live` is stale means
-the subscription itself has stalled, not the producer.
+For successful publishes with stale analytics, check
+[native CDC and its dead-letter queue](dlq-activity-rows.md) or the
+[guarded dev worker](../../scripts/ops/README.md#on-demand-dev-job), depending
+on the selected route.

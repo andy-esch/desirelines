@@ -203,6 +203,26 @@ run "dev_routes_activity_rows_to_the_guarded_queue" {
   }
 }
 
+run "dev_can_select_the_guarded_route_without_enabling_publishing" {
+  command = plan
+  variables {
+    route_activity_rows_to_guarded = true
+  }
+
+  assert {
+    condition = alltrue([
+      for name, value in {
+        GCP_PUBSUB_ACTIVITY_ROWS_TOPIC = google_pubsub_topic.activity_rows_guarded[0].name
+        ACTIVITY_ROW_PUBLISH_ENABLED   = "false"
+        } : one([
+          for env in google_cloud_run_v2_service.dispatcher.template[0].containers[0].env : env.value
+          if env.name == name
+      ]) == value
+    ])
+    error_message = "Selecting the guarded route must preserve the default publishing-off setting."
+  }
+}
+
 run "dev_rejects_json_on_the_guarded_route" {
   command = plan
   variables {

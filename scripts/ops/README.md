@@ -75,18 +75,19 @@ accounts for pending deliveries and holds, and passes the cutover gate below.
 
 ## Rehearse the dispatcher route in dev
 
-Deploy the module with the default native route first. This stages the
-dispatcher's publisher grant on the guarded topic. Verify the grant and pull
-subscription before setting `route_activity_rows_to_guarded = true` in dev.
-Keep the deployed encoding at `proto`. Enable activity-row publishing for the
-rehearsal if a dev webhook fixture is available.
+Deploy the default native route first to stage the guarded publisher grant.
+Verify the grant, pull subscription and existing protobuf encoding before
+setting `route_activity_rows_to_guarded = true` in dev. With publishing off,
+verify the dispatcher revision serving all traffic targets the guarded topic.
 
-Capture both topics before changing the route. Verify the serving dispatcher
-revision targets the guarded topic and sends its test activity row with the
+For a delivery rehearsal, start on the native route with publishing enabled.
+Use a dev webhook fixture with an active
 [connection binding](../../docs/guides/activity-connection-registry.md#activity-events-and-backfill).
-Allow in-flight requests on the previous revision to finish before closing the
-capture window. Restore the native route and the prior publishing setting,
-then reconcile any guarded deliveries left by the rehearsal.
+Create separate capture subscriptions on both topics before switching. Verify
+the fixture's publication and binding on the guarded topic. Keep publishing
+and both captures active while restoring native routing and draining in-flight
+guarded requests. Reconcile guarded deliveries and restore the prior publishing
+setting.
 
 ## Analytics cutover gate
 
