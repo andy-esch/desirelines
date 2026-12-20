@@ -113,32 +113,17 @@ func NewAuthMiddleware(verifier TokenVerifier, access AccessChecker, logger *slo
 //
 // Authentication failure reason codes logged for monitoring and debugging:
 //   - missing_header: Authorization header not present in request
+//   - multiple_headers: more than one Authorization header sent
 //   - invalid_header_format: Authorization header malformed (not "Bearer <token>")
+//   - token_too_large: bearer token exceeds maxBearerTokenLength
 //   - token_verification_failed: Firebase ID token verification failed
 //
 // These reason codes can be used for log aggregation and alerting.
 func (m *AuthMiddleware) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Extract token from Authorization header
-		authHeader := r.Header.Get("Authorization")
-		if authHeader == "" {
-			m.rejectUnauthorized(w, r, "missing_header")
-			return
-		}
-
-		// Parse "Bearer <token>". Reject a blank token (e.g. "Bearer " with a
-		// trailing space splits to ["Bearer", ""]) here rather than handing an
-		// empty/whitespace string to Firebase, which would 401 anyway after a
-		// network round-trip.
-		parts := strings.SplitN(authHeader, " ", 2)
-		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
-			m.rejectUnauthorized(w, r, "invalid_header_format")
-			return
-		}
-
-		idToken := parts[1]
-		if len(idToken) > maxBearerTokenLength {
-			m.rejectUnauthorized(w, r, "token_too_large")
+		idToken, reason := extractBearerToken(r.Header)
+		if reason != "" {
+			m.rejectUnauthorized(w, r, reason)
 			return
 		}
 
@@ -197,6 +182,31 @@ func (m *AuthMiddleware) Middleware(next http.Handler) http.Handler {
 		m.logger.Debug("Auth: Request authorized successfully", "uid", token.UID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// extractBearerToken validates the Authorization header per RFC 6750 §2.1 and
+// returns either (token, "") or ("", reason). Rejecting duplicate headers,
+// whitespace-bearing tokens, and oversized tokens locally avoids parser
+// differentials and pointless Firebase round-trips.
+func extractBearerToken(h http.Header) (token, reason string) {
+	authHeaders := h.Values("Authorization")
+	if len(authHeaders) == 0 {
+		return "", "missing_header"
+	}
+	if len(authHeaders) > 1 {
+		return "", "multiple_headers"
+	}
+	if authHeaders[0] == "" {
+		return "", "missing_header"
+	}
+	parts := strings.SplitN(authHeaders[0], " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" || strings.ContainsAny(parts[1], " \t\r\n") {
+		return "", "invalid_header_format"
+	}
+	if len(parts[1]) > maxBearerTokenLength {
+		return "", "token_too_large"
+	}
+	return parts[1], ""
 }
 
 // rejectUnauthorized logs an authentication failure with the given reason
