@@ -1,23 +1,46 @@
-"""Unit tests for the shared metrics module's MeterProvider views."""
+"""Unit tests for the shared metrics module: views, resource, exporter, setup."""
 
+import io
 import logging
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
+# The OTLP exporter supplies grpcio, and the google-cloud libraries supply
+# google-auth.
+from google.auth.transport.grpc import AuthMetadataPlugin  # pants: no-infer-dep
+import grpc  # pants: no-infer-dep
+from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
 from opentelemetry.metrics import Histogram
+
+# Loaded so patch() can resolve the detector's dotted path; build_gcp_resource
+# imports it lazily.
+import opentelemetry.resourcedetector.gcp_resource_detector  # noqa: F401
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import (
+    ConsoleMetricExporter,
     HistogramDataPoint,
     InMemoryMetricReader,
 )
 from opentelemetry.sdk.resources import Resource
 import pytest
 
+from stravapipe.shared import metrics
 from stravapipe.shared.metrics import (
+    _CLOUD_PLATFORM_SCOPE,
     _EXTENDED_DURATION_BUCKETS,
     _merge_service_name,
+    _metric_exporter,
     _metric_views,
+    build_gcp_resource,
     record_duration,
+    setup_metrics,
+    shutdown_metrics,
 )
+
+_DETECTOR = (
+    "opentelemetry.resourcedetector.gcp_resource_detector.GoogleCloudResourceDetector"
+)
+_OTLP_ENV = ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+_PROJECT_ENV = ("GCP_PROJECT_ID", "GOOGLE_CLOUD_PROJECT")
 
 
 def _record_and_get_bounds(
@@ -226,3 +249,156 @@ def test_record_duration_setup_failure_is_fail_open() -> None:
 
     assert executions == 1
     histogram.record.assert_not_called()
+
+
+@pytest.fixture
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """Start each exporter/resource test with no OTLP or project overrides."""
+    for name in (*_OTLP_ENV, *_PROJECT_ENV, "OTEL_EXPORTER_OTLP_INSECURE"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def _cloud_run_detector() -> MagicMock:
+    """A detector returning what the GCP detector finds on Cloud Run."""
+    detector = MagicMock()
+    detector.return_value.detect.return_value = Resource(
+        {
+            "cloud.platform": "gcp_cloud_run",
+            "cloud.region": "us-central1",
+            "faas.instance": "instance-1",
+            "service.name": "detected-name",
+        }
+    )
+    return detector
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({"GCP_PROJECT_ID": "proj-a", "GOOGLE_CLOUD_PROJECT": "proj-b"}, "proj-a"),
+        ({"GOOGLE_CLOUD_PROJECT": "proj-b"}, "proj-b"),
+    ],
+)
+def test_resource_names_the_project_and_keeps_cloud_run_identity(
+    clean_env: pytest.MonkeyPatch, env: dict[str, str], expected: str
+) -> None:
+    for name, value in env.items():
+        clean_env.setenv(name, value)
+    with patch(_DETECTOR, _cloud_run_detector()):
+        attributes = build_gcp_resource("desirelines-postgres-writer").attributes
+
+    assert attributes["gcp.project_id"] == expected
+    assert attributes["cloud.account.id"] == expected
+    assert attributes["service.name"] == "desirelines-postgres-writer"
+    # prometheus_target's required instance and location labels come from these.
+    assert attributes["faas.instance"] == "instance-1"
+    assert attributes["cloud.region"] == "us-central1"
+
+
+def test_resource_omits_project_attributes_without_project_env(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    with patch(_DETECTOR, _cloud_run_detector()):
+        attributes = build_gcp_resource("svc").attributes
+    assert "gcp.project_id" not in attributes
+    assert attributes["service.name"] == "svc"
+
+
+@pytest.mark.parametrize("variable", _OTLP_ENV)
+def test_exporter_follows_the_otlp_env_override_without_google_credentials(
+    clean_env: pytest.MonkeyPatch, variable: str
+) -> None:
+    clean_env.setenv(variable, "http://localhost:4317")
+    with patch("google.auth.default", side_effect=AssertionError("no ADC")) as adc:
+        exporter = _metric_exporter()
+    try:
+        assert isinstance(exporter, OTLPMetricExporter)
+        assert exporter._endpoint == "localhost:4317"
+        assert exporter._insecure is True
+        assert exporter._max_export_batch_size == 200
+        adc.assert_not_called()
+    finally:
+        exporter.shutdown()
+
+
+def test_exporter_defaults_to_google_telemetry_with_adc(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    # An env var must not downgrade the Google path to plaintext.
+    clean_env.setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
+    credentials = MagicMock()
+    with (
+        patch("google.auth.default", return_value=(credentials, "proj")) as adc,
+        patch(
+            "grpc.metadata_call_credentials", wraps=grpc.metadata_call_credentials
+        ) as call_creds,
+    ):
+        exporter = _metric_exporter()
+    try:
+        adc.assert_called_once_with(scopes=[_CLOUD_PLATFORM_SCOPE])
+        # Each export call asks the ADC credentials for its auth headers.
+        plugin = call_creds.call_args.args[0]
+        assert isinstance(plugin, AuthMetadataPlugin)
+        plugin(MagicMock(method_name="Export", service_url="https://x"), MagicMock())
+        credentials.before_request.assert_called_once_with(
+            ANY, "Export", "https://x", ANY
+        )
+        assert isinstance(exporter, OTLPMetricExporter)
+        assert exporter._endpoint == "telemetry.googleapis.com:443"
+        assert exporter._insecure is False
+        assert isinstance(exporter._credentials, grpc.ChannelCredentials)
+        assert exporter._max_export_batch_size == 200
+    finally:
+        exporter.shutdown()
+
+
+class TestSetupMetrics:
+    """setup_metrics wires the exporter in, and fails open to a no-op meter."""
+
+    def teardown_method(self) -> None:
+        shutdown_metrics()
+
+    def test_disabled_returns_noop_meter_without_building_an_exporter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("ENABLE_OTEL_METRICS", raising=False)
+        with patch.object(metrics, "_metric_exporter") as build:
+            assert setup_metrics("svc") is not None
+        build.assert_not_called()
+        assert metrics._meter_provider is None
+
+    def test_enabled_exports_through_the_built_exporter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ENABLE_OTEL_METRICS", "true")
+        exporter = ConsoleMetricExporter(out=io.StringIO())
+        with (
+            patch(_DETECTOR, _cloud_run_detector()),
+            patch.object(metrics, "_metric_exporter", return_value=exporter),
+            # OTel accepts one global provider per process; keep it unset so
+            # later tests in the same run see the default.
+            patch.object(metrics, "set_meter_provider") as set_global,
+        ):
+            meter = setup_metrics("desirelines-postgres-writer")
+        set_global.assert_called_once_with(metrics._meter_provider)
+        meter.create_counter("desirelines.io/postgres_writer/events").add(1)
+        assert metrics._meter_provider is not None
+        metrics._meter_provider.force_flush()
+        assert "desirelines.io/postgres_writer/events" in exporter.out.getvalue()
+
+    def test_exporter_failure_falls_back_to_noop_meter(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setenv("ENABLE_OTEL_METRICS", "true")
+        with (
+            patch(_DETECTOR, _cloud_run_detector()),
+            patch.object(
+                metrics, "_metric_exporter", side_effect=RuntimeError("no ADC")
+            ),
+            caplog.at_level(logging.WARNING),
+        ):
+            meter = setup_metrics("svc")
+        meter.create_counter("x").add(1)
+        assert metrics._meter_provider is None
+        assert "OTel metrics setup failed" in caplog.text
