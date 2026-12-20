@@ -21,8 +21,9 @@ const mapDBTimeout = 30 * time.Second
 
 // mapCacheControl is the cache policy for the routes-map endpoints. It overrides
 // the auth group's no-store default: tiles and region summaries are stable per
-// user/day and expensive to regenerate, and `private` keeps them out of shared
-// caches, so a short private cache is safe and worthwhile.
+// user/day and expensive to regenerate. Paired with Vary: Authorization via
+// setPrivateCache, `private` keeps them out of shared caches and Vary isolates
+// them per bearer token inside a single browser's private cache.
 const mapCacheControl = "private, max-age=300, must-revalidate"
 
 // maxTileZoom bounds the z coordinate accepted by the vector-tile endpoint.
@@ -76,7 +77,7 @@ func (h *Handler) HandleMapTile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", mvtContentType)
-	w.Header().Set("Cache-Control", mapCacheControl)
+	setPrivateCache(w, mapCacheControl)
 	w.WriteHeader(http.StatusOK)
 	if _, werr := w.Write(tile); werr != nil {
 		h.logger.Error("Failed to write tile response", "error", werr, "operation", "get_map_tile")
@@ -146,7 +147,7 @@ func (h *Handler) HandleMapRegions(w http.ResponseWriter, r *http.Request) {
 		DefaultViewport: pickDefaultViewport(regions),
 	}
 
-	w.Header().Set("Cache-Control", mapCacheControl)
+	setPrivateCache(w, mapCacheControl)
 	server.RespondJSON(w, http.StatusOK, resp, h.logger)
 }
 
@@ -181,7 +182,7 @@ func (h *Handler) HandleMapDataset(w http.ResponseWriter, r *http.Request) {
 		Activities: activities,
 	}
 
-	w.Header().Set("Cache-Control", mapCacheControl)
+	setPrivateCache(w, mapCacheControl)
 	h.respondProtobuf(w, r, resp)
 }
 
@@ -259,6 +260,6 @@ func (h *Handler) HandleMapTileJSON(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	w.Header().Set("Cache-Control", mapCacheControl)
+	setPrivateCache(w, mapCacheControl)
 	server.RespondJSON(w, http.StatusOK, doc, h.logger)
 }

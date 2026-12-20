@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andy-esch/desirelines/packages/apigateway/config"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
@@ -425,9 +426,12 @@ func TestHandleMapTile(t *testing.T) {
 				if ct := w.Header().Get("Content-Type"); ct != mvtContentType {
 					t.Errorf("Content-Type = %q, want %q", ct, mvtContentType)
 				}
+				assertPrivateVaryAuth(t, w.Header(), mapCacheControl)
 				if !bytes.Equal(w.Body.Bytes(), tt.mock.MapTile) {
 					t.Errorf("body = %q, want %q", w.Body.Bytes(), tt.mock.MapTile)
 				}
+			} else if got := w.Header().Get("Cache-Control"); got != "" {
+				t.Errorf("unexpected Cache-Control %q on status %d", got, w.Code)
 			}
 		})
 	}
@@ -467,6 +471,7 @@ func TestHandleMapRegions(t *testing.T) {
 				t.Fatalf("status = %d, want %d", w.Code, tt.wantStatus)
 			}
 			if tt.wantLen >= 0 {
+				assertPrivateVaryAuth(t, w.Header(), mapCacheControl)
 				var resp repository.RegionsResponse
 				if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 					t.Fatalf("unmarshal response: %v", err)
@@ -492,6 +497,7 @@ func TestHandleMapTileJSON(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", w.Code)
 		}
+		assertPrivateVaryAuth(t, w.Header(), mapCacheControl)
 		assertValidTileJSON(t, w.Body.Bytes())
 	})
 
@@ -605,6 +611,7 @@ func TestHandleMapDataset(t *testing.T) {
 			if tt.wantLen < 0 {
 				return
 			}
+			assertPrivateVaryAuth(t, w.Header(), mapCacheControl)
 			// Body is protojson (camelCase keys), not the snake_case proto names.
 			var resp struct {
 				Activities []map[string]any `json:"activities"`
@@ -761,4 +768,73 @@ func TestHandleGetActivity(t *testing.T) {
 			}
 		})
 	}
+}
+
+// varyContains reports whether header's Vary values include token (case-insensitive,
+// handling both multiple Vary header lines and comma-separated lists per RFC 9110).
+func varyContains(h http.Header, token string) bool {
+	for _, line := range h.Values("Vary") {
+		for part := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func assertPrivateVaryAuth(t *testing.T, h http.Header, wantCacheControl string) {
+	t.Helper()
+	if got := h.Get("Cache-Control"); got != wantCacheControl {
+		t.Errorf("Cache-Control = %q, want %q", got, wantCacheControl)
+	}
+	if !varyContains(h, "Authorization") {
+		t.Errorf("Vary = %v, want Authorization included", h.Values("Vary"))
+	}
+}
+
+func TestSetCachePastData(t *testing.T) {
+	currentYear := time.Now().Year()
+	pastYear := currentYear - 1
+
+	t.Run("past year sets private Cache-Control and Vary: Authorization", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		w.Header().Add("Vary", "Origin")
+
+		setCachePastData(w, pastYear, "", false)
+
+		assertPrivateVaryAuth(t, w.Header(), pastDataCacheControl)
+		if !varyContains(w.Header(), "Origin") {
+			t.Errorf("Vary = %v, want existing Origin preserved", w.Header().Values("Vary"))
+		}
+	})
+
+	t.Run("past date range sets private Cache-Control and Vary: Authorization", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		setCachePastData(w, 0, fmt.Sprintf("%d-12-31", pastYear), true)
+		assertPrivateVaryAuth(t, w.Header(), pastDataCacheControl)
+	})
+
+	t.Run("current year leaves headers untouched so no-store stays in effect", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			year         int
+			to           string
+			useDateRange bool
+		}{
+			{"year param", currentYear, "", false},
+			{"date range", 0, fmt.Sprintf("%d-06-30", currentYear), true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				setCachePastData(w, tc.year, tc.to, tc.useDateRange)
+				if got := w.Header().Get("Cache-Control"); got != "" {
+					t.Errorf("Cache-Control = %q, want empty", got)
+				}
+				if got := w.Header().Values("Vary"); len(got) != 0 {
+					t.Errorf("Vary = %v, want empty", got)
+				}
+			})
+		}
+	})
 }

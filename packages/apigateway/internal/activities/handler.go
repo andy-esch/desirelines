@@ -509,7 +509,19 @@ func (h *Handler) handleMultiSportSource(w http.ResponseWriter, r *http.Request)
 	h.respondProtobuf(w, r, result)
 }
 
-// setCachePastData sets a private Cache-Control header if the data is from an immutable past year.
+// pastDataCacheControl is the cache policy for immutable past-year activity data.
+const pastDataCacheControl = "private, max-age=3600"
+
+// setPrivateCache sets a private Cache-Control directive alongside Vary: Authorization
+// so neither shared caches nor a single browser's private HTTP cache can cross-serve
+// responses across users on the same device. Uses Header.Add on Vary to preserve
+// Vary: Origin added by CORS middleware.
+func setPrivateCache(w http.ResponseWriter, cacheControl string) {
+	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Add("Vary", "Authorization")
+}
+
+// setCachePastData sets private, user-scoped caching headers if the data is from an immutable past year.
 func setCachePastData(w http.ResponseWriter, year int, to string, useDateRange bool) {
 	currentYear := time.Now().Year()
 	isPast := false
@@ -523,7 +535,7 @@ func setCachePastData(w http.ResponseWriter, year int, to string, useDateRange b
 	}
 
 	if isPast {
-		w.Header().Set("Cache-Control", "private, max-age=3600")
+		setPrivateCache(w, pastDataCacheControl)
 	}
 }
 
