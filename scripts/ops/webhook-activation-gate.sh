@@ -297,11 +297,13 @@ else:
     print(f"  {RED} callback_capability has unexpected labels: {sorted(results - ALLOWED)}")
 
 routes = {s["metric"]["labels"].get("http.route") for s in series("http/request.duration", "histogram")} - {None}
-if any(cap in r for r in routes):
-    print(f"  {RED} http_route label contains the capability")
+if not routes:
+    print(f"  {RED} http/request.duration has no data, so the route check did not run")
+elif any(cap in r for r in routes):
+    print(f"  {RED} http.route label contains the capability")
 else:
     hooks = sorted(r for r in routes if "webhook" in r)
-    print(f"  {GREEN} http_route labels are templates: {hooks or '(no webhook route sampled yet)'}")
+    print(f"  {GREEN} http.route labels are templates: {hooks or '(no webhook route sampled yet)'}")
 PY
 
 # ---------------------------------------------------------------------------
