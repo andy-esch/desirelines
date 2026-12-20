@@ -38,7 +38,8 @@ class Evidence:
     native_apply_watermark: datetime
     seeds: tuple[Seed, ...]
     pending: int
-    owners: frozenset[ActivityOwner]
+    activity_owners: tuple[tuple[int, ActivityOwner], ...]
+    topics: tuple[str, str]
 
 
 def timestamp(value: str) -> datetime:
@@ -50,7 +51,7 @@ def timestamp(value: str) -> datetime:
 
 def validate_receipt_topics(
     raw: dict[str, Any], receipts: list[dict[str, Any]]
-) -> None:
+) -> tuple[str, str]:
     native_topic = raw.get("native_topic")
     guarded_topic = raw.get("guarded_topic")
     if not (
@@ -67,6 +68,7 @@ def validate_receipt_topics(
             raise ValueError("receipt outside the two capture topics")
         if receipt["disposition"] == "applied" and topic != native_topic:
             raise ValueError("only native-topic receipts can be applied")
+    return native_topic, guarded_topic
 
 
 def read_evidence(raw: dict[str, Any], now: datetime) -> Evidence:
@@ -85,7 +87,7 @@ def read_evidence(raw: dict[str, Any], now: datetime) -> Evidence:
         or len(receipts) != count
     ):
         raise ValueError("capture count differs from the independent publication count")
-    validate_receipt_topics(raw, receipts)
+    topics = validate_receipt_topics(raw, receipts)
 
     identities = [receipt["message_id"] for receipt in receipts]
     if (
@@ -130,7 +132,7 @@ def read_evidence(raw: dict[str, Any], now: datetime) -> Evidence:
         applied.append(Seed(activity_id, int(owner.subject), seq, op))
     latest = {seed.id: seed for seed in sorted(applied, key=lambda seed: seed.seq)}
     return Evidence(
-        watermark, tuple(latest.values()), pending, frozenset(owners.values())
+        watermark, tuple(latest.values()), pending, tuple(owners.items()), topics
     )
 
 
@@ -180,16 +182,28 @@ def binding_checks(root: str) -> str:
 
 
 def snapshot_bindings(
+    project: str,
     dataset: str,
-    captured_owners: frozenset[ActivityOwner],
+    evidence: Evidence,
     read_bindings: Callable[[], frozenset[ActivityOwner]] | None,
 ) -> frozenset[ActivityOwner] | None:
+    if dataset == "desirelines":
+        environment = project.removeprefix("desirelines-")
+        prefix = f"projects/{project}/topics/"
+        topics = tuple(topic.removeprefix(prefix) for topic in evidence.topics)
+        if topics != (
+            f"desirelines-activity-rows-{environment}",
+            f"desirelines-activity-rows-guarded-{environment}",
+        ):
+            raise ValueError(
+                "capture topics differ from the live environment's activity-row topics"
+            )
     if read_bindings is None:
         if dataset == "desirelines":
             raise ValueError("the live dataset requires a sealed registry read")
         return None
     bindings = read_bindings()
-    if not captured_owners.issubset(bindings):
+    if any(owner not in bindings for _, owner in evidence.activity_owners):
         raise ValueError("captured owners differ from active registry bindings")
     return bindings
 
@@ -215,7 +229,7 @@ def verify(
         raise ValueError(
             "detach direct BigQuery subscriptions before checking the copy"
         )
-    bindings = snapshot_bindings(dataset, evidence.owners, read_bindings)
+    bindings = snapshot_bindings(db.project, dataset, evidence, read_bindings)
 
     source = db.get_table(f"{root}.activities_live", timeout=15)
     copy = db.get_table(f"{root}.activities_guarded", timeout=15)
@@ -281,13 +295,25 @@ SELECT
     WHERE e.subject IS DISTINCT FROM o.subject OR e.seq IS DISTINCT FROM o.seq) AS seed_differences,
   (SELECT COUNT(*) FROM expected AS e LEFT JOIN copy_rows AS c USING (id)
     WHERE (e.op = 'DELETE' AND c.id IS NOT NULL)
-       OR (e.op = 'UPSERT' AND c.subject IS DISTINCT FROM e.subject)) AS terminal_differences
+       OR (e.op = 'UPSERT' AND c.subject IS DISTINCT FROM e.subject)) AS terminal_differences,
+  (SELECT COUNT(*) FROM copy_rows c JOIN UNNEST(@captured) AS item
+    ON c.id = CAST(JSON_VALUE(item, '$.id') AS INT64)
+    WHERE c.subject IS DISTINCT FROM CAST(JSON_VALUE(item, '$.subject') AS INT64)
+  ) AS captured_owner_differences
 {binding_checks(root) if bindings is not None else ""}
 """  # noqa: S608
     params = [
         bigquery.ArrayQueryParameter(
             "seeds", "STRING", [json.dumps(asdict(seed)) for seed in evidence.seeds]
-        )
+        ),
+        bigquery.ArrayQueryParameter(
+            "captured",
+            "STRING",
+            [
+                json.dumps({"id": activity_id, "subject": owner.subject})
+                for activity_id, owner in evidence.activity_owners
+            ],
+        ),
     ]
     if bindings is not None:
         params.append(

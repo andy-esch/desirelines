@@ -185,8 +185,24 @@ def test_gate_requires_the_reviewed_applied_baseline(
 OWNER = ActivityOwner(UPSERT["uid"], UPSERT["subject"], UPSERT["generation"])
 
 
-def test_live_gate_checks_connection_seed_against_two_registry_reads() -> None:
-    evidence = read_evidence(capture(UPSERT, receipt("DELETE", 2, "pending")), NOW)
+@pytest.mark.parametrize("qualified_topics", [False, True])
+def test_live_gate_checks_connection_seed_against_two_registry_reads(
+    qualified_topics: bool,
+) -> None:
+    pending = {**receipt("DELETE", 2, "pending"), "id": "9007199254741002"}
+    raw = capture(UPSERT, pending)
+    if qualified_topics:
+        prefix = f"projects/{PROJECT}/topics/"
+        raw = {
+            **raw,
+            "native_topic": prefix + NATIVE_TOPIC,
+            "guarded_topic": prefix + GUARDED_TOPIC,
+            "receipts": [
+                {**event, "topic": prefix + event["topic"]}
+                for event in (UPSERT, pending)
+            ],
+        }
+    evidence = read_evidence(raw, NOW)
     clients, _ = frozen_clients(evidence)
     other = ActivityOwner("other", "32", OWNER.generation)
     reader = Mock(return_value=frozenset({OWNER, other}))
@@ -204,6 +220,56 @@ def test_live_gate_checks_connection_seed_against_two_registry_reads() -> None:
     params = clients.db.query.call_args.kwargs["job_config"].query_parameters
     expected = next(param for param in params if param.name == "bindings")
     assert [json.loads(value)["subject"] for value in expected.values] == ["31", "32"]
+    captured = next(param for param in params if param.name == "captured")
+    assert [json.loads(value) for value in captured.values] == [
+        {"id": 9007199254741001, "subject": "31"},
+        {"id": 9007199254741002, "subject": "31"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("native_topic", "guarded_topic"),
+    [
+        ("temporary-dev-capture", GUARDED_TOPIC),
+        (
+            NATIVE_TOPIC,
+            "projects/desirelines-dev/topics/desirelines-activity-rows-guarded-prod",
+        ),
+        (GUARDED_TOPIC, NATIVE_TOPIC),
+    ],
+)
+def test_live_gate_rejects_wrong_capture_topics(
+    native_topic: str, guarded_topic: str
+) -> None:
+    raw = {**capture(), "native_topic": native_topic, "guarded_topic": guarded_topic}
+    evidence = read_evidence(raw, NOW)
+    clients, _ = frozen_clients(evidence)
+    reader = Mock()
+
+    with pytest.raises(
+        ValueError, match="capture topics differ from the live environment"
+    ):
+        verify(
+            clients.db, clients.pubsub, "desirelines", evidence, read_bindings=reader
+        )
+    reader.assert_not_called()
+    clients.db.query.assert_not_called()
+
+
+def test_live_gate_rejects_captured_activity_owned_by_another_copied_subject() -> None:
+    evidence = read_evidence(capture(receipt("DELETE", 2, "pending")), NOW)
+    clients, report = frozen_clients(evidence)
+    report["captured_owner_differences"] = 1
+    other = ActivityOwner("other", "32", OWNER.generation)
+
+    with pytest.raises(ValueError, match="captured_owner_differences=1"):
+        verify(
+            clients.db,
+            clients.pubsub,
+            "desirelines",
+            evidence,
+            read_bindings=lambda: frozenset({OWNER, other}),
+        )
 
 
 @pytest.mark.parametrize(

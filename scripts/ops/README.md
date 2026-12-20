@@ -97,15 +97,16 @@ writers paused, including on-demand job executions. Set
 script that copies the applied rows with `INSERT ... SELECT`. Then run
 `just bq-guarded-cutover-check evidence.json prod`. The copy must match both
 the applied and fresh source reads. For the live dataset, the check also
-compares the installed connection seed and captured owners with the sealed
-Firestore registry and verifies ownership coverage for every copied row.
-Keep the evidence JSON in a protected local file. Use read access to the
-registry, project subscriptions and analytics tables.
+compares the installed seed and captured owners with the sealed Firestore
+registry and checks that every copied subject has a binding. Captured
+activities already in the copy must have matching subjects. Keep the evidence
+JSON in a protected local file. The check needs Firestore, Pub/Sub and BigQuery
+read access and permission to run BigQuery jobs.
 
 | Field | Required evidence |
 | --- | --- |
 | `capture_start`, `capture_end` | Inclusive start and exclusive end in UTC. |
-| `native_topic`, `guarded_topic` | Distinct Pub/Sub topic names recorded from the capture subscriptions. |
+| `native_topic`, `guarded_topic` | The environment's native and guarded activity-row topics for a live check. Use the same topic names in receipts. |
 | `observed_publications` | Independently verified publication count across both topics for the window. |
 | `sealed_control_update_time` | Required for the live dataset. Copy the UTC seal timestamp from the environment's reviewed GitOps identity bootstrap checkpoint. |
 | `native_delivered_through`, `native_apply_watermark` | UTC delivery upper bound and exact frozen [apply watermark](https://docs.cloud.google.com/bigquery/docs/change-data-capture#monitor-table-upsert-operation-progress) from the past seven days. |
