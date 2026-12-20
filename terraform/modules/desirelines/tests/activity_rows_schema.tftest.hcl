@@ -281,7 +281,8 @@ run "prod_preserves_deployed_schema" {
       length(google_bigquery_table_iam_member.guarded_analytics_rows) == 0 &&
       length(google_pubsub_subscription_iam_member.guarded_analytics_subscriber) == 0 &&
       length(google_service_account_iam_member.guarded_analytics_impersonation) == 0 &&
-      length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
+      length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0 &&
+      length(google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher) == 0
     )
     error_message = "Production must explicitly opt in to guarded analytics staging."
   }
@@ -304,6 +305,15 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
       log_level                               = "INFO"
       dispatcher_activity_row_encoding        = "proto"
       dispatcher_activity_row_publish_enabled = true
+    }
+  }
+
+  override_resource {
+    target          = google_service_account.dispatcher
+    override_during = plan
+    values = {
+      email = "dispatcher@desirelines-test.iam.gserviceaccount.com"
+      name  = "projects/desirelines-test/serviceAccounts/dispatcher@desirelines-test.iam.gserviceaccount.com"
     }
   }
 
@@ -344,10 +354,18 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
       google_pubsub_subscription_iam_member.guarded_analytics_subscriber[0].subscription == google_pubsub_subscription.activity_rows_guarded[0].name &&
       length(google_cloud_run_v2_job.guarded_analytics) == 0 &&
       length(google_service_account_iam_member.guarded_analytics_impersonation) == 0 &&
-      length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0 &&
-      length(google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher) == 0
+      length(google_pubsub_topic_iam_member.guarded_analytics_fixture_publisher) == 0
     )
-    error_message = "Production stages the writer identity. The job requires a separate opt-in, and rehearsal grants stay in dev."
+    error_message = "Production stages the writer identity. The job requires a separate opt-in, and fixture grants stay in dev."
+  }
+
+  assert {
+    condition = (
+      google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher[0].topic == google_pubsub_topic.activity_rows_guarded[0].name &&
+      google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher[0].role == "roles/pubsub.publisher" &&
+      google_pubsub_topic_iam_member.dispatcher_guarded_activity_rows_publisher[0].member == "serviceAccount:${google_service_account.dispatcher.email}"
+    )
+    error_message = "Production staging must give the dispatcher publisher access on the guarded topic."
   }
 }
 

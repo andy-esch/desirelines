@@ -63,9 +63,11 @@ the write before retrying.
 
 ### Staging the production job
 
-Rehearse the updated job in dev, then promote its pipeline image. Pin the
-released module and enable `enable_guarded_analytics_prod_job` with guarded
-analytics staging already in place. Expect the hosted plan to add only the job.
+Guarded staging grants the dispatcher publisher access on the guarded topic.
+Verify that grant before the route switch.
+
+Rehearse the job in dev and promote its pipeline image. Pin the released module
+and enable `enable_guarded_analytics_prod_job` after staging.
 Use the [deployment readback](../../docs/guides/deployment.md#verify-deployment)
 to verify its digest, readiness and guarded writer identity. Confirm zero
 executions, an idle guarded queue, and native CDC delivery to `activities_live`.
