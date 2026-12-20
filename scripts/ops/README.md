@@ -96,21 +96,26 @@ writers paused, including on-demand job executions. Set
 `@@max_staleness_override = INTERVAL 7 DAY` in the BigQuery
 script that copies the applied rows with `INSERT ... SELECT`. Then run
 `just bq-guarded-cutover-check evidence.json prod`. The copy must match both
-the applied and fresh source reads. Keep the evidence JSON in a protected local
-file. The check needs permission to list project subscriptions.
+the applied and fresh source reads. For the live dataset, the check also
+compares the installed seed and captured owners with the sealed Firestore
+registry and checks that every copied subject has a binding. Captured
+activities already in the copy must have matching subjects. Keep the evidence
+JSON in a protected local file. The check needs Firestore, Pub/Sub and BigQuery
+read access and permission to run BigQuery jobs.
 
 | Field | Required evidence |
 | --- | --- |
 | `capture_start`, `capture_end` | Inclusive start and exclusive end in UTC. |
-| `native_topic`, `guarded_topic` | Distinct Pub/Sub topic names recorded from the capture subscriptions. |
+| `native_topic`, `guarded_topic` | The environment's native and guarded activity-row topics for a live check. Use the same topic names in receipts. |
 | `observed_publications` | Independently verified publication count across both topics for the window. |
+| `sealed_control_update_time` | Required for the live dataset. Copy the UTC seal timestamp from the environment's reviewed GitOps identity bootstrap checkpoint. |
 | `native_delivered_through`, `native_apply_watermark` | UTC delivery upper bound and exact frozen [apply watermark](https://docs.cloud.google.com/bigquery/docs/change-data-capture#monitor-table-upsert-operation-progress) from the past seven days. |
 | `receipts` | Per-message `topic`, `message_id`, UTC `published_at`, and `disposition` (`applied`, `pending`, `hold`). Only native-topic receipts can be `applied`. Include decoded `id`, `subject`, `uid`, `generation`, `seq`, and `op` for applied and pending messages. IDs and subjects are decimal strings. |
 
 Seed the highest reviewed applied sequence per activity, including deletes.
 Name the `id`, `subject`, and `seq` destination columns in the insert. Keep
-pending events queued and reconcile holds before rerunning the check. Retain
-the check summary for the handoff.
+pending events queued and reconcile holds or pending connection cleanups
+before rerunning the check. Retain the check summary for the handoff.
 
 ## Related
 
