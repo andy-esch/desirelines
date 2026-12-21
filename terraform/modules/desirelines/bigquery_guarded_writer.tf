@@ -78,9 +78,9 @@ resource "google_pubsub_subscription" "activity_rows_guarded" {
   }
 }
 
-# Stage the dev publisher grant before a route change so it can propagate.
+# Stage the topic grant with the queue so IAM can propagate before a route change.
 resource "google_pubsub_topic_iam_member" "dispatcher_guarded_activity_rows_publisher" {
-  count = var.environment == "dev" ? 1 : 0
+  count = local.stage_guarded_analytics ? 1 : 0
 
   topic  = google_pubsub_topic.activity_rows_guarded[0].name
   role   = "roles/pubsub.publisher"

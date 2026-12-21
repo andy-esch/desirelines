@@ -89,7 +89,7 @@ variable "enable_activity_row_publish_alert" {
 }
 
 variable "enable_guarded_analytics_staging" {
-  description = "Provision production's guarded analytics tables, pull queue, and writer identity for cutover preparation. Native CDC routing stays active. Dev stages these resources by default."
+  description = "Stage production's guarded analytics tables, pull queue, writer identity and scoped Pub/Sub grants before cutover. Dev stages these resources by default."
   type        = bool
   default     = false
   nullable    = false
