@@ -1,4 +1,4 @@
-"""Commit and acknowledge a batch against the guarded analytics tables."""
+"""Write batches and purge exact connections in guarded BigQuery analytics."""
 
 import base64
 from collections.abc import Callable, Sequence
@@ -17,6 +17,103 @@ PROJECTS = {"dev": "desirelines-dev", "prod": "desirelines-prod"}
 DATASET = "desirelines"
 ACTIVITY_TABLE = "activities_guarded"
 SEQUENCE = re.compile(r"[0-9A-F]{16}/[0-9A-F]{16}")
+QueryParameters = tuple[
+    bigquery.ArrayQueryParameter | bigquery.ScalarQueryParameter, ...
+]
+
+
+def _guarded_tables(
+    project: str, environment: str, scratch_suffix: str | None
+) -> tuple[str, str, str, str]:
+    expected_project = PROJECTS.get(environment)
+    if expected_project is None or expected_project != project:
+        raise ValueError("BigQuery project does not match the guarded writer target")
+    if scratch_suffix is None:
+        dataset = f"{project}.{DATASET}"
+        activity, connections, order = (
+            ACTIVITY_TABLE,
+            "activities_guarded_connections",
+            "activities_guarded_order",
+        )
+    else:
+        if environment != "dev" or not re.fullmatch(r"[0-9a-f]{12}", scratch_suffix):
+            raise ValueError("scratch mode requires a disposable dev suffix")
+        dataset = f"{project}.scratch_shadow_{scratch_suffix}"
+        activity, connections, order = (
+            "activities_live",
+            "connections",
+            "activity_order",
+        )
+    return (
+        dataset,
+        f"`{dataset}.{activity}`",
+        f"`{dataset}.{connections}`",
+        f"`{dataset}.{order}`",
+    )
+
+
+def _query(
+    db: bigquery.Client, sql: str, params: QueryParameters, *, purpose: str
+) -> bigquery.QueryJob:
+    job = db.query(
+        sql,
+        job_retry=None,
+        timeout=20,
+        job_config=bigquery.QueryJobConfig(
+            maximum_bytes_billed=256 * 1024**2,
+            query_parameters=list(params),
+            labels={"purpose": purpose},
+        ),
+    )
+    try:
+        job.result(timeout=65, job_retry=None)
+    except TimeoutError as error:
+        error.add_note(f"BigQuery job {job.job_id} may still be running.")
+        raise
+    return job
+
+
+def purge_guarded_connection(
+    db: bigquery.Client,
+    owner: ActivityOwner,
+    *,
+    environment: str,
+    scratch_suffix: str | None = None,
+) -> bigquery.QueryJob:
+    """Close a connection and purge its rows with the writer's fence.
+
+    The caller verifies revocation and holds reconnect through cleanup.
+    """
+    _, activity, connections, order = _guarded_tables(
+        db.project, environment, scratch_suffix
+    )
+    generation = owner.generation
+    if generation is None:
+        raise ValueError("guarded purge requires a connection generation")
+    validate_generation(generation)
+    return _query(
+        db,
+        f"""
+BEGIN TRANSACTION;
+ASSERT (
+  SELECT COUNT(*) = 1 AND COUNTIF(uid = @uid AND generation = @generation) = 1
+  FROM {connections} WHERE provider = 'strava' AND subject = @subject
+) AS 'guarded purge requires one exact connection';
+
+-- Touch the binding even on retry to serialize against writes and reconnect.
+UPDATE {connections} SET active = FALSE, revision = revision + 1
+WHERE provider = 'strava' AND subject = @subject AND uid = @uid AND generation = @generation;
+DELETE FROM {activity} WHERE athlete.id = @subject;
+DELETE FROM {order} WHERE subject = @subject;
+COMMIT TRANSACTION;
+""",  # noqa: S608 -- fixed guarded table names and bound owner values
+        (
+            bigquery.ScalarQueryParameter("subject", "INT64", int(owner.subject)),
+            bigquery.ScalarQueryParameter("uid", "STRING", owner.uid),
+            bigquery.ScalarQueryParameter("generation", "STRING", generation),
+        ),
+        purpose="guarded-analytics-purge",
+    )
 
 
 def decode(message: dict[str, Any]) -> dict[str, Any]:
@@ -113,39 +210,17 @@ class GuardedWriter:
         environment: str = "dev",
         scratch_suffix: str | None = None,
     ) -> None:
-        project_id = PROJECTS.get(environment)
-        if project_id is None or db.project != project_id:
-            raise ValueError(
-                "BigQuery project does not match the guarded writer target"
-            )
-        if scratch_suffix is not None and (
-            environment != "dev" or not re.fullmatch(r"[0-9a-f]{12}", scratch_suffix)
-        ):
-            raise ValueError("scratch mode requires a disposable dev suffix")
-
+        self.dataset, self.activity, self.connections, self.order = _guarded_tables(
+            db.project, environment, scratch_suffix
+        )
         _validate_schema(schema)
         self.db = db
         self.acknowledge = acknowledge
         if scratch_suffix is None:
-            self.dataset = f"{project_id}.{DATASET}"
             subscription = f"desirelines-activity-rows-guarded-writer-{environment}"
-            activity, connections, order = (
-                ACTIVITY_TABLE,
-                "activities_guarded_connections",
-                "activities_guarded_order",
-            )
         else:
-            self.dataset = f"{project_id}.scratch_shadow_{scratch_suffix}"
             subscription = f"scratch-shadow-{scratch_suffix}"
-            activity, connections, order = (
-                "activities_live",
-                "connections",
-                "activity_order",
-            )
-        self.subscription = f"projects/{project_id}/subscriptions/{subscription}"
-        self.activity = f"`{self.dataset}.{activity}`"
-        self.connections = f"`{self.dataset}.{connections}`"
-        self.order = f"`{self.dataset}.{order}`"
+        self.subscription = f"projects/{db.project}/subscriptions/{subscription}"
 
         columns = [f"`{field.name}`" for field in schema]
         projection = ", ".join(
@@ -215,26 +290,9 @@ COMMIT TRANSACTION;
     def query(
         self,
         sql: str,
-        params: tuple[
-            bigquery.ArrayQueryParameter | bigquery.ScalarQueryParameter, ...
-        ] = (),
+        params: QueryParameters = (),
     ) -> bigquery.QueryJob:
-        job = self.db.query(
-            sql,
-            job_retry=None,
-            timeout=20,
-            job_config=bigquery.QueryJobConfig(
-                maximum_bytes_billed=256 * 1024**2,
-                query_parameters=list(params),
-                labels={"purpose": "guarded-analytics-writer"},
-            ),
-        )
-        try:
-            job.result(timeout=65, job_retry=None)
-        except TimeoutError as error:
-            error.add_note(f"BigQuery job {job.job_id} may still be running.")
-            raise
-        return job
+        return _query(self.db, sql, params, purpose="guarded-analytics-writer")
 
     def commit_batch(self, received: list[dict[str, Any]]) -> bigquery.QueryJob:
         batch = [json.dumps(decode(item["message"])) for item in received]

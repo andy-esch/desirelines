@@ -69,6 +69,12 @@ Before loading the production copy, check as the deletion identity that
 guarded tables.
 [BigQuery table permission check](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/tables/testIamPermissions)
 
+The [guarded purge](../../packages/stravapipe/src/stravapipe/adapters/gcp/guarded_analytics.py)
+closes an exact generation and deletes its analytics rows and ordering keys
+in one transaction. The [dev rehearsal](../../scripts/ops/README.md#analytics-shadow-rehearsal)
+exercises it. Production activation requires connecting it to V2 cleanup and
+handling the frozen native table and retained copies.
+
 ### Generation-aware delivery
 
 V2 requires a complete registry pair with the captured generation or a matching

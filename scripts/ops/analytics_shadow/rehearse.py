@@ -27,6 +27,7 @@ from stravapipe.adapters.gcp.guarded_analytics import (
     PROJECTS,
     GuardedWriter,
     decode,
+    purge_guarded_connection,
 )
 from stravapipe.domain.ownership import ActivityOwner
 
@@ -151,6 +152,7 @@ class Fixture:
     topic: str
     schema: list[bigquery.SchemaField]
     subjects_by_id: dict[int, int] | None = None
+    scratch_suffix: str | None = None
 
     def send(
         self,
@@ -246,6 +248,11 @@ class Fixture:
         job = self.worker.query(sql, params)
         return {row.id: dict(row.items()) for row in job.result()}
 
+    def purge(self, owner: ActivityOwner) -> bigquery.QueryJob:
+        return purge_guarded_connection(
+            self.worker.db, owner, environment="dev", scratch_suffix=self.scratch_suffix
+        )
+
 
 def verify_redelivery(fixture: Fixture, rows: dict[int, dict[str, Any]]) -> None:
     worker = fixture.worker
@@ -271,39 +278,57 @@ def verify_redelivery(fixture: Fixture, rows: dict[int, dict[str, Any]]) -> None
     check(fixture.read() == rows, "replay preserves the committed rows")
 
 
-def purge_fixture(worker: GuardedWriter, owner: ActivityOwner) -> bigquery.QueryJob:
-    return worker.query(
-        f"""
-BEGIN TRANSACTION;
-UPDATE {worker.connections} SET active = FALSE, revision = revision + 1
-WHERE provider = 'strava' AND subject = @subject AND uid = @uid AND generation = @generation;
-ASSERT @@row_count = 1 AS 'purge requires the exact connection';
-DELETE FROM {worker.activity} WHERE athlete.id = @subject;
-DELETE FROM {worker.order} WHERE subject = @subject;
-COMMIT TRANSACTION;
-""",  # noqa: S608 -- fixed dev tables, bound fixture owner
-        (
-            bigquery.ScalarQueryParameter("subject", "INT64", int(owner.subject)),
-            bigquery.ScalarQueryParameter("uid", "STRING", owner.uid),
-            bigquery.ScalarQueryParameter("generation", "STRING", owner.generation),
-        ),
-    )
+def expect_purge_rejected(fixture: Fixture, owner: ActivityOwner) -> None:
+    try:
+        fixture.purge(owner)
+    except BadRequest as exc:
+        if "guarded purge requires one exact connection" not in str(exc):
+            raise
+        print(f"Rejected unsafe purge: {exc}", flush=True)
+    else:
+        raise RuntimeError("Purge accepted an outdated or ambiguous binding")
 
 
 def verify_reconnect(fixture: Fixture, other: dict[str, Any]) -> None:
     worker = fixture.worker
-    purge = purge_fixture(worker, ActivityOwner(f"fixture-{A}", str(A), OLD))
-    print(f"generation purge: {purge.job_id}", flush=True)
-    check(fixture.read() == {KEEP: other}, "purge preserves the other owner")
+    revoked = ActivityOwner(f"fixture-{A}", str(A), OLD)
+    for label in ("generation purge", "same-generation purge retry"):
+        purge = fixture.purge(revoked)
+        print(f"{label}: {purge.job_id}", flush=True)
+        check(fixture.read() == {KEEP: other}, "purge preserves the other owner")
+
+    worker.query(f"""
+ASSERT NOT EXISTS (SELECT 1 FROM {worker.order} WHERE subject = {A})
+AND EXISTS (SELECT 1 FROM {worker.order} WHERE id = {KEEP} AND subject = {B})
+AS 'purge removes only the disconnected owner ordering keys';
+""")  # noqa: S608 -- generated scratch table and fixture constants
+    fixture.send(A, FIRST, 950, rich=True)
+    fixture.send(A, UNSEEN, 950)
+    fixture.apply("delayed deliveries while disconnected", fixture.pull(2))
+    check(fixture.read() == {KEEP: other}, "closed binding fences late deliveries")
+
     worker.query(f"""
 UPDATE {worker.connections} SET active = TRUE, generation = '{NEW}'
 WHERE subject = {A} AND generation = '{OLD}' AND NOT active
 """)  # noqa: S608 -- generated scratch table and fixture constants
     fixture.send(A, FIRST, 999, rich=True)
+    fixture.send(A, UNSEEN, 999)
     fresh = fixture.send(A, FIRST, 120, generation=NEW)
-    fixture.apply("old and replacement generations", fixture.pull(2))
+    fixture.apply("old and replacement generations", fixture.pull(3))
     expected = {FIRST: fresh, KEEP: other}
     check(fixture.read() == expected, "apply only the replacement generation")
+
+    expect_purge_rejected(fixture, revoked)
+    worker.query(f"""
+INSERT INTO {worker.connections}
+VALUES ('strava', {A}, 'fixture-{A}', '{FUTURE}', FALSE, 0);
+""")  # noqa: S608 -- generated scratch table and fixture constants
+    expect_purge_rejected(fixture, ActivityOwner(revoked.uid, revoked.subject, NEW))
+    worker.query(f"""
+DELETE FROM {worker.connections}
+WHERE provider = 'strava' AND subject = {A} AND generation = '{FUTURE}';
+""")  # noqa: S608 -- generated scratch table and fixture constants
+    check(fixture.read() == expected, "rejected purges preserve both owners")
 
     fixture.send(A, UNSEEN, 120, generation=NEW)
     fixture.send(B, UNSEEN, 130)
@@ -372,7 +397,16 @@ def rehearse(scratch: Path) -> None:
     print(f"Creating disposable resources {name} in {PROJECT}", flush=True)
     with ExitStack() as cleanup:
         provision(worker, pubsub, schema, cleanup)
-        exercise(Fixture(worker, pubsub, scratch / "publish-rows", name, schema))
+        exercise(
+            Fixture(
+                worker,
+                pubsub,
+                scratch / "publish-rows",
+                name,
+                schema,
+                scratch_suffix=suffix,
+            )
+        )
     print(
         f"PASS: verified {len(schema)} columns, replay, ordering and purge. Scratch resources removed.",
         flush=True,
@@ -424,7 +458,7 @@ COMMIT TRANSACTION;
         other = fixture.send(b, keep, 100)
         verify_redelivery(fixture, {first: initial, keep: other})
 
-        purge = purge_fixture(worker, ActivityOwner(f"fixture-{a}", str(a), OLD))
+        purge = fixture.purge(ActivityOwner(f"fixture-{a}", str(a), OLD))
         print(f"Fixture purge: {purge.job_id}", flush=True)
         check(
             fixture.read() == {keep: other}, "purge preserves the other fixture owner"
