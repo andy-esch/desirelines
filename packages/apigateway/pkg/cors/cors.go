@@ -75,17 +75,24 @@ func validateOrigin(origin string) error {
 	return fmt.Errorf("plaintext HTTP is allowed only for loopback origins")
 }
 
-// SetHeaders sets appropriate CORS headers if the request origin is allowed.
-// Returns true if origin was allowed, false otherwise.
+// SetHeaders sets CORS headers for allowed origins and emits Vary: Origin
+// whenever an allowlist is configured (so shared caches key by Origin even on
+// non-CORS or rejected requests). Returns false if Origin is duplicate or disallowed.
 func (h *Handler) SetHeaders(w http.ResponseWriter, r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-
-	// No origin header means same-origin request or non-browser client
-	if origin == "" {
-		return true
+	if len(h.allowedOrigins) > 0 {
+		w.Header().Add("Vary", "Origin")
 	}
 
-	// Check if origin is in allowlist (O(1) map lookup)
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 || (len(origins) == 1 && origins[0] == "") {
+		return true
+	}
+	if len(origins) > 1 {
+		h.logger.Warn("CORS: Multiple Origin headers rejected", "count", len(origins))
+		return false
+	}
+
+	origin := origins[0]
 	if h.allowedOrigins[origin] {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
@@ -93,20 +100,18 @@ func (h *Handler) SetHeaders(w http.ResponseWriter, r *http.Request) bool {
 		// browser can read it cross-origin via response.headers.get(). Without
 		// this, the header reaches the browser but is hidden from JS.
 		w.Header().Set("Access-Control-Expose-Headers", "X-Trace-Id")
-		w.Header().Add("Vary", "Origin")
 		return true
 	}
 
-	// Origin not allowed
-	h.logger.Warn("CORS: Origin not allowed", "origin", origin)
+	h.logger.Warn("CORS: Origin not allowed")
 	return false
 }
 
 // HandlePreflight responds to CORS preflight (OPTIONS) requests.
-// Only sets CORS method/header/cache headers if the origin is allowed.
+// Only sets CORS method/header/cache headers when an Origin header is present
+// and allowed.
 func (h *Handler) HandlePreflight(w http.ResponseWriter, r *http.Request) {
-	// Only set preflight headers if origin is allowed
-	if h.SetHeaders(w, r) {
+	if h.SetHeaders(w, r) && w.Header().Get("Access-Control-Allow-Origin") != "" {
 		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
 		// traceparent/tracestate/baggage allow the browser to propagate W3C
 		// trace context for browser→apigateway correlation. apigateway is

@@ -398,60 +398,37 @@ func TestGetTraceContext_NilContext(t *testing.T) {
 }
 
 func TestCloudRunRealIP(t *testing.T) {
+	const fallback = "10.0.0.1:1234"
 	tests := []struct {
 		name         string
-		xff          string
-		initialAddr  string
+		xff          []string
 		expectedAddr string
 	}{
-		{
-			name:         "single IP in XFF",
-			xff:          "203.0.113.50",
-			initialAddr:  "10.0.0.1:1234",
-			expectedAddr: "203.0.113.50",
-		},
-		{
-			name:         "attacker-prepended IP uses rightmost",
-			xff:          "1.1.1.1, 203.0.113.50",
-			initialAddr:  "10.0.0.1:1234",
-			expectedAddr: "203.0.113.50",
-		},
-		{
-			name:         "multiple spoofed IPs uses rightmost",
-			xff:          "9.9.9.9, 8.8.8.8, 203.0.113.50",
-			initialAddr:  "10.0.0.1:1234",
-			expectedAddr: "203.0.113.50",
-		},
-		{
-			name:         "no XFF preserves RemoteAddr",
-			xff:          "",
-			initialAddr:  "10.0.0.1:1234",
-			expectedAddr: "10.0.0.1:1234",
-		},
-		{
-			name:         "whitespace is trimmed",
-			xff:          "1.1.1.1,  203.0.113.50 ",
-			initialAddr:  "10.0.0.1:1234",
-			expectedAddr: "203.0.113.50",
-		},
+		{"single IP", []string{"203.0.113.50"}, "203.0.113.50"},
+		{"attacker-prepended IP uses rightmost", []string{"1.1.1.1, 203.0.113.50"}, "203.0.113.50"},
+		{"multiple spoofed IPs uses rightmost", []string{"9.9.9.9, 8.8.8.8, 203.0.113.50"}, "203.0.113.50"},
+		{"no XFF preserves RemoteAddr", nil, fallback},
+		{"whitespace trimmed", []string{"1.1.1.1,  203.0.113.50 "}, "203.0.113.50"},
+		{"multiple XFF headers uses rightmost header", []string{"1.1.1.1", "203.0.113.50"}, "203.0.113.50"},
+		{"IPv6 canonicalized", []string{"1.1.1.1, 2001:db8::1"}, "2001:db8::1"},
+		{"IPv4-mapped IPv6 unmapped", []string{"::ffff:203.0.113.50"}, "203.0.113.50"},
+		{"zone-scoped IPv6 rejected", []string{"1.1.1.1, fe80::1%eth0"}, fallback},
+		{"malformed rightmost does not fall back to earlier IP", []string{"1.1.1.1, not-an-ip"}, fallback},
+		{"trailing comma skips empty slot", []string{"1.1.1.1, 203.0.113.50,"}, "203.0.113.50"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var capturedAddr string
-			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				capturedAddr = r.RemoteAddr
 			})
-
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.RemoteAddr = tt.initialAddr
-			if tt.xff != "" {
-				req.Header.Set("X-Forwarded-For", tt.xff)
+			req.RemoteAddr = fallback
+			for _, h := range tt.xff {
+				req.Header.Add("X-Forwarded-For", h)
 			}
-			w := httptest.NewRecorder()
-
-			CloudRunRealIP(next).ServeHTTP(w, req)
-
+			CloudRunRealIP(next).ServeHTTP(httptest.NewRecorder(), req)
 			if capturedAddr != tt.expectedAddr {
 				t.Errorf("RemoteAddr = %q, want %q", capturedAddr, tt.expectedAddr)
 			}

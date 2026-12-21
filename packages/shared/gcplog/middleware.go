@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -283,26 +284,37 @@ func formatTraceID(traceID, projectID string) string {
 	return fmt.Sprintf("projects/%s/traces/%s", projectID, traceID)
 }
 
-// CloudRunRealIP is middleware that sets r.RemoteAddr to the real client IP.
-//
-// On Cloud Run (behind Google Front End / GCLB), Google's infrastructure appends the
-// real client IP to the end of X-Forwarded-For. An attacker can prepend arbitrary IPs,
-// so we must use the rightmost (last) entry — the one added by trusted infrastructure.
-//
-// This replaces chiMiddleware.RealIP which trusts the leftmost IP and is therefore
-// vulnerable to spoofing behind reverse proxies that append.
+// CloudRunRealIP sets r.RemoteAddr to the rightmost valid IP across all
+// X-Forwarded-For headers (RFC 9110 §5.3), preventing left-side spoofing behind
+// Google Front End. Behind Firebase Hosting rewrites, GFE appends the Hosting
+// proxy egress IP; rightmost-IP stays necessary while Cloud Run is directly
+// reachable (per-UID limiting or a load balancer is needed for end-user IP isolation).
 func CloudRunRealIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			// X-Forwarded-For: <client-supplied>, ..., <real-client-ip>
-			// Take the rightmost entry (added by Google's infrastructure).
-			parts := strings.Split(xff, ",")
-			if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
-				r.RemoteAddr = ip
-			}
+		if ip := rightmostValidXFF(r.Header.Values("X-Forwarded-For")); ip != "" {
+			r.RemoteAddr = ip
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func rightmostValidXFF(headers []string) string {
+	for i := len(headers) - 1; i >= 0; i-- {
+		parts := strings.Split(headers[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			candidate := strings.TrimSpace(parts[j])
+			if candidate == "" {
+				continue
+			}
+			addr, err := netip.ParseAddr(candidate)
+			if err != nil || addr.Zone() != "" {
+				// Stop on malformed input rather than falling back to earlier entries.
+				return ""
+			}
+			return addr.Unmap().String()
+		}
+	}
+	return ""
 }
 
 // BridgeRequestID is middleware that copies chi's request ID into the apierrors

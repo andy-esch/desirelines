@@ -57,6 +57,10 @@ func newTestRouterWithAuth(activityRepo repository.ActivityRepository, authMW se
 // newTestRouterWithSynthetic creates a chi.Router wired with the real handlers, CORS, auth middleware,
 // and optional dev-only synthetic fault route.
 func newTestRouterWithSynthetic(activityRepo repository.ActivityRepository, authMW server.AuthMiddleware, allowedOrigins []string, enableSynthetic bool, logger *slog.Logger) chi.Router {
+	return newTestRouterWithReadiness(activityRepo, authMW, nil, allowedOrigins, enableSynthetic, logger)
+}
+
+func newTestRouterWithReadiness(activityRepo repository.ActivityRepository, authMW, readinessMW server.AuthMiddleware, allowedOrigins []string, enableSynthetic bool, logger *slog.Logger) chi.Router {
 	// Load sport config for tests (uses embedded config)
 	sportConfig, err := config.NewSportConfig("")
 	if err != nil {
@@ -83,6 +87,7 @@ func newTestRouterWithSynthetic(activityRepo repository.ActivityRepository, auth
 	routerCfg := server.RouterConfig{
 		CORSHandler:           corsHandler,
 		AuthMiddleware:        authMW,
+		ReadinessMiddleware:   readinessMW,
 		EnableSyntheticFaults: enableSynthetic,
 	}
 

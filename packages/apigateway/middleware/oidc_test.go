@@ -91,4 +91,19 @@ func TestOIDCAuthMiddleware(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("duplicate Authorization headers rejected before validator", func(t *testing.T) {
+		v := &mockOIDCValidator{payload: validPayload()}
+		m := NewOIDCAuthMiddleware(v, audience, subject, gcplog.NewNoOpLogger())
+		req := httptest.NewRequest(http.MethodGet, "/ready", nil)
+		req.Header.Add("Authorization", "Bearer signed-token")
+		req.Header.Add("Authorization", "Bearer bogus")
+		w := httptest.NewRecorder()
+		m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})).ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized || v.gotToken != "" {
+			t.Errorf("duplicate headers: status=%d gotToken=%q, want 401 and validator not called", w.Code, v.gotToken)
+		}
+	})
 }

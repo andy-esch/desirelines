@@ -323,3 +323,61 @@ func TestHandler_SecurityCases(t *testing.T) {
 		}
 	})
 }
+
+func TestHandler_EdgeProxyInvariants(t *testing.T) {
+	logger := slog.Default()
+
+	t.Run("duplicate Origin headers rejected", func(t *testing.T) {
+		h, err := NewHandler([]string{"https://example.com"}, logger, false)
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		req.Header.Add("Origin", "https://example.com")
+		req.Header.Add("Origin", "https://evil.example")
+		w := httptest.NewRecorder()
+		if h.SetHeaders(w, req) {
+			t.Error("duplicate Origin headers should be rejected")
+		}
+		if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Errorf("Access-Control-Allow-Origin = %q, want empty", got)
+		}
+	})
+
+	t.Run("Vary Origin emitted when Origin is absent or disallowed", func(t *testing.T) {
+		h, err := NewHandler([]string{"https://example.com"}, logger, false)
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		for _, origin := range []string{"", "https://evil.example", "https://example.com.", "https://example.com:443"} {
+			req := httptest.NewRequest(http.MethodGet, "/test", nil)
+			if origin != "" {
+				req.Header.Set("Origin", origin)
+			}
+			w := httptest.NewRecorder()
+			h.SetHeaders(w, req)
+			if got := w.Header().Get("Vary"); got != "Origin" {
+				t.Errorf("origin=%q: Vary = %q, want Origin", origin, got)
+			}
+		}
+	})
+
+	t.Run("OPTIONS without Origin emits no preflight allow headers", func(t *testing.T) {
+		h, err := NewHandler([]string{"https://example.com"}, logger, false)
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodOptions, "/test", nil)
+		w := httptest.NewRecorder()
+		h.HandlePreflight(w, req)
+		if w.Code != http.StatusNoContent {
+			t.Errorf("status = %d, want 204", w.Code)
+		}
+		if got := w.Header().Get("Access-Control-Allow-Methods"); got != "" {
+			t.Errorf("Access-Control-Allow-Methods = %q, want empty without Origin", got)
+		}
+		if got := w.Header().Get("Vary"); got != "Origin" {
+			t.Errorf("Vary = %q, want Origin", got)
+		}
+	})
+}
