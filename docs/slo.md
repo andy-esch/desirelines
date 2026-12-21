@@ -104,18 +104,18 @@ postgres-writer is on the user-noticed critical path.
 | **Window** | Rolling 30 days |
 | **Error budget** | ~37-150 5xx responses/month (7.5K-30K requests/month at 0.5%) |
 | **Metric source** | Cloud Run `request_count` scoped to the apigateway service via an explicit `resource.label."service_name"` filter, split by `response_code_class` (5xx = bad). The parent service binding is organizational only and does **not** restrict the SLI — see `slos.tf`. |
-| **Scope: all requests to the service** | `request_count` carries no URL/path label, so the SLI counts **every** request to apigateway — not just `/v1/*`. The path exclusions this row originally claimed (`/ready`+`/health` canaries, `/api/auth/*` OAuth) are **not** applied today. ⚠️ Consequence: apigateway's own `/ready` cold-start 5xx (rare — the handler retries once before returning 503) and any `/api/auth/*` 5xx burn this budget, a smaller dose of the same cold-start contamination the SLI service-scoping (H1) and readiness-metric work (M1) set out to remove. Real path scoping is achievable: apigateway **already emits** `workload.googleapis.com/desirelines.io/http/request.duration` (see `gcplog.HTTPRequestLoggerWithMetrics`) tagged with `http.route`, `http.status_code`, `http.method` — and it already **excludes** `/health`+`/ready`. The planned fix is to rewire SLO 4 (availability, via the histogram's count by `http.status_code`) and SLO 5 onto it, filtered to `/v1/*` routes (which also drops `/api/auth/*`). **Not yet wired — needs live Metrics-Explorer verification first**: it exports under `generic_task` (not `cloud_run_revision`), so the service-identity label and the OTel→GCP-sanitized label names (e.g. `http.route` vs `http_route`) must be confirmed, plus the OTel-metric first-apply gating noted at line 85. Tracked as a follow-up. |
+| **Scope: all requests to the service** | `request_count` carries no URL/path label, so the SLI counts **every** request to apigateway, not just `/v1/*`. ⚠️ Consequence: apigateway's own `/ready` cold-start 5xx (rare: the handler retries once before returning 503) and any `/api/auth/*` 5xx burn this budget. **Planned scoping:** the apigateway also counts requests in `desirelines.io/http/requests`, with the same labels and `/health`+`/ready` exclusion as the histogram SLO 5 reads. A good/total ratio needs a counter like that (Cloud Monitoring rejects a histogram there), and an SLO can't be created on a metric the project has never written. So the SLI switches to it, filtered to `/v1` routes with `http.status_code` 5xx as bad, once the counter has data in dev and prod. |
 | **Rationale** | Higher volume than dispatcher → tighter target meaningful. 99.5% absorbs individual transient blips (Neon cold compute, Cloud Run cold start) without flapping; sustained issue still trips burn-rate alert quickly. |
 
 ### SLO 5 — Apigateway latency
 
 | Aspect | Value |
 |---|---|
-| **SLI** | `% of /v1/* requests completing in < 1000ms` |
+| **SLI** | `% of /v1/* requests completing within 1000ms` |
 | **Target** | 95% |
 | **Window** | Rolling 30 days |
 | **Error budget** | 5% of requests can be slow without burning |
-| **Metric source** | Cloud Run native `request_latencies` distribution scoped to the apigateway service via an explicit `resource.label."service_name"` filter (parent binding is organizational only — see `slos.tf`), counting non-5xx responses (`response_code_class != "5xx"`) that complete within the 1000ms cut. Same "all requests to the service, no path label" scope caveat as SLO 4. |
+| **Metric source** | The apigateway's OTel request histogram, `prometheus.googleapis.com/desirelines.io/http/request.duration/histogram` on resource `prometheus_target`, filtered to `job="desirelines-api-gateway"` and an `http.route` matching `/v1(/.*)?`, and excluding 5xx (`http.status_code` matching `5..`). The middleware already leaves out `/health` and `/ready`; the route filter also drops `/auth/*` and unmatched paths (route `unknown`). 1000ms is a bucket boundary of the histogram, so the cut is exact. Requires `enable_application_metric_alerts`: without it (a new project whose apigateway has served no traffic yet) the SLI reads Cloud Run's `request_latencies` for the whole service instead. |
 | **Rationale** | Sub-second is the right "feels responsive" target for the dashboard. 95% is conservative — observed warm-path p95 from production traces was 21-118ms, so the 1000ms budget includes plenty of headroom for cold-start variance. Tighten if real p95 stabilizes well below 500ms. |
 
 ## Error budget policy
@@ -181,6 +181,15 @@ Resolved 2026-05-10:
    - Slow-burn → Slack only (lower urgency)
    - Reuse existing `local.notification_channels` in `monitoring.tf`
 
+Resolved 2026-12-20:
+
+- **SLO 5 path scope**: read the apigateway's OTel request
+  histogram, filtered to `/v1` routes, instead of Cloud Run's
+  `request_latencies`. Only `service` and `slo_id` force a new SLO,
+  so the SLI change applies in place. Budget figures from before
+  the switch measured every request to the service, probes and
+  `/api/auth/*` included.
+
 ## Implementation status
 
 **Decisions:**
@@ -204,6 +213,11 @@ Resolved 2026-05-10:
       Services for dev.
 - [x] Burn-rate alert pairs (fast 1h/14.4× + slow 6h/6×) wired for
       SLOs 1, 4, 5 — 6 alert policies, all in "OK" state.
+- [x] **SLO 5 scoped to `/v1` routes** via the OTel request
+      histogram (Decisions log, 2026-12-20).
+- [ ] **SLO 4 scoped to `/v1` routes** via the
+      `desirelines.io/http/requests` counter, once it has data in dev
+      and prod.
 - [x] `docs/architecture/observability.md` Metrics section updated
       with canonical metric names + operation labels (shipped
       alongside PR #598).

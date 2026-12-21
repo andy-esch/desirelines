@@ -11,8 +11,9 @@
 # GCP-native SLOs (this file): SLO 1 (dispatcher availability),
 # SLO 4 (apigateway availability), SLO 5 (apigateway latency). All three
 # attach to Cloud Run services via `google_monitoring_service` with
-# `basic_service { service_type = "CLOUD_RUN" }` and use Cloud Run's
-# native metrics (request_count, request_latencies).
+# `basic_service { service_type = "CLOUD_RUN" }`. SLO 1 and SLO 4 read Cloud
+# Run's request_count; SLO 5 reads the apigateway's OTel request histogram
+# (see its section).
 #
 # MQL-based SLOs (separate from this file): SLO 2 (Pub/Sub DLQ ratio) and
 # SLO 3 (custom freshness histogram). These target non-Cloud-Run signals
@@ -63,12 +64,13 @@ resource "google_monitoring_service" "dispatcher" {
 # Implementation note: this measures whole-apigateway availability, not
 # strictly /v1/*. Cloud Run's native `request_count` metric carries
 # `response_code_class` but no path label, so /ready, /health, and
-# /api/auth/* are included. For a single-user app this imprecision is
-# acceptable: those endpoints are reliably 200 (which inflates the SLO
-# slightly toward "more available") and OAuth callback failures are rare
-# enough not to materially shift the calculation. If we ever need strict
-# /v1/* scoping, swap to an MQL-based SLO using the OTel
-# `http/request.duration` histogram which has http.route labels.
+# /api/auth/* are included, and a probe's cold-start 5xx spends budget.
+#
+# Strict /v1 scoping reads the apigateway's `desirelines.io/http/requests`
+# counter, which carries the same labels as the histogram SLO 5 reads: a
+# good/total ratio needs a numeric counter and rejects a histogram. An SLO
+# can't be created on a metric the project has never written, so the switch
+# waits until the counter has data in every environment.
 
 resource "google_monitoring_slo" "apigateway_availability" {
   # `service` takes the short service ID, NOT the full resource path.
@@ -303,23 +305,48 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_bu
 # ============================================================================
 # SLO 5 — Apigateway latency (target: 95% under 1s over 30 days)
 # ============================================================================
-# SLI: % of /v1/* requests completing in < 1000ms.
+# SLI: % of /v1 requests completing in <= 1000ms, excluding 5xx.
 #
-# Different SLI shape than the availability SLOs: this uses `distribution_cut`
-# rather than `good_total_ratio` because Cloud Run's request_latencies metric
-# is a histogram (distribution), not a counter. The "good" fraction is
-# requests whose duration falls within `range.max`.
+# Reads the apigateway's request histogram, desirelines.io/http/request.duration
+# (packages/shared/gcplog/middleware.go). It labels each request with its chi
+# route and leaves out the /health and /ready probes; the route filter keeps
+# /auth/* and unmatched paths (route "unknown") out too. `/v1(/.*)?` also
+# matches the bare /v1 route and the dev-only /v1/__synthetic_fault__ route.
 #
-# Filter excludes 5xx responses to avoid the "fast 500 makes the SLO look
-# better" artifact: a request that errored fast doesn't validate the
-# latency story, and 5xx is already covered by SLO 4 (availability). This
-# follows the SRE Workbook recommendation to count latency only on
-# successful requests.
+# `distribution_cut` counts the requests whose duration falls within
+# `range.max`. 1000 is one of the histogram's bucket boundaries
+# (extendedDurationBuckets in packages/shared/otel/provider.go), so the cut is
+# exact; a `max` between boundaries makes Cloud Monitoring estimate within a
+# bucket.
 #
-# Same whole-service vs strict /v1/* imprecision as SLO 4 — Cloud Run's
-# native metric doesn't carry path labels. /ready, /health, /api/auth/* are
-# included; their typical latencies are sub-100ms which boosts the SLO
-# slightly toward "more meeting target." Acceptable for the pilot.
+# Excludes 5xx: a request that errored fast doesn't validate the latency
+# story, and SLO 4 already counts it (the SRE Workbook counts latency only on
+# successful requests).
+#
+# Without enable_application_metric_alerts the SLI reads Cloud Run's
+# request_latencies instead, which has no route label and so counts every
+# request. Creating an SLO fails while its metric has never been written in
+# the project, so a new project starts there and switches once the apigateway
+# has served /v1 traffic. Either way the SLO updates in place.
+
+locals {
+  # service.name the apigateway passes to otel.Setup
+  # (packages/apigateway/cmd/apigateway/main.go), exported as the `job` label.
+  apigateway_otel_job = "desirelines-api-gateway"
+
+  apigateway_latency_sli_filter = var.enable_application_metric_alerts ? join(" ", [
+    "metric.type=\"prometheus.googleapis.com/desirelines.io/http/request.duration/histogram\"",
+    "resource.type=\"prometheus_target\"",
+    "resource.label.\"job\"=\"${local.apigateway_otel_job}\"",
+    "metric.label.\"http.route\"=monitoring.regex.full_match(\"/v1(/.*)?\")",
+    "NOT metric.label.\"http.status_code\"=monitoring.regex.full_match(\"5..\")",
+    ]) : join(" ", [
+    "metric.type=\"run.googleapis.com/request_latencies\"",
+    "resource.type=\"cloud_run_revision\"",
+    "resource.label.\"service_name\"=\"${google_cloud_run_v2_service.api_gateway.name}\"",
+    "metric.label.\"response_code_class\"!=\"5xx\"",
+  ])
+}
 
 resource "google_monitoring_slo" "apigateway_latency" {
   service             = google_monitoring_service.apigateway.service_id
@@ -330,14 +357,12 @@ resource "google_monitoring_slo" "apigateway_latency" {
 
   request_based_sli {
     distribution_cut {
-      # Explicit service_name scope — basic_service binding is organizational
-      # only and does not restrict the SLI (see the SLO 2 note below). Without
-      # this the SLI mixes every service's request_latencies into the apigateway
-      # latency budget. Matches alerts.tf.
-      distribution_filter = "metric.type=\"run.googleapis.com/request_latencies\" resource.type=\"cloud_run_revision\" resource.label.\"service_name\"=\"${google_cloud_run_v2_service.api_gateway.name}\" metric.label.\"response_code_class\"!=\"5xx\""
+      # Scoped by its own labels (job or service_name): the basic_service
+      # binding is organizational only and does not restrict the SLI (see the
+      # SLO 2 note below).
+      distribution_filter = local.apigateway_latency_sli_filter
       range {
-        # Cloud Run request_latencies is reported in milliseconds.
-        # 1000ms = 1 second; counts requests <= this as "good."
+        # Both metrics report milliseconds; requests <= 1000ms are "good."
         max = 1000
       }
     }
