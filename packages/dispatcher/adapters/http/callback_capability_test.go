@@ -15,6 +15,7 @@ import (
 	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 	"github.com/andy-esch/desirelines/packages/shared/ratelimit"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -418,13 +419,17 @@ func TestWebhookCallbackCapability_RecordsOnlyBoundedOutcomes(t *testing.T) {
 
 func TestWebhookCallbackCapability_HTTPMetricUsesRouteTemplate(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
-	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	histogram, err := provider.Meter("test").Float64Histogram("test/http_duration")
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")
+	histogram, err := meter.Float64Histogram("test/http_duration")
 	if err != nil {
 		t.Fatalf("create histogram: %v", err)
 	}
+	counter, err := meter.Int64Counter("test/http_requests")
+	if err != nil {
+		t.Fatalf("create counter: %v", err)
+	}
 	h := newCallbackCapabilityHandler(t, testWebhookCapability, func(cfg *HandlerConfig) {
-		cfg.HTTPHistogram = histogram
+		cfg.HTTPMetrics = gcplog.RequestMetrics{Duration: histogram, Count: counter}
 	})
 	w := httptest.NewRecorder()
 	h.RegisterRoutes().ServeHTTP(w, verificationRequest("/webhook/"+testWebhookCapability))
@@ -439,23 +444,38 @@ func TestWebhookCallbackCapability_HTTPMetricUsesRouteTemplate(t *testing.T) {
 	if strings.Contains(fmt.Sprint(rm), testWebhookCapability) {
 		t.Fatal("HTTP metric retained callback capability")
 	}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name != "test/http_duration" {
-				continue
-			}
-			points, ok := m.Data.(metricdata.Histogram[float64])
-			if !ok || len(points.DataPoints) != 1 {
-				t.Fatalf("histogram data = %#v, want one point", m.Data)
-			}
-			route, exists := points.DataPoints[0].Attributes.Value("http.route")
-			if !exists || route.AsString() != "/webhook/{callback_capability}" {
-				t.Errorf("http.route = %q (exists=%v), want route template", route.AsString(), exists)
-			}
-			return
+	routes := httpRoutesByMetric(rm)
+	for _, name := range []string{"test/http_duration", "test/http_requests"} {
+		if got := routes[name]; len(got) != 1 || got[0] != "/webhook/{callback_capability}" {
+			t.Errorf("%s http.route = %v, want one point on the route template", name, got)
 		}
 	}
-	t.Fatal("HTTP duration metric not collected")
+}
+
+// httpRoutesByMetric returns each histogram and int64 counter data point's
+// http.route value, keyed by metric name.
+func httpRoutesByMetric(rm metricdata.ResourceMetrics) map[string][]string {
+	routes := map[string][]string{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			var sets []attribute.Set
+			switch data := m.Data.(type) {
+			case metricdata.Histogram[float64]:
+				for _, dp := range data.DataPoints {
+					sets = append(sets, dp.Attributes)
+				}
+			case metricdata.Sum[int64]:
+				for _, dp := range data.DataPoints {
+					sets = append(sets, dp.Attributes)
+				}
+			}
+			for _, set := range sets {
+				route, _ := set.Value("http.route")
+				routes[m.Name] = append(routes[m.Name], route.AsString())
+			}
+		}
+	}
+	return routes
 }
 
 func callbackCapabilityOutcomes(rm metricdata.ResourceMetrics) map[string]int64 {

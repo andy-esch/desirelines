@@ -3,12 +3,15 @@ package gcplog
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/trace"
@@ -656,11 +659,12 @@ func TestWithCloudTraceContext_InvalidOTelSpan(t *testing.T) {
 }
 
 func TestHTTPRequestLoggerWithMetrics_SkipsProbePaths(t *testing.T) {
-	// Pins down the signal-quality fix: GCP uptime checks (/health) and
-	// Cloud Scheduler probes (/ready) hit constantly with sub-1ms latencies
-	// that would drag the histogram P50 down. They MUST NOT contribute to
-	// http/request.duration. Mirrors the trace-filter rationale at
-	// cmd/apigateway/main.go:117-121 (otelhttp.WithFilter).
+	// GCP uptime checks (/health) and Cloud Scheduler probes (/ready) hit
+	// constantly with sub-1ms latencies that would drag the histogram P50
+	// down, and their cold-start failures would spend the availability SLO's
+	// budget. They MUST NOT contribute to http/request.duration or
+	// http/requests. Mirrors the trace filter in cmd/apigateway/main.go
+	// (otelhttp.WithFilter).
 	cases := []struct {
 		name       string
 		path       string
@@ -680,10 +684,14 @@ func TestHTTPRequestLoggerWithMetrics_SkipsProbePaths(t *testing.T) {
 			if err != nil {
 				t.Fatalf("create histogram: %v", err)
 			}
+			counter, err := meter.Int64Counter("test.http.requests")
+			if err != nil {
+				t.Fatalf("create counter: %v", err)
+			}
 
 			logger, _ := NewCaptureLogger()
 			r := chi.NewRouter()
-			r.Use(HTTPRequestLoggerWithMetrics(logger, hist))
+			r.Use(HTTPRequestLoggerWithMetrics(logger, RequestMetrics{Duration: hist, Count: counter}))
 			r.Get("/v1/foo", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 			r.Get("/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 			r.Get("/ready", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -697,14 +705,90 @@ func TestHTTPRequestLoggerWithMetrics_SkipsProbePaths(t *testing.T) {
 				t.Fatalf("collect: %v", collectErr)
 			}
 
-			recorded := histogramRecordCount(rm)
-			switch {
-			case tc.wantRecord && recorded != 1:
-				t.Errorf("expected 1 histogram record for %s, got %d", tc.path, recorded)
-			case !tc.wantRecord && recorded != 0:
-				t.Errorf("expected 0 histogram records for %s (probe path), got %d", tc.path, recorded)
+			wantRecords, wantCount := uint64(0), int64(0)
+			if tc.wantRecord {
+				wantRecords, wantCount = 1, 1
+			}
+			if recorded := histogramRecordCount(rm); recorded != wantRecords {
+				t.Errorf("histogram records for %s = %d, want %d", tc.path, recorded, wantRecords)
+			}
+			if counted := counterSum(rm); counted != wantCount {
+				t.Errorf("counter sum for %s = %d, want %d", tc.path, counted, wantCount)
 			}
 		})
+	}
+}
+
+func TestHTTPRequestLoggerWithMetrics_CounterAndHistogramShareAttributes(t *testing.T) {
+	// The availability SLO divides counter series and the latency SLO cuts the
+	// histogram, both filtered on these labels; a label on one and not the
+	// other would make the two SLOs measure different requests.
+	reader := sdkmetric.NewManualReader()
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")
+	hist, err := meter.Float64Histogram("test.http.request.duration")
+	if err != nil {
+		t.Fatalf("create histogram: %v", err)
+	}
+	counter, err := meter.Int64Counter("test.http.requests")
+	if err != nil {
+		t.Fatalf("create counter: %v", err)
+	}
+
+	logger, _ := NewCaptureLogger()
+	r := chi.NewRouter()
+	r.Use(HTTPRequestLoggerWithMetrics(logger, RequestMetrics{Duration: hist, Count: counter}))
+	r.Get("/v1/activities/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	for _, path := range []string{"/v1/activities/42", "/no-such-route"} {
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+	}
+
+	var rm metricdata.ResourceMetrics
+	if collectErr := reader.Collect(context.Background(), &rm); collectErr != nil {
+		t.Fatalf("collect: %v", collectErr)
+	}
+	histogramSets, counterSets := map[string]bool{}, map[string]bool{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch data := m.Data.(type) {
+			case metricdata.Histogram[float64]:
+				for _, dp := range data.DataPoints {
+					histogramSets[dp.Attributes.Encoded(attribute.DefaultEncoder())] = true
+				}
+			case metricdata.Sum[int64]:
+				for _, dp := range data.DataPoints {
+					counterSets[dp.Attributes.Encoded(attribute.DefaultEncoder())] = true
+				}
+			}
+		}
+	}
+	want := map[string]bool{
+		"http.method=GET,http.route=/v1/activities/{id},http.status_code=503": true,
+		"http.method=GET,http.route=unknown,http.status_code=404":             true,
+	}
+	if !maps.Equal(histogramSets, want) {
+		t.Errorf("histogram attribute sets = %v, want %v", histogramSets, want)
+	}
+	if !maps.Equal(counterSets, want) {
+		t.Errorf("counter attribute sets = %v, want %v", counterSets, want)
+	}
+}
+
+func TestRequestMetricsRecord_SkipsUnsetInstruments(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	counter, err := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test").Int64Counter("test.http.requests")
+	if err != nil {
+		t.Fatalf("create counter: %v", err)
+	}
+
+	RequestMetrics{}.Record(context.Background(), http.MethodGet, http.StatusOK, "/v1/x", time.Millisecond)
+	RequestMetrics{Count: counter}.Record(context.Background(), http.MethodGet, http.StatusOK, "/v1/x", time.Millisecond)
+
+	var rm metricdata.ResourceMetrics
+	if collectErr := reader.Collect(context.Background(), &rm); collectErr != nil {
+		t.Fatalf("collect: %v", collectErr)
+	}
+	if got := counterSum(rm); got != 1 {
+		t.Errorf("counter sum = %d, want 1", got)
 	}
 }
 
@@ -721,6 +805,24 @@ func histogramRecordCount(rm metricdata.ResourceMetrics) uint64 {
 			}
 			for _, dp := range h.DataPoints {
 				total += dp.Count
+			}
+		}
+	}
+	return total
+}
+
+// counterSum sums every int64 counter data point in the collected
+// ResourceMetrics.
+func counterSum(rm metricdata.ResourceMetrics) int64 {
+	var total int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				continue
+			}
+			for _, dp := range sum.DataPoints {
+				total += dp.Value
 			}
 		}
 	}

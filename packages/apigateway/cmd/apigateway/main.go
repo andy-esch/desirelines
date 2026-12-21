@@ -231,7 +231,7 @@ type Dependencies struct {
 	firestoreClient  *firestore.Client
 	authHandler      *auth.Handler
 	logger           *slog.Logger
-	httpHistogram    otelmetric.Float64Histogram
+	httpMetrics      gcplog.RequestMetrics
 	readinessTimeout time.Duration
 
 	// enableSyntheticFaults gates the SLO-rehearsal endpoints in
@@ -267,6 +267,16 @@ func newDurationHistogram(meter otelmetric.Meter, log *slog.Logger, name, desc s
 	return h
 }
 
+// newCounter creates an Int64Counter. Errors are non-fatal, as in
+// newDurationHistogram.
+func newCounter(meter otelmetric.Meter, log *slog.Logger, name, desc string) otelmetric.Int64Counter {
+	c, err := meter.Int64Counter(name, otelmetric.WithDescription(desc))
+	if err != nil {
+		log.Warn("Failed to create counter", "name", name, "error", err)
+	}
+	return c
+}
+
 // initDependencies creates and wires all application dependencies.
 // This is the composition root following hexagonal architecture.
 func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger, meter otelmetric.Meter, tracer trace.Tracer) (*Dependencies, error) {
@@ -296,8 +306,11 @@ func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger,
 	// so there was no time-series to alert a degraded allowlist on.
 	accessHist := newDurationHistogram(meter, log, "desirelines.io/auth/check_access.duration", "Allowlist access-check duration")
 	oauthHist := newDurationHistogram(meter, log, "desirelines.io/strava/oauth_exchange.duration", "Strava OAuth exchange duration")
-	httpHist := newDurationHistogram(meter, log, "desirelines.io/http/request.duration", "HTTP request duration")
-	deps.httpHistogram = httpHist
+	deps.httpMetrics = gcplog.RequestMetrics{
+		Duration: newDurationHistogram(meter, log, "desirelines.io/http/request.duration", "HTTP request duration"),
+		// The apigateway availability SLO reads this counter, filtered to /v1 routes.
+		Count: newCounter(meter, log, "desirelines.io/http/requests", "HTTP requests served, excluding probes"),
+	}
 
 	// 3. Initialize CORS handler. Strict in any non-local environment so a
 	// missing ALLOWED_ORIGINS fails the deploy at boot rather than
@@ -450,7 +463,7 @@ func buildRouter(deps *Dependencies) http.Handler {
 		AuthRateLimiter:       deps.authRateLimiter,
 		UserRateLimiter:       deps.userRateLimiter,
 		TileRateLimiter:       deps.tileRateLimiter,
-		HTTPHistogram:         deps.httpHistogram,
+		HTTPMetrics:           deps.httpMetrics,
 		EnableSyntheticFaults: deps.enableSyntheticFaults,
 	}
 
