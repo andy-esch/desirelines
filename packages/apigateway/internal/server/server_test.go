@@ -480,6 +480,27 @@ func TestNewRouter_UndefinedRoutes(t *testing.T) {
 	})
 }
 
+func TestIsAuthenticatedActivityRequest(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/v1/activities", true},
+		{"/v1/activities/2024/metadata", true},
+		{"/v1/activities/map/tiles/9/1/2", true},
+		{"/v1/activities-other", false},
+		{"/v1/sports/config", false},
+		{"/health", false},
+		{"/auth/strava", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if got := IsAuthenticatedActivityRequest(req); got != tc.want {
+			t.Errorf("IsAuthenticatedActivityRequest(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
 // TestNewRouter_AuthRateLimiterScopedToAuth asserts that the auth-scoped rate
 // limiter applies only to /auth/* routes and does NOT additionally gate /v1/*.
 // Built with very low rates so that the second /auth/* hit must be rejected,

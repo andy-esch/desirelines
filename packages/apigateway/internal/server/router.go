@@ -31,9 +31,10 @@ type RouterConfig struct {
 	// ReadinessMiddleware protects the DB-touching /ready endpoint with
 	// service-to-service OIDC. It may be nil only in local development/tests.
 	ReadinessMiddleware AuthMiddleware
-	RateLimiter         *ratelimit.Limiter
-	AuthRateLimiter     *ratelimit.Limiter // applied only to /auth/*
-	TileRateLimiter     *ratelimit.Limiter // applied only to the bursty MVT tile route
+	RateLimiter         *ratelimit.Limiter // per-IP fallback for public/unauthenticated routes
+	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter on /auth/*
+	UserRateLimiter     *ratelimit.Limiter // per-UID limiter on authenticated non-tile routes
+	TileRateLimiter     *ratelimit.Limiter // higher-burst per-UID limiter on the MVT tile route
 	HTTPHistogram       metric.Float64Histogram
 
 	// EnableSyntheticFaults gates the synthetic-fault routes in
@@ -79,18 +80,13 @@ type AuthenticatedRoutes struct {
 	SyntheticFault http.HandlerFunc
 }
 
-// TilePathPrefix is the URL path of the MVT vector-tile route. Tile traffic has a
-// fundamentally different request profile from the JSON API — a single slippy-map
-// viewport requests many tiles at once — so the global per-IP limiter skips this
-// prefix (see IsTileRequest) and a dedicated, higher-burst limiter is scoped to
-// the route in NewRouter. This keeps the JSON/auth limiter posture untouched.
-const TilePathPrefix = "/v1/activities/map/tiles/"
-
-// IsTileRequest reports whether r targets the MVT tile route. Wired into the
-// global rate limiter's Skip hook (cmd/apigateway) so bursty tile requests don't
-// trip the JSON limiter's small burst bucket.
-func IsTileRequest(r *http.Request) bool {
-	return strings.HasPrefix(r.URL.Path, TilePathPrefix)
+// IsAuthenticatedActivityRequest reports whether r targets an authenticated
+// /v1/activities route (including MVT tiles). Wired into the root per-IP
+// limiter's Skip hook so shared proxy egress IPs (e.g. Firebase Hosting
+// rewrites) cannot throttle across users; those routes are governed by the
+// per-UID UserRateLimiter and TileRateLimiter after AuthMiddleware.
+func IsAuthenticatedActivityRequest(r *http.Request) bool {
+	return r.URL.Path == "/v1/activities" || strings.HasPrefix(r.URL.Path, "/v1/activities/")
 }
 
 // NewRouter creates a configured chi router with all routes registered.
@@ -115,15 +111,15 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 	// the limiter rejects (it writes the 429 and returns without calling next).
 	// Three constraints pin this order:
 	//
-	//  1. CloudRunRealIP must precede the limiter — the limiter keys per-IP
-	//     buckets off r.RemoteAddr and would otherwise bucket every request from
+	//  1. CloudRunRealIP must precede the limiter — per-IP buckets key off
+	//     r.RemoteAddr and would otherwise share one bucket across callers.
 	//  2. SecurityHeaders + CORS must precede the limiter, so a global 429 carries
 	//     Access-Control-Allow-Origin and a browser can actually read it (and the
 	//     Retry-After the limiter computes). Registered after, the response is
 	//     opaque cross-origin and surfaces as a network error instead of a 429.
 	//     Neither depends on the client IP, so they sit safely between the two.
-	//     This matches the tile limiter (scoped inside /v1) and the auth limiter
-	//     (inside /auth), both of which already reject inside CORS coverage.
+	//     This matches the user/tile limiters (scoped inside /v1) and the auth
+	//     limiter (inside /auth), all of which already reject inside CORS coverage.
 	//  3. The logger/metrics + span-stamp middleware stay *inside* the limiter, so
 	//     a 429 short-circuits before them. Deliberate, and the same call the
 	//     dispatcher documents at its own r.Use(rateLimiter.Middleware): folding
@@ -189,55 +185,58 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 
 		// Authenticated route group
 		r.Group(func(r chi.Router) {
-			// no-store must wrap auth so 401/403/503 responses are not cacheable
-			// either; chi executes Use-registered middleware outermost-first.
+			// no-store must wrap auth so 401/403/503/429 responses are not cacheable;
+			// chi executes Use-registered middleware outermost-first.
 			r.Use(NoCacheHeaders)
 			r.Use(cfg.AuthMiddleware.Middleware)
 
-			// Multi-sport endpoints (PostgreSQL backed)
-			r.Get("/activities/{year}/metadata", auth.GetMetadata)
-			r.Get("/activities/{year}/metrics", auth.GetMetrics)
-			r.Get("/activities/{year}/source", auth.GetSource)
-
-			// Map subsystem: per-region viewport summary + MVT vector tiles.
-			r.Get("/activities/map/regions", auth.GetMapRegions)
-			// TileJSON metadata (zoom levels + LOD switch) — static, so it skips the
-			// tile-specific rate limiter below and uses the shared auth-group chain.
-			r.Get("/activities/map/tiles.json", auth.GetMapTileJSON)
-			// The tile route gets its OWN limiter (bursty profile) scoped here,
-			// INSIDE the /v1 group — so it runs after the root CORSMiddleware and a
-			// tile 429 carries CORS headers (surfaces truthfully), with no reorder
-			// of the shared chain. The global limiter skips this path (IsTileRequest).
+			// Bursty MVT tile route gets its own higher-burst per-UID limiter
+			// outside UserRateLimiter so viewport fan-out doesn't trip the JSON
+			// burst cap, while still sitting inside root CORS + NoCacheHeaders.
 			if cfg.TileRateLimiter != nil {
 				r.With(cfg.TileRateLimiter.Middleware).
 					Get("/activities/map/tiles/{z}/{x}/{y}", auth.GetMapTile)
 			} else {
 				r.Get("/activities/map/tiles/{z}/{x}/{y}", auth.GetMapTile)
 			}
-			// Full geo-bearing dataset (scalars + region tags + optional bbox)
-			// for the client-side cross-filter model. Single response, no pagination.
-			r.Get("/activities/map/dataset", auth.GetMapDataset)
 
-			// Monthly (month × sport × geographic) aggregate for the charts view.
-			// Static segment, so chi matches it ahead of the {id} wildcard below.
-			r.Get("/activities/summary", auth.GetActivitySummary)
+			// All other authenticated routes share the per-UID JSON limiter.
+			r.Group(func(r chi.Router) {
+				if cfg.UserRateLimiter != nil {
+					r.Use(cfg.UserRateLimiter.Middleware)
+				}
 
-			// Individual activity endpoints
-			// Note: {id} occupies the same path segment as {year} above. Routes stay
-			// unambiguous because every {year} route has a sub-path (/metadata,
-			// /metrics, /source) and {id} has none; an /activities/{id}/... route
-			// would collide with them.
-			r.Get("/activities", auth.ListActivities)
-			r.Get("/activities/{id}", auth.GetActivityByID)
+				// Multi-sport endpoints (PostgreSQL backed)
+				r.Get("/activities/{year}/metadata", auth.GetMetadata)
+				r.Get("/activities/{year}/metrics", auth.GetMetrics)
+				r.Get("/activities/{year}/source", auth.GetSource)
 
-			// Synthetic-fault endpoint for SLO alert rehearsal. Conditional
-			// registration ensures it doesn't appear in the prod route table
-			// at all — see `internal/synthetic/handler.go` for context +
-			// removal steps. Auth-gated so random internet callers can't
-			// burn the SLO budget; only the developer (logged in) can hit it.
-			if cfg.EnableSyntheticFaults && auth.SyntheticFault != nil {
-				r.Get("/__synthetic_fault__", auth.SyntheticFault)
-			}
+				// Map subsystem: per-region viewport summary + TileJSON + dataset.
+				r.Get("/activities/map/regions", auth.GetMapRegions)
+				r.Get("/activities/map/tiles.json", auth.GetMapTileJSON)
+				r.Get("/activities/map/dataset", auth.GetMapDataset)
+
+				// Monthly (month × sport × geographic) aggregate for the charts view.
+				// Static segment, so chi matches it ahead of the {id} wildcard below.
+				r.Get("/activities/summary", auth.GetActivitySummary)
+
+				// Individual activity endpoints
+				// Note: {id} occupies the same path segment as {year} above. Routes stay
+				// unambiguous because every {year} route has a sub-path (/metadata,
+				// /metrics, /source) and {id} has none; an /activities/{id}/... route
+				// would collide with them.
+				r.Get("/activities", auth.ListActivities)
+				r.Get("/activities/{id}", auth.GetActivityByID)
+
+				// Synthetic-fault endpoint for SLO alert rehearsal. Conditional
+				// registration ensures it doesn't appear in the prod route table
+				// at all — see `internal/synthetic/handler.go` for context +
+				// removal steps. Auth-gated so random internet callers can't
+				// burn the SLO budget; only the developer (logged in) can hit it.
+				if cfg.EnableSyntheticFaults && auth.SyntheticFault != nil {
+					r.Get("/__synthetic_fault__", auth.SyntheticFault)
+				}
+			})
 		})
 	})
 

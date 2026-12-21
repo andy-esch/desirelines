@@ -329,7 +329,7 @@ resolution for custom metrics).
 | `stravapipe/write/resurrection_blocked` | postgres-writer | `aspect_type=create` | CREATEs rejected because a newer deletion tombstone exists (a late CREATE after a DELETE) |
 | `deletion/events` | deletion-service | `result=success\|partial_failure` | User deletions processed; `partial_failure` means at least one store's cleanup failed |
 | `webhook/owner_check` | dispatcher | `result=allowed\|stray\|orphan\|error` | Allowlist outcomes |
-| `ratelimit/rejected` | apigateway, dispatcher | `reason=over_limit\|map_full`, `limiter=default\|auth\|tile\|dispatcher` | Requests rejected (429) by the per-IP rate limiter. `over_limit` = the IP's token bucket is empty; `map_full` = the per-IP client map is at `MaxClients`. Rejections short-circuit before `HTTPRequestLoggerWithMetrics`, so this counter (not the request-duration histogram) is the app-level signal for rate-limiting. |
+| `ratelimit/rejected` | apigateway, dispatcher | `reason=over_limit\|map_full`, `limiter=default\|auth\|user\|tile\|dispatcher` | Requests rejected (429) by rate-limiter middleware (`user`/`tile` key by verified UID; `default`/`auth`/`dispatcher` key by IP). `over_limit` = client bucket is empty; `map_full` = client map is at `MaxClients`. Global `default`/`dispatcher` rejections short-circuit before `HTTPRequestLoggerWithMetrics`, so this counter is the consistent app-level signal. |
 
 ### Gauges
 

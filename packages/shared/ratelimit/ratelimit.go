@@ -16,8 +16,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// defaultMaxClients is the maximum number of per-IP limiters tracked concurrently.
-// This bounds memory usage to prevent OOM from IP-spoofing attacks.
+// defaultMaxClients is the maximum number of per-client limiters tracked concurrently.
+// This bounds memory usage to prevent OOM from key-flooding attacks.
 const defaultMaxClients = 10000
 
 // Config holds rate limiter settings.
@@ -26,21 +26,23 @@ type Config struct {
 	Rate float64
 	// Burst is the maximum burst size (token bucket capacity).
 	Burst int
-	// MaxClients is the maximum number of distinct IPs tracked. When full, new IPs
-	// are rejected with 429 until stale entries are cleaned up. Defaults to 10,000.
+	// MaxClients is the maximum number of distinct client keys tracked. When full,
+	// new keys are rejected with 429 until stale entries are cleaned up. Defaults to 10,000.
 	MaxClients int
 	// CleanupInterval is how often stale limiters are removed. Defaults to 1 minute.
 	CleanupInterval time.Duration
 	// TTL is how long an idle limiter is kept before removal. Defaults to 5 minutes.
 	TTL time.Duration
 	// Skip, when non-nil and returning true for a request, bypasses this limiter
-	// for that request entirely (no token consumed, never 429). Lets a caller
-	// exempt a route class with a different request profile — e.g. bursty MVT
-	// map tiles — from a limiter without restructuring the middleware chain.
+	// for that request entirely (no token consumed, never 429).
 	Skip func(*http.Request) bool
+	// KeyFunc extracts the rate-limit bucket key from a request (e.g. a verified
+	// user ID). When nil or returning "", the limiter falls back to the client IP
+	// from r.RemoteAddr (port stripped).
+	KeyFunc func(*http.Request) string
 	// Name labels this limiter in the desirelines.io/ratelimit/rejected metric
 	// (the "limiter" attribute), so a process running several limiters — e.g. the
-	// apigateway's default/auth/tile — can tell which one is rejecting.
+	// apigateway's default/auth/user/tile — can tell which one is rejecting.
 	Name string
 	// Meter, when non-nil, is used to create the rejection counter. When nil the
 	// limiter simply doesn't emit the metric (tests, or callers without OTel).
@@ -68,14 +70,14 @@ func (c *Config) ttl() time.Duration {
 	return 5 * time.Minute
 }
 
-// entry tracks a per-IP rate limiter and when it was last used.
+// entry tracks a per-client rate limiter and when it was last used.
 type entry struct {
 	limiter  *rate.Limiter
 	lastSeen time.Time
 }
 
-// Limiter manages per-IP rate limiters with automatic stale cleanup.
-// The number of tracked IPs is bounded by MaxClients to prevent memory exhaustion.
+// Limiter manages per-client rate limiters with automatic stale cleanup.
+// The number of tracked keys is bounded by MaxClients to prevent memory exhaustion.
 type Limiter struct {
 	mu         sync.Mutex
 	clients    map[string]*entry
@@ -84,6 +86,7 @@ type Limiter struct {
 	maxClients int
 	ttl        time.Duration
 	skip       func(*http.Request) bool
+	keyFunc    func(*http.Request) string
 	logger     *slog.Logger
 	name       string
 	rejected   metric.Int64Counter
@@ -105,6 +108,7 @@ func New(ctx context.Context, cfg *Config, logger *slog.Logger) *Limiter {
 		maxClients: cfg.maxClients(),
 		ttl:        cfg.ttl(),
 		skip:       cfg.Skip,
+		keyFunc:    cfg.KeyFunc,
 		logger:     logger,
 		name:       cfg.Name,
 	}
@@ -145,20 +149,29 @@ func (l *Limiter) reject(w http.ResponseWriter, r *http.Request, retryAfter, rea
 	apierrors.WriteError(w, r, apierrors.ErrRateLimited, l.logger)
 }
 
+// clientKey returns the bucket key for r: KeyFunc's non-empty result, or
+// stripPort(r.RemoteAddr) as the IP fallback.
+func (l *Limiter) clientKey(r *http.Request) string {
+	if l.keyFunc != nil {
+		if key := l.keyFunc(r); key != "" {
+			return key
+		}
+	}
+	return stripPort(r.RemoteAddr)
+}
+
 // Middleware returns chi-compatible middleware that rejects requests exceeding the rate limit.
-// It expects gcplog.CloudRunRealIP to have already run so that r.RemoteAddr contains the real client IP.
+// When KeyFunc is unset (or returns ""), it expects gcplog.CloudRunRealIP to have
+// already run so that r.RemoteAddr contains the client IP.
 func (l *Limiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Exempt requests the caller opts out (e.g. a bursty tile route handled by
-		// its own limiter) before touching the per-IP token buckets.
+		// Exempt requests the caller opts out before touching the token buckets.
 		if l.skip != nil && l.skip(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		ip := stripPort(r.RemoteAddr)
-
-		limiter := l.getLimiter(ip)
+		limiter := l.getLimiter(l.clientKey(r))
 		if limiter == nil {
 			l.reject(w, r, "60", "map_full")
 			return
@@ -195,26 +208,26 @@ func (l *Limiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// getLimiter returns the rate limiter for the given IP, creating one if needed.
-// Returns nil if the IP is unknown and the client map is at capacity.
-func (l *Limiter) getLimiter(ip string) *rate.Limiter {
+// getLimiter returns the rate limiter for the given key, creating one if needed.
+// Returns nil if the key is unknown and the client map is at capacity.
+func (l *Limiter) getLimiter(key string) *rate.Limiter {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	e, ok := l.clients[ip]
+	e, ok := l.clients[key]
 	if !ok {
 		if len(l.clients) >= l.maxClients {
-			// Debug, not Warn: this fires once per request from every new IP while
-			// the map is full — i.e. it amplifies exactly during the IP-rotation
-			// flood the cap defends against. The alertable signal is the
+			// Debug, not Warn: this fires once per request from every new key while
+			// the map is full — i.e. it amplifies exactly during the flood the cap
+			// defends against. The alertable signal is the
 			// desirelines.io/ratelimit/rejected counter (reason="map_full"); the
-			// per-IP detail stays at Debug.
-			l.logger.Debug("Rate limiter client map full, rejecting new IP",
-				"ip", ip, "max_clients", l.maxClients)
+			// per-key detail stays at Debug.
+			l.logger.Debug("Rate limiter client map full, rejecting new client",
+				"key", key, "max_clients", l.maxClients)
 			return nil
 		}
 		e = &entry{limiter: rate.NewLimiter(l.rate, l.burst)}
-		l.clients[ip] = e
+		l.clients[key] = e
 	}
 	e.lastSeen = time.Now()
 	return e.limiter
@@ -242,9 +255,9 @@ func (l *Limiter) removeStale() {
 
 	cutoff := time.Now().Add(-l.ttl)
 	removed := 0
-	for ip, e := range l.clients {
+	for key, e := range l.clients {
 		if e.lastSeen.Before(cutoff) {
-			delete(l.clients, ip)
+			delete(l.clients, key)
 			removed++
 		}
 	}

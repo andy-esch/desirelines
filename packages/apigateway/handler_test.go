@@ -20,6 +20,7 @@ import (
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/sports"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/synthetic"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
+	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
 	"github.com/andy-esch/desirelines/packages/apigateway/pkg/cors"
 	"github.com/andy-esch/desirelines/packages/apigateway/pkg/validate"
 	"github.com/andy-esch/desirelines/packages/apigateway/repository"
@@ -119,12 +120,12 @@ func newTestRouterWithReadiness(activityRepo repository.ActivityRepository, auth
 }
 
 // TestTileRateLimitScopingAndCORS verifies the dual-profile rate-limit design:
-//   - the bursty tile route is governed by its own limiter, not the global one;
-//   - a tile 429 carries CORS headers (the tile limiter is scoped inside /v1,
-//     after the root CORS middleware) so it surfaces truthfully cross-origin;
-//   - non-tile JSON routes are unaffected by the tile limiter (scoping holds).
+//   - the bursty tile route is governed by TileRateLimiter, not UserRateLimiter
+//     or the root per-IP RateLimiter;
+//   - a tile 429 carries CORS and no-store headers;
+//   - non-tile JSON routes are unaffected by TileRateLimiter.
 func TestTileRateLimitScopingAndCORS(t *testing.T) {
-	logger := slog.Default()
+	logger := slog.New(slog.DiscardHandler)
 	const origin = "http://localhost:3000"
 
 	corsHandler, err := cors.NewHandler([]string{origin}, logger, false)
@@ -135,12 +136,11 @@ func TestTileRateLimitScopingAndCORS(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Tile limiter that always rejects (burst 0) so we can assert the 429 path.
-	tileLimiter := ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 0}, logger)
-	// Global limiter that never rejects but skips tiles — mirrors prod wiring, so
-	// this also proves the global Skip hook routes tiles to the tile limiter.
+	userKey := func(r *http.Request) string { return middleware.GetUserID(r.Context()) }
+	tileLimiter := ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 0, KeyFunc: userKey}, logger)
+	userLimiter := ratelimit.New(ctx, &ratelimit.Config{Rate: 1000, Burst: 1000, KeyFunc: userKey}, logger)
 	globalLimiter := ratelimit.New(ctx, &ratelimit.Config{
-		Rate: 1000, Burst: 1000, Skip: server.IsTileRequest,
+		Rate: 1000, Burst: 1000, Skip: server.IsAuthenticatedActivityRequest,
 	}, logger)
 
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -148,6 +148,7 @@ func TestTileRateLimitScopingAndCORS(t *testing.T) {
 		CORSHandler:     corsHandler,
 		AuthMiddleware:  &testutil.AuthMiddleware{UserID: "test-user"},
 		RateLimiter:     globalLimiter,
+		UserRateLimiter: userLimiter,
 		TileRateLimiter: tileLimiter,
 	}
 	authRoutes := server.AuthenticatedRoutes{
@@ -167,7 +168,7 @@ func TestTileRateLimitScopingAndCORS(t *testing.T) {
 		return w
 	}
 
-	t.Run("tile 429 carries CORS headers", func(t *testing.T) {
+	t.Run("tile 429 carries CORS and no-store headers", func(t *testing.T) {
 		w := send("/v1/activities/map/tiles/9/1/2")
 		if w.Code != http.StatusTooManyRequests {
 			t.Fatalf("tile request: got %d, want 429", w.Code)
@@ -175,12 +176,153 @@ func TestTileRateLimitScopingAndCORS(t *testing.T) {
 		if got := w.Header().Get("Access-Control-Allow-Origin"); got != origin {
 			t.Errorf("tile 429 missing CORS header: got %q, want %q", got, origin)
 		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("tile 429 Cache-Control = %q, want no-store", got)
+		}
 	})
 
 	t.Run("non-tile JSON route is not tile-limited", func(t *testing.T) {
 		w := send("/v1/activities/map/dataset")
 		if w.Code != http.StatusOK {
 			t.Fatalf("dataset request should not hit the tile limiter: got %d, want 200", w.Code)
+		}
+	})
+}
+
+const testRateLimitOrigin = "https://app.example.com"
+
+func newUIDRateLimitRouter(t *testing.T) http.Handler {
+	t.Helper()
+	logger := slog.New(slog.DiscardHandler)
+	corsHandler, err := cors.NewHandler([]string{testRateLimitOrigin}, logger, false)
+	if err != nil {
+		t.Fatalf("cors handler: %v", err)
+	}
+	authMW, err := middleware.NewAuthMiddleware(
+		&twoIdentityTokenVerifier{tokens: map[string]string{
+			"token-a": bolaUserA,
+			"token-b": bolaUserB,
+		}},
+		&mutableAccessChecker{allowed: map[string]bool{
+			bolaUserA: true,
+			bolaUserB: true,
+		}},
+		logger, nil, nil, nil,
+	)
+	if err != nil {
+		t.Fatalf("NewAuthMiddleware: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	userKey := func(r *http.Request) string { return middleware.GetUserID(r.Context()) }
+
+	return server.NewRouter(
+		server.RouterConfig{
+			CORSHandler:     corsHandler,
+			AuthMiddleware:  authMW,
+			RateLimiter:     ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 1, Skip: server.IsAuthenticatedActivityRequest}, logger),
+			UserRateLimiter: ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 2, KeyFunc: userKey}, logger),
+			TileRateLimiter: ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 2, KeyFunc: userKey}, logger),
+		},
+		server.PublicRoutes{Health: ok, Ready: ok, SportConfig: ok, AuthInitiate: ok, AuthInitiateStart: ok, AuthCallback: ok},
+		server.AuthenticatedRoutes{
+			GetMetadata: ok, GetMetrics: ok, GetSource: ok,
+			GetMapTile: ok, GetMapTileJSON: ok, GetMapRegions: ok, GetMapDataset: ok,
+			ListActivities: ok, GetActivitySummary: ok, GetActivityByID: ok,
+		},
+		logger,
+	)
+}
+
+func sendRateLimitReq(router http.Handler, path, token, xff string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.RemoteAddr = "10.0.0.1:1234"
+	req.Header.Set("Origin", testRateLimitOrigin)
+	if xff != "" {
+		req.Header.Set("X-Forwarded-For", xff)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+// TestAuthenticatedRateLimitKeyedByUID verifies the production rate-limit
+// topology behind Firebase Hosting rewrites:
+//   - authenticated JSON and tile routes key by verified Firebase UID, so two
+//     users sharing a proxy egress IP do not throttle each other and one user
+//     rotating across proxy IPs still shares a single bucket;
+//   - public/unauthenticated routes retain bounded per-IP fallback limiting.
+func TestAuthenticatedRateLimitKeyedByUID(t *testing.T) {
+	authedPaths := []struct {
+		name string
+		path string
+	}{
+		{"json", "/v1/activities/2024/metadata"},
+		{"tile", "/v1/activities/map/tiles/9/1/2"},
+	}
+
+	for _, tc := range authedPaths {
+		t.Run("shared_proxy_ip_isolates_users_"+tc.name, func(t *testing.T) {
+			router := newUIDRateLimitRouter(t)
+			const sharedProxyIP = "74.125.210.10"
+
+			for i := range 2 {
+				if w := sendRateLimitReq(router, tc.path, "token-a", sharedProxyIP); w.Code != http.StatusOK {
+					t.Fatalf("user A request %d: got %d, want 200", i, w.Code)
+				}
+			}
+			rejected := sendRateLimitReq(router, tc.path, "token-a", sharedProxyIP)
+			if rejected.Code != http.StatusTooManyRequests {
+				t.Fatalf("user A over-limit: got %d, want 429", rejected.Code)
+			}
+			if got := rejected.Header().Get("Access-Control-Allow-Origin"); got != testRateLimitOrigin {
+				t.Errorf("429 Access-Control-Allow-Origin = %q, want %q", got, testRateLimitOrigin)
+			}
+			if got := rejected.Header().Get("Retry-After"); got == "" {
+				t.Error("429 missing Retry-After header")
+			}
+			if got := rejected.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("429 Cache-Control = %q, want no-store", got)
+			}
+
+			// User B behind the exact same proxy IP has a fresh UID bucket.
+			if w := sendRateLimitReq(router, tc.path, "token-b", sharedProxyIP); w.Code != http.StatusOK {
+				t.Fatalf("user B on shared proxy IP: got %d, want 200", w.Code)
+			}
+		})
+
+		t.Run("rotating_proxy_ips_share_uid_bucket_"+tc.name, func(t *testing.T) {
+			router := newUIDRateLimitRouter(t)
+			proxyIPs := []string{"66.102.8.1", "74.125.210.2", "192.178.11.3"}
+
+			for i, ip := range proxyIPs[:2] {
+				if w := sendRateLimitReq(router, tc.path, "token-a", ip); w.Code != http.StatusOK {
+					t.Fatalf("user A from proxy IP %d (%s): got %d, want 200", i, ip, w.Code)
+				}
+			}
+			if w := sendRateLimitReq(router, tc.path, "token-a", proxyIPs[2]); w.Code != http.StatusTooManyRequests {
+				t.Fatalf("user A third request from new proxy IP (%s): got %d, want 429", proxyIPs[2], w.Code)
+			}
+		})
+	}
+
+	t.Run("unauthenticated_routes_retain_per_ip_fallback", func(t *testing.T) {
+		router := newUIDRateLimitRouter(t)
+
+		if w := sendRateLimitReq(router, "/v1/sports/config", "", "203.0.113.50"); w.Code != http.StatusOK {
+			t.Fatalf("first public request: got %d, want 200", w.Code)
+		}
+		if w := sendRateLimitReq(router, "/health", "", "203.0.113.50"); w.Code != http.StatusTooManyRequests {
+			t.Fatalf("second public request from same IP: got %d, want 429", w.Code)
+		}
+		if w := sendRateLimitReq(router, "/health", "", "203.0.113.51"); w.Code != http.StatusOK {
+			t.Fatalf("public request from distinct IP: got %d, want 200", w.Code)
 		}
 	})
 }
