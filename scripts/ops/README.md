@@ -63,11 +63,17 @@ the write before retrying.
 
 ### Staging the production job
 
-Guarded staging grants the dispatcher publisher access on the guarded topic.
-Verify that grant before the route switch.
+Pin the released module with `enable_guarded_analytics_staging` enabled.
+Confirm the dispatcher service account has `roles/pubsub.publisher` on the
+guarded topic before switching routes.
 
-Rehearse the job in dev and promote its pipeline image. Pin the released module
-and enable `enable_guarded_analytics_prod_job` after staging.
+```sh
+gcloud pubsub topics get-iam-policy desirelines-activity-rows-guarded-prod \
+  --project=desirelines-prod
+```
+
+Rehearse the job in dev and promote its pipeline image before enabling
+`enable_guarded_analytics_prod_job`.
 Use the [deployment readback](../../docs/guides/deployment.md#verify-deployment)
 to verify its digest, readiness and guarded writer identity. Confirm zero
 executions, an idle guarded queue, and native CDC delivery to `activities_live`.

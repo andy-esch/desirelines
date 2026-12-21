@@ -10,6 +10,15 @@ mock_provider "external" {
   }
 }
 
+override_resource {
+  target          = google_service_account.dispatcher
+  override_during = plan
+  values = {
+    email = "dispatcher@desirelines-test.iam.gserviceaccount.com"
+    name  = "projects/desirelines-test/serviceAccounts/dispatcher@desirelines-test.iam.gserviceaccount.com"
+  }
+}
+
 variables {
   environment                                           = "dev"
   gcp_project_id                                        = "desirelines-test"
@@ -168,15 +177,6 @@ run "dev_routes_activity_rows_to_the_guarded_queue" {
     }
   }
 
-  override_resource {
-    target          = google_service_account.dispatcher
-    override_during = plan
-    values = {
-      email = "dispatcher@desirelines-test.iam.gserviceaccount.com"
-      name  = "projects/desirelines-test/serviceAccounts/dispatcher@desirelines-test.iam.gserviceaccount.com"
-    }
-  }
-
   assert {
     condition = alltrue([
       for name, value in {
@@ -305,15 +305,6 @@ run "prod_stages_guarded_analytics_without_switching_writers" {
       log_level                               = "INFO"
       dispatcher_activity_row_encoding        = "proto"
       dispatcher_activity_row_publish_enabled = true
-    }
-  }
-
-  override_resource {
-    target          = google_service_account.dispatcher
-    override_during = plan
-    values = {
-      email = "dispatcher@desirelines-test.iam.gserviceaccount.com"
-      name  = "projects/desirelines-test/serviceAccounts/dispatcher@desirelines-test.iam.gserviceaccount.com"
     }
   }
 
