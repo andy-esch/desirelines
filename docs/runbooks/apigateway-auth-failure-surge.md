@@ -11,7 +11,7 @@ authenticated endpoints — credential stuffing, OAuth code injection on the
 
   ```
   resource.type="cloud_run_revision"
-  resource.labels.service_name="desirelines-apigateway"
+  resource.labels.service_name="desirelines-api-gateway"
   httpRequest.status=401 OR httpRequest.status=403
   ```
 

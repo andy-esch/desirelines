@@ -10,13 +10,13 @@ surface for up to ~17 minutes. This alert is not a fast detector by design.
 
 - Console → Monitoring → Uptime checks → the apigateway check, for per-region
   results.
-- Console → Cloud Run → `desirelines-apigateway` → **Revisions** — did the
+- Console → Cloud Run → `desirelines-api-gateway` → **Revisions** — did the
   latest revision fail to start?
 - Cloud Logging filter:
 
   ```
   resource.type="cloud_run_revision"
-  resource.labels.service_name="desirelines-apigateway"
+  resource.labels.service_name="desirelines-api-gateway"
   severity>=ERROR
   ```
 
