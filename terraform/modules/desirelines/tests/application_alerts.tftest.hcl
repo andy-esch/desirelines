@@ -40,7 +40,9 @@ run "dev_application_alerts" {
     condition = (
       length(google_monitoring_alert_policy.webhook_events_absent) == 0 &&
       length(google_monitoring_alert_policy.webhook_owner_check_orphan) == 0 &&
-      length(google_monitoring_alert_policy.webhook_owner_check_error) == 0
+      length(google_monitoring_alert_policy.webhook_owner_check_error) == 0 &&
+      length(google_monitoring_alert_policy.webhook_deauth_forged) == 0 &&
+      length(google_monitoring_alert_policy.webhook_deauth_cleanup_failing) == 0
     )
     error_message = "Webhook health alerts belong in the environment that receives webhooks."
   }
@@ -94,9 +96,43 @@ run "prod_application_alerts" {
     condition = (
       length(google_monitoring_alert_policy.webhook_events_absent) == 1 &&
       length(google_monitoring_alert_policy.webhook_owner_check_orphan) == 1 &&
-      length(google_monitoring_alert_policy.webhook_owner_check_error) == 1
+      length(google_monitoring_alert_policy.webhook_owner_check_error) == 1 &&
+      length(google_monitoring_alert_policy.webhook_deauth_forged) == 1 &&
+      length(google_monitoring_alert_policy.webhook_deauth_cleanup_failing) == 1
     )
     error_message = "Webhook health alerts belong in the environment that receives webhooks."
+  }
+
+  assert {
+    condition = alltrue([
+      for cond in concat(
+        google_monitoring_alert_policy.webhook_deauth_forged[0].conditions,
+        google_monitoring_alert_policy.webhook_deauth_cleanup_failing[0].conditions,
+      ) : one(cond.condition_prometheus_query_language).disable_metric_validation
+    ])
+    error_message = "Sparse zero-baseline deauth_cleanup alerts must disable metric validation so apply succeeds before the first deauth event."
+  }
+
+  assert {
+    condition = (
+      one(one(google_monitoring_alert_policy.webhook_deauth_forged[0].conditions).condition_prometheus_query_language).duration == "300s" &&
+      strcontains(
+        one(one(google_monitoring_alert_policy.webhook_deauth_forged[0].conditions).condition_prometheus_query_language).query,
+        "outcome=\"rejected_forged\"",
+      ) &&
+      toset([
+        for cond in google_monitoring_alert_policy.webhook_deauth_cleanup_failing[0].conditions :
+        one(cond.condition_prometheus_query_language).duration
+      ]) == toset(["300s", "0s"]) &&
+      alltrue([
+        for label in ["unconfirmed_error", "publish_failed", "delete_failed", "unrecognized_authorized"] :
+        anytrue([
+          for cond in google_monitoring_alert_policy.webhook_deauth_cleanup_failing[0].conditions :
+          strcontains(one(cond.condition_prometheus_query_language).query, label)
+        ])
+      ])
+    )
+    error_message = "Deauth cleanup alerts must cover forged (300s), confirmation/handoff failure (300s), and delete failure / unrecognized authorized (0s)."
   }
 
   assert {

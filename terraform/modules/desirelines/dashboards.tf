@@ -1479,6 +1479,42 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
               }
             }
           }
+        },
+
+        # Webhook deauthorization outcomes - Row 102, Full Width
+        # Splits all 7 deauth_cleanup outcomes (`deleted`, `delete_failed`,
+        # `publish_failed`, `rejected_forged`, `unconfirmed_no_tokens`,
+        # `unconfirmed_error`, `unrecognized_authorized`) per minute.
+        {
+          yPos   = 102
+          width  = 12
+          height = 4
+          widget = {
+            title = "Webhook Deauthorization Outcomes (per minute)"
+            xyChart = {
+              dataSets = [{
+                timeSeriesQuery = {
+                  timeSeriesFilter = {
+                    filter = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/deauth_cleanup/counter\" AND resource.type=\"prometheus_target\""
+                    aggregation = {
+                      alignmentPeriod    = "60s"
+                      perSeriesAligner   = "ALIGN_DELTA"
+                      crossSeriesReducer = "REDUCE_SUM"
+                      groupByFields      = ["metric.labels.outcome"]
+                    }
+                  }
+                }
+                plotType       = "LINE"
+                targetAxis     = "Y1"
+                legendTemplate = "$${metric.labels.outcome}"
+              }]
+              timeshiftDuration = "0s"
+              yAxis = {
+                label = "Events/min"
+                scale = "LINEAR"
+              }
+            }
+          }
         }
       ]
     }

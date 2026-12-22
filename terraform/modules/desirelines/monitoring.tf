@@ -225,28 +225,30 @@ output "monitoring_dashboard_url" {
 output "alert_policy_ids" {
   description = "Alert policy IDs by name, with null for policies absent from this environment."
   value = {
-    dlq_postgres_writer           = google_monitoring_alert_policy.dlq_postgres_writer.id
-    dlq_deletion_service          = google_monitoring_alert_policy.dlq_deletion_service.id
-    service_5xx                   = google_monitoring_alert_policy.service_5xx_errors.id
-    apigateway_auth_failure_surge = google_monitoring_alert_policy.apigateway_auth_failure_surge.id
-    apigateway_not_found_surge    = google_monitoring_alert_policy.apigateway_not_found_surge.id
-    apigateway_rate_limited_surge = google_monitoring_alert_policy.apigateway_rate_limited_surge.id
-    dispatcher_bad_request_surge  = google_monitoring_alert_policy.dispatcher_bad_request_surge.id
-    old_messages                  = google_monitoring_alert_policy.old_messages.id
-    apigateway_uptime             = google_monitoring_alert_policy.apigateway_uptime.id
-    apigateway_readiness_failing  = google_monitoring_alert_policy.apigateway_readiness_failing.id
-    python_readiness_failing      = google_monitoring_alert_policy.python_readiness_failing.id
-    frontend_uptime               = google_monitoring_alert_policy.frontend_uptime.id
-    postgres_pool_exhaustion      = one(google_monitoring_alert_policy.postgres_pool_exhaustion[*].id)
-    strava_api_latency            = one(google_monitoring_alert_policy.strava_api_latency[*].id)
-    http_request_latency          = one(google_monitoring_alert_policy.http_request_latency[*].id)
-    postgres_query_latency        = one(google_monitoring_alert_policy.postgres_query_latency[*].id)
-    firestore_operation_latency   = one(google_monitoring_alert_policy.firestore_operation_latency[*].id)
-    pubsub_publish_latency        = one(google_monitoring_alert_policy.pubsub_publish_latency[*].id)
-    webhook_events_absent         = one(google_monitoring_alert_policy.webhook_events_absent[*].id)
-    webhook_owner_check_orphan    = one(google_monitoring_alert_policy.webhook_owner_check_orphan[*].id)
-    webhook_owner_check_error     = one(google_monitoring_alert_policy.webhook_owner_check_error[*].id)
-    unknown_sport_type_detected   = google_monitoring_alert_policy.unknown_sport_type_detected.id
+    dlq_postgres_writer            = google_monitoring_alert_policy.dlq_postgres_writer.id
+    dlq_deletion_service           = google_monitoring_alert_policy.dlq_deletion_service.id
+    service_5xx                    = google_monitoring_alert_policy.service_5xx_errors.id
+    apigateway_auth_failure_surge  = google_monitoring_alert_policy.apigateway_auth_failure_surge.id
+    apigateway_not_found_surge     = google_monitoring_alert_policy.apigateway_not_found_surge.id
+    apigateway_rate_limited_surge  = google_monitoring_alert_policy.apigateway_rate_limited_surge.id
+    dispatcher_bad_request_surge   = google_monitoring_alert_policy.dispatcher_bad_request_surge.id
+    old_messages                   = google_monitoring_alert_policy.old_messages.id
+    apigateway_uptime              = google_monitoring_alert_policy.apigateway_uptime.id
+    apigateway_readiness_failing   = google_monitoring_alert_policy.apigateway_readiness_failing.id
+    python_readiness_failing       = google_monitoring_alert_policy.python_readiness_failing.id
+    frontend_uptime                = google_monitoring_alert_policy.frontend_uptime.id
+    postgres_pool_exhaustion       = one(google_monitoring_alert_policy.postgres_pool_exhaustion[*].id)
+    strava_api_latency             = one(google_monitoring_alert_policy.strava_api_latency[*].id)
+    http_request_latency           = one(google_monitoring_alert_policy.http_request_latency[*].id)
+    postgres_query_latency         = one(google_monitoring_alert_policy.postgres_query_latency[*].id)
+    firestore_operation_latency    = one(google_monitoring_alert_policy.firestore_operation_latency[*].id)
+    pubsub_publish_latency         = one(google_monitoring_alert_policy.pubsub_publish_latency[*].id)
+    webhook_events_absent          = one(google_monitoring_alert_policy.webhook_events_absent[*].id)
+    webhook_owner_check_orphan     = one(google_monitoring_alert_policy.webhook_owner_check_orphan[*].id)
+    webhook_owner_check_error      = one(google_monitoring_alert_policy.webhook_owner_check_error[*].id)
+    webhook_deauth_forged          = one(google_monitoring_alert_policy.webhook_deauth_forged[*].id)
+    webhook_deauth_cleanup_failing = one(google_monitoring_alert_policy.webhook_deauth_cleanup_failing[*].id)
+    unknown_sport_type_detected    = google_monitoring_alert_policy.unknown_sport_type_detected.id
   }
 }
 # Cloud Run request logs are created before application middleware runs and

@@ -1223,3 +1223,142 @@ resource "google_monitoring_alert_policy" "activity_row_publish_errors" {
     auto_close = "3600s"
   }
 }
+
+# ==============================================================================
+# Dispatcher deauthorization confirmation & cleanup outcomes
+# ==============================================================================
+# `desirelines.io/webhook/deauth_cleanup` is a zero-baseline sparse counter:
+# in normal operation no datapoints exist until a deauthorization or forged
+# athlete update arrives. Both policies use PromQL with
+# `disable_metric_validation = true` so `terraform apply` succeeds before the
+# first sample is ever written.
+#
+# Intentionally un-alerted outcomes (visible on the dashboard tile):
+#   - `deleted`: happy path (confirmed revocation + durable publish + token delete).
+#   - `unconfirmed_no_tokens`: informational (no stored tokens to confirm against —
+#     forged event for an unknown athlete or post-cleanup redelivery).
+
+# SECURITY (HIGH): Sustained forged/spurious deauthorization events targeting
+# athletes whose Strava grants are still active. Expected baseline is 0; any
+# sustained nonzero rate over 5m indicates probing or an upstream bug.
+resource "google_monitoring_alert_policy" "webhook_deauth_forged" {
+  count = local.enable_webhook_metric_alerts ? 1 : 0
+
+  display_name = "🔒 dispatcher: Forged Strava deauthorization events"
+  combiner     = "OR"
+
+  documentation {
+    content = <<-EOT
+      **Runbook**: docs/runbooks/webhook-deauth-cleanup.md
+
+      **HIGH**: Dispatcher rejected Strava deauthorization webhook(s) because
+      the athlete's grant is still active (`outcome="rejected_forged"`).
+      Nothing was deleted or published, but a sustained nonzero rate against
+      a 0 baseline signals forgery/probing or a misbehaving webhook source.
+
+      **Action**:
+      1. Inspect dispatcher logs for `"Deauth rejected — athlete grant still active"`.
+      2. Check source IPs and whether the callback capability URL was exposed.
+      3. Review the Deauthorization Outcomes tile on the observability dashboard:
+         ${google_monitoring_dashboard.desirelines_observability.id}
+    EOT
+  }
+
+  conditions {
+    display_name = "deauth_cleanup{outcome=rejected_forged} rate > 0 for 5m"
+
+    condition_prometheus_query_language {
+      disable_metric_validation = true
+      # 3m range (3 OTel export intervals) < 5m duration: a single isolated
+      # glitch drops back to 0 before 300s, while sustained probing fires.
+      query               = <<-EOT
+        sum by (outcome) (
+          rate({__name__="desirelines.io/webhook/deauth_cleanup", outcome="rejected_forged"}[3m])
+        ) > 0
+      EOT
+      duration            = "300s"
+      evaluation_interval = "60s"
+    }
+  }
+
+  notification_channels = local.notification_channels
+
+  alert_strategy {
+    auto_close = "3600s"
+  }
+}
+
+# HIGH: Deauthorization confirmation, handoff, inline token delete, or detector
+# classification failure. Protects the 48h Strava deletion obligation and
+# catches unrecognized `authorized` encodings that could silently drop a revoke.
+resource "google_monitoring_alert_policy" "webhook_deauth_cleanup_failing" {
+  count = local.enable_webhook_metric_alerts ? 1 : 0
+
+  display_name = "🚨 dispatcher: Deauthorization cleanup or detection failing"
+  combiner     = "OR"
+
+  documentation {
+    content = <<-EOT
+      **Runbook**: docs/runbooks/webhook-deauth-cleanup.md
+
+      **HIGH**: Dispatcher failed to confirm, hand off, delete tokens for, or
+      classify an athlete deauthorization event. Check the firing `outcome`
+      label:
+
+      - `unconfirmed_error` / `publish_failed` (sustained > 0 for 5m): Strava
+        verification, ownership resolution, or Pub/Sub publish is failing;
+        Strava caps webhook retries at 3 attempts, risking a missed 48h purge.
+      - `delete_failed` (any occurrence): durable deauth event published, but
+        inline Firestore token delete failed (privacy signal; verify
+        deletion-service cleans up).
+      - `unrecognized_authorized` (any occurrence): athlete update carried an
+        `authorized` value the detector could not classify and was acked
+        without cleanup — may be a new Strava revocation encoding.
+
+      Dashboard: ${google_monitoring_dashboard.desirelines_observability.id}
+    EOT
+  }
+
+  conditions {
+    display_name = "deauth_cleanup{outcome=unconfirmed_error|publish_failed} rate > 0 for 5m"
+
+    condition_prometheus_query_language {
+      disable_metric_validation = true
+      query                     = <<-EOT
+        sum by (outcome) (
+          rate({__name__="desirelines.io/webhook/deauth_cleanup", outcome=~"unconfirmed_error|publish_failed"}[3m])
+        ) > 0
+      EOT
+      duration                  = "300s"
+      evaluation_interval       = "60s"
+    }
+  }
+
+  conditions {
+    display_name = "deauth_cleanup{outcome=delete_failed|unrecognized_authorized} > 0 (any occurrence)"
+
+    condition_prometheus_query_language {
+      disable_metric_validation = true
+      query                     = <<-EOT
+        sum by (outcome) (
+          increase({__name__="desirelines.io/webhook/deauth_cleanup", outcome=~"delete_failed|unrecognized_authorized"}[5m])
+        ) > 0
+      EOT
+      duration                  = "0s"
+      evaluation_interval       = "60s"
+    }
+  }
+
+  notification_channels = local.notification_channels
+
+  alert_strategy {
+    auto_close = "3600s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
+  }
+}
