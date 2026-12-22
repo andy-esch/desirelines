@@ -389,6 +389,66 @@ func TestMaxClients(t *testing.T) {
 	}
 }
 
+func TestKeyFunc(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	l := New(ctx, &Config{
+		Rate:            0.001,
+		Burst:           1,
+		CleanupInterval: time.Hour,
+		TTL:             time.Hour,
+		KeyFunc: func(r *http.Request) string {
+			return r.Header.Get("X-Test-UID")
+		},
+	}, gcplog.NewNoOpLogger())
+	handler := l.Middleware(okHandler())
+
+	send := func(remoteAddr, uid string) int {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = remoteAddr
+		if uid != "" {
+			req.Header.Set("X-Test-UID", uid)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	t.Run("distinct keys on same IP are isolated", func(t *testing.T) {
+		if got := send("74.125.210.1:1000", "uid-a"); got != http.StatusOK {
+			t.Fatalf("uid-a first: got %d, want 200", got)
+		}
+		if got := send("74.125.210.1:1001", "uid-a"); got != http.StatusTooManyRequests {
+			t.Fatalf("uid-a second: got %d, want 429", got)
+		}
+		if got := send("74.125.210.1:1002", "uid-b"); got != http.StatusOK {
+			t.Fatalf("uid-b on same IP: got %d, want 200", got)
+		}
+	})
+
+	t.Run("same key across rotating IPs shares one bucket", func(t *testing.T) {
+		if got := send("66.102.8.1:1000", "uid-rotate"); got != http.StatusOK {
+			t.Fatalf("uid-rotate first IP: got %d, want 200", got)
+		}
+		if got := send("192.178.11.2:2000", "uid-rotate"); got != http.StatusTooManyRequests {
+			t.Fatalf("uid-rotate second IP: got %d, want 429", got)
+		}
+	})
+
+	t.Run("empty key falls back to client IP", func(t *testing.T) {
+		if got := send("203.0.113.10:1000", ""); got != http.StatusOK {
+			t.Fatalf("fallback IP A first: got %d, want 200", got)
+		}
+		if got := send("203.0.113.10:2000", ""); got != http.StatusTooManyRequests {
+			t.Fatalf("fallback IP A second: got %d, want 429", got)
+		}
+		if got := send("203.0.113.11:1000", ""); got != http.StatusOK {
+			t.Fatalf("fallback IP B first: got %d, want 200", got)
+		}
+	})
+}
+
 func TestConfigDefaults(t *testing.T) {
 	cfg := Config{Rate: 10, Burst: 20}
 

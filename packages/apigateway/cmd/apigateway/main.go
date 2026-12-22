@@ -226,6 +226,7 @@ type Dependencies struct {
 	sportConfig      *config.SportConfig
 	rateLimiter      *ratelimit.Limiter
 	authRateLimiter  *ratelimit.Limiter
+	userRateLimiter  *ratelimit.Limiter
 	tileRateLimiter  *ratelimit.Limiter
 	firestoreClient  *firestore.Client
 	authHandler      *auth.Handler
@@ -321,46 +322,8 @@ func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger,
 		return nil, authErr
 	}
 
-	// 8a. Initialize global rate limiter (10 req/s, burst 20 — generous for normal
-	// browsing of the transactional JSON API). Skips the MVT tile route: tile
-	// traffic is bursty by nature (a slippy-map viewport pulls many tiles at once),
-	// so without this skip a normal pan/zoom would blow past burst 20 and 429.
-	// Tiles get their own limiter (8c) tuned for that profile.
-	deps.rateLimiter = ratelimit.New(ctx, &ratelimit.Config{
-		Rate:  10,
-		Burst: 20,
-		Skip:  server.IsTileRequest,
-		Name:  "default",
-		Meter: meter,
-	}, log)
-
-	// 8b. Initialize auth-scoped rate limiter. /auth/* endpoints are the most
-	// expensive per-call in the system (Strava API + Firestore + Firebase custom
-	// token mint), and a legitimate user hits them once per session at most.
-	// 10/min per IP is well above any legitimate pattern and well below probing
-	// rates. Hard-coded for now since it's not security-load-bearing; revisit if
-	// tuning becomes a thing.
-	deps.authRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
-		Rate:  10.0 / 60.0, // 10 per minute
-		Burst: 5,           // allow a small burst for retries
-		Name:  "auth",
-		Meter: meter,
-	}, log)
-
-	// 8c. Tile rate limiter. The MVT tile route has a different request profile
-	// (bursty, cacheable, GET-only, authed): one map viewport requests tens of
-	// tiles at once. A generous burst keeps a normal pan/zoom from 429-ing, while a
-	// moderate sustained rate still bounds scripted abuse of the DB-backed
-	// ST_AsMVT query. Keyed per-IP today (one user ≈ one IP); the keying shape is
-	// unchanged when multi-user lands (swap the key source, not the policy).
-	// Rate-limit rather than HTTP-cache for now: the /v1 group sets
-	// NoCacheHeaders, so tile caching warrants its own deliberate pass.
-	deps.tileRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
-		Rate:  30,  // sustained tiles/sec per IP — far above human pan/zoom
-		Burst: 150, // absorbs a full zoomed-out viewport's tile fan-out
-		Name:  "tile",
-		Meter: meter,
-	}, log)
+	// 8. Initialize rate limiters (per-IP for public/auth, per-UID for /v1/activities/**)
+	initRateLimiters(ctx, deps, log, meter)
 
 	// 9. Initialize PostgreSQL repository (required dependency)
 	connString, err := getConnectionString(cfg)
@@ -404,6 +367,50 @@ func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger,
 	return deps, nil
 }
 
+func initRateLimiters(ctx context.Context, deps *Dependencies, log *slog.Logger, meter otelmetric.Meter) {
+	// Root per-IP fallback for public/unauthenticated routes (/health, /ready,
+	// /auth/*, /v1/sports/config). Skips authenticated /v1/activities/** routes
+	// so shared Firebase Hosting proxy egress IPs cannot throttle across users.
+	deps.rateLimiter = ratelimit.New(ctx, &ratelimit.Config{
+		Rate:  10,
+		Burst: 20,
+		Skip:  server.IsAuthenticatedActivityRequest,
+		Name:  "default",
+		Meter: meter,
+	}, log)
+
+	// Stricter per-IP limiter on /auth/* (Strava API + Firestore + custom token mint).
+	deps.authRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
+		Rate:  10.0 / 60.0, // 10 per minute
+		Burst: 5,           // small burst for retries
+		Name:  "auth",
+		Meter: meter,
+	}, log)
+
+	// Authenticated /v1/activities/** limiters key by verified Firebase UID so
+	// rotating proxy egress IPs share one bucket per user and users behind a
+	// shared proxy IP cannot throttle each other.
+	userKey := func(r *http.Request) string {
+		return middleware.GetUserID(r.Context())
+	}
+
+	deps.userRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
+		Rate:    10,
+		Burst:   20,
+		KeyFunc: userKey,
+		Name:    "user",
+		Meter:   meter,
+	}, log)
+
+	deps.tileRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
+		Rate:    30,  // sustained tiles/sec per UID — far above human pan/zoom
+		Burst:   150, // absorbs a full zoomed-out viewport's tile fan-out
+		KeyFunc: userKey,
+		Name:    "tile",
+		Meter:   meter,
+	}, log)
+}
+
 func initReadinessAuth(ctx context.Context, cfg *config.Config, log *slog.Logger) (server.AuthMiddleware, error) {
 	if cfg.Environment.IsLocal() {
 		return nil, nil
@@ -441,6 +448,7 @@ func buildRouter(deps *Dependencies) http.Handler {
 		ReadinessMiddleware:   deps.readinessAuth,
 		RateLimiter:           deps.rateLimiter,
 		AuthRateLimiter:       deps.authRateLimiter,
+		UserRateLimiter:       deps.userRateLimiter,
 		TileRateLimiter:       deps.tileRateLimiter,
 		HTTPHistogram:         deps.httpHistogram,
 		EnableSyntheticFaults: deps.enableSyntheticFaults,
