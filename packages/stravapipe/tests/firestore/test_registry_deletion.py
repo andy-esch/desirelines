@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import os
+from unittest.mock import MagicMock, patch
 
 from google.cloud.firestore_v1 import Client, Transaction, transactional
 import pytest
@@ -17,6 +18,12 @@ from stravapipe.adapters.firestore.activity_connection import (
     delete_user_documents,
     hold_connection_for_cleanup,
     verify_deletion_owner,
+)
+from stravapipe.application.deletion.bq_user_deletion_service import BQDeletionResult
+from stravapipe.cloudrun.deletion_service_app import (
+    DeletionResult,
+    _delete_all_stores,
+    _DeletionDeps,
 )
 from tests.integration.helpers import (
     activity_id_for,
@@ -320,3 +327,69 @@ def test_disconnect_hold_survives_rollback_and_committed_sql_retry(
             f"users/{uid}/connections/strava",
         ):
             assert client.document(path).get().get("status") == "disconnected"
+
+
+def test_v2_retry_orchestration_converges_against_real_firestore(
+    client: Client,
+) -> None:
+    """Exercise real _delete_all_stores + verify_deletion_owner + delete_user_documents
+    against the Firestore emulator across multi-attempt partial failures with two
+    synthetic owners, proving receipt retention, final convergence, post-completion
+    no-op, and zero impact on the unrelated owner.
+    """
+    seed(client, "synth-owner-a", "990001")
+    other = seed(client, "synth-owner-b", "990002")
+    gen_a = _generation(client, "990001")
+    receipt = client.collection(PENDING_DEAUTH_COLLECTION).document("synth-owner-a")
+
+    uow = MagicMock()
+    uow.__enter__.return_value = uow
+    uow.__exit__.return_value = False
+    uow.activities.delete_by_user.side_effect = [2, RuntimeError("pg blip"), 0]
+
+    bq = MagicMock()
+    bq.run.side_effect = [
+        RuntimeError("bq cdc conflict"),
+        BQDeletionResult(activities_deleted=2, staging_deleted=0, live_deleted=2),
+        BQDeletionResult(activities_deleted=0, staging_deleted=0, live_deleted=0),
+    ]
+    deps = _DeletionDeps(MagicMock(), bq, client, tracer=None, deletion_hist=None)
+
+    def attempt() -> DeletionResult | None:
+        if not verify_deletion_owner(
+            client, "synth-owner-a", "990001", generation=gen_a
+        ):
+            return None
+        res = DeletionResult(user_id="synth-owner-a")
+        _delete_all_stores(res, deps, "990001", "corr", 1704067200, gen_a)
+        return res
+
+    with patch(
+        "stravapipe.cloudrun.deletion_service_app.SqlAlchemyUnitOfWork",
+        return_value=uow,
+    ):
+        # Attempt 1: BQ fails -> Firestore docs purged and V2 receipt saved.
+        r1 = attempt()
+        assert r1 is not None
+        assert r1.has_errors
+        assert receipt.get().to_dict() == {"subject": "990001", "generation": gen_a}
+
+        # Attempt 2: PG fails -> BQ completes, receipt stays until all stores pass.
+        r2 = attempt()
+        assert r2 is not None
+        assert r2.has_errors
+        assert receipt.get().exists
+
+        # Attempt 3: All stores pass -> receipt cleared.
+        r3 = attempt()
+        assert r3 is not None
+        assert not r3.has_errors
+        assert not receipt.get().exists
+
+        # Attempt 4: Lost-ACK redelivery has no remaining authority.
+        assert attempt() is None
+
+    # Synthetic owner B is untouched across every Firestore document.
+    assert client.document("provider_accounts/strava:990002").get().to_dict() == other
+    assert client.document("allowlist/synth-owner-b").get().exists
+    assert client.document("users/synth-owner-b/private/strava_tokens").get().exists

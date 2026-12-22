@@ -15,5 +15,17 @@ python_tests(
         "test_span_attribute_names.py": {
             "dependencies": ["packages/stravapipe/src/stravapipe/cloudrun"],
         },
+        "test_deauthorization_inventory_drift.py": {
+            "dependencies": [
+                "//:deauth_inventory_sources",
+                "packages/apigateway/config:config_source",
+                "packages/dispatcher/config:config_source",
+                "packages/shared/activityconnection:types_source",
+                "packages/shared/stravatoken:types_source",
+                "packages/stravapipe/src/stravapipe/cloudrun",
+                "schemas/activities:deauth_inventory",
+                "schemas/database:migrations",
+            ],
+        },
     },
 )
