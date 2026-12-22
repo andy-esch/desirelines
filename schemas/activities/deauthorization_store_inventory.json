@@ -1,0 +1,221 @@
+{
+  "schema_version": 1,
+  "postgres_tables": {
+    "activities": {
+      "status": "covered",
+      "mechanism": "delete_by_user hard DELETE WHERE user_id = :user_id",
+      "reason": "Primary activity rows purged by trusted app UID."
+    },
+    "activity_routes": {
+      "status": "covered",
+      "mechanism": "ON DELETE CASCADE from desirelines.activities(id) (V0003)",
+      "reason": "Route geometries cascade-delete with parent activities."
+    },
+    "activity_regions": {
+      "status": "covered",
+      "mechanism": "ON DELETE CASCADE from desirelines.activities(id) (V0005)",
+      "reason": "Activity-to-region tags cascade-delete with parent activities."
+    },
+    "activity_external_ids": {
+      "status": "covered",
+      "mechanism": "Locked FOR UPDATE in delete_by_user, then ON DELETE CASCADE (V0010)",
+      "reason": "External Strava ID mappings cascade-delete with parent activities."
+    },
+    "activity_deletion_fences": {
+      "status": "covered",
+      "mechanism": "delete_by_user hard DELETE WHERE user_id = :user_id",
+      "reason": "Owner-scoped per-activity deletion tombstones purged by app UID (V0018/V0019)."
+    },
+    "deleted_activities": {
+      "status": "runtime_gap",
+      "mechanism": "none",
+      "reason": "Legacy protocol-1 tombstones retaining (source, external_id) without user_id or activity payload (V0008/V0015); kept as historical fence until protocol-1 retirement."
+    },
+    "activity_connection_generations": {
+      "status": "staged_gap",
+      "mechanism": "V0021 purge_activity_connection staged (REVOKE ALL); unwired",
+      "reason": "Private V0020 binding table staged for connection-generation fencing; wire before V2 hold activation."
+    },
+    "regions": {
+      "status": "exempt",
+      "mechanism": "none",
+      "reason": "Shared public Census/reference geographic boundaries; no athlete data."
+    }
+  },
+  "bigquery_tables": {
+    "activities": {
+      "status": "covered",
+      "mechanism": "BQUserDeletionService.run DML DELETE by athlete.id",
+      "reason": "Legacy BigQuery activity table purged by Strava subject."
+    },
+    "activities_staging": {
+      "status": "covered",
+      "mechanism": "BQUserDeletionService.run DML DELETE by athlete.id",
+      "reason": "Legacy BigQuery staging table purged by Strava subject."
+    },
+    "activities_live": {
+      "status": "runtime_gap",
+      "mechanism": "BQUserDeletionService.run attempts DML DELETE by athlete.id",
+      "reason": "BigQuery CDC blocks mutating DML while streams/unapplied changes exist, and native CDC lacks generation fencing against late upserts."
+    },
+    "activities_guarded": {
+      "status": "staged_gap",
+      "mechanism": "none (deletion SA table grants exclude guarded tables)",
+      "reason": "Staged guarded analytics replacement table; purge and writer cutover unwired."
+    },
+    "activities_guarded_connections": {
+      "status": "staged_gap",
+      "mechanism": "none (owned by guarded-analytics-writer SA)",
+      "reason": "Staged connection-generation binding table; disconnect deactivation unwired."
+    },
+    "activities_guarded_order": {
+      "status": "staged_gap",
+      "mechanism": "none (owned by guarded-analytics-writer SA)",
+      "reason": "Staged per-activity ordering state; disconnect cleanup unwired."
+    }
+  },
+  "firestore_collections": {
+    "users": {
+      "status": "covered",
+      "reason": "Parent collection for per-user subcollections (private, config, connections)."
+    },
+    "private": {
+      "status": "covered",
+      "reason": "Holds users/{uid}/private/strava_tokens and private/profile; deleted by dispatcher and delete_user_documents."
+    },
+    "config": {
+      "status": "runtime_gap",
+      "reason": "delete_user_documents hard-codes config/v1 while web UserConfigService parameterizes version; disconnect vs account deletion split is tracked under lifecycle work."
+    },
+    "connections": {
+      "status": "staged_gap",
+      "reason": "users/{uid}/connections/strava deleted in current V2 flow; V2 disconnected hold staged in hold_connection_for_cleanup, not yet wired live."
+    },
+    "provider_accounts": {
+      "status": "staged_gap",
+      "reason": "provider_accounts/strava:{subject} reverse lookup deleted in current V2 flow; V2 disconnected hold not yet wired live."
+    },
+    "allowlist": {
+      "status": "covered",
+      "reason": "allowlist/{uid} removed in delete_user_documents transaction (immediately on partial failure alongside V2 retry receipt)."
+    },
+    "deauthorization_cleanup_pending": {
+      "status": "covered",
+      "reason": "Ephemeral V2 retry receipt (subject, generation) cleared when retry converges."
+    },
+    "identity_migration": {
+      "status": "exempt",
+      "reason": "Global identity_migration/legacy_admissions seal flag; no per-athlete data."
+    }
+  },
+  "firestore_rules_paths": {
+    "allowlist/{uid}": {
+      "status": "covered",
+      "reason": "Backend-only admission record deleted in delete_user_documents."
+    },
+    "users/{uid}/private/profile": {
+      "status": "covered",
+      "reason": "Strava profile copy deleted in delete_user_documents."
+    },
+    "users/{uid}/config/{version}": {
+      "status": "runtime_gap",
+      "reason": "Web UserConfigService parameterizes version while delete_user_documents hard-codes config/v1."
+    },
+    "users/{uid}/profile/{document=**}": {
+      "status": "exempt",
+      "reason": "Legacy read-only rule with no active code writer; blocked once allowlist/{uid} is deleted."
+    }
+  },
+  "pubsub_queues": {
+    "google_pubsub_topic.activity_events": {
+      "retention_seconds": 604800,
+      "status": "runtime_gap",
+      "reason": "7d enriched Strava JSON; postgres-writer generation fence staged (V0020/V0021), unwired."
+    },
+    "google_pubsub_subscription.postgres_writer": {
+      "retention_seconds": 604800,
+      "max_delivery_attempts": 5,
+      "status": "runtime_gap",
+      "reason": "Push sub to postgres-writer (5 attempts -> DLQ); generation fence unwired."
+    },
+    "google_pubsub_topic.postgres_writer_dead_letter": {
+      "retention_seconds": 1209600,
+      "status": "runtime_gap",
+      "reason": "14d residual retention of failed activity JSON; replay requires generation fence."
+    },
+    "google_pubsub_subscription.postgres_writer_dlq_monitoring": {
+      "retention_seconds": 1209600,
+      "status": "runtime_gap",
+      "reason": "14d DLQ monitoring pull sub for failed activity events."
+    },
+    "google_pubsub_topic.deauth_events": {
+      "retention_seconds": 604800,
+      "status": "covered",
+      "reason": "7d durable deauth handoff carrying V2 ownership attributes."
+    },
+    "google_pubsub_subscription.deletion_service": {
+      "retention_seconds": 604800,
+      "max_delivery_attempts": 5,
+      "status": "covered",
+      "reason": "Retries partial cleanup failures (HTTP 500) up to 5 attempts before dead-lettering."
+    },
+    "google_pubsub_topic.deletion_service_dead_letter": {
+      "retention_seconds": 1209600,
+      "status": "covered",
+      "reason": "14d DLQ for exhausted deauth events; alerted and replayable via dlq_replay.py."
+    },
+    "google_pubsub_subscription.deletion_service_dlq_monitoring": {
+      "retention_seconds": 1209600,
+      "status": "covered",
+      "reason": "Alerted pull sub for operator triage of exhausted deauth deliveries."
+    },
+    "google_pubsub_topic.activity_rows": {
+      "retention_seconds": 604800,
+      "status": "runtime_gap",
+      "reason": "7d ActivityRow topic feeding native BigQuery CDC without generation fencing."
+    },
+    "google_pubsub_subscription.activities_live_writer": {
+      "retention_seconds": 604800,
+      "max_delivery_attempts": 5,
+      "status": "runtime_gap",
+      "reason": "Direct BigQuery CDC sub without generation check; queued rows can re-upsert after delete."
+    },
+    "google_pubsub_topic.activity_rows_dead_letter": {
+      "retention_seconds": 1209600,
+      "status": "runtime_gap",
+      "reason": "14d residual retention of failed ActivityRow messages."
+    },
+    "google_pubsub_subscription.activity_rows_dlq_monitoring": {
+      "retention_seconds": 1209600,
+      "status": "runtime_gap",
+      "reason": "14d DLQ monitoring sub for native BigQuery CDC rows."
+    },
+    "google_pubsub_topic.activity_rows_guarded": {
+      "retention_seconds": 604800,
+      "status": "staged_gap",
+      "reason": "7d staged topic for guarded analytics writer; not yet live-routed."
+    },
+    "google_pubsub_subscription.activity_rows_guarded": {
+      "retention_seconds": 604800,
+      "status": "staged_gap",
+      "reason": "7d staged pull sub for guarded analytics job; not yet live-routed."
+    }
+  },
+  "caches": {
+    "api_allowlist_cache_ttl": {
+      "default_ttl": "30s",
+      "go_default_expr": "30 * time.Second",
+      "residual_window": "<= 30s per warm apigateway instance (OAuth /auth/callback uncached: 0s)"
+    },
+    "dispatcher_allowlist_cache_ttl": {
+      "default_ttl": "5m",
+      "go_default_expr": "5 * time.Minute",
+      "residual_window": "0s on handling instance (Invalidate); <= 5m on peer warm instances"
+    },
+    "dispatcher_token_cache_ttl": {
+      "default_ttl": "5m",
+      "go_default_expr": "5 * time.Minute",
+      "residual_window": "0s once Firestore registry pair is removed/held (ValidateOwner is uncached)"
+    }
+  }
+}

@@ -317,10 +317,17 @@ class ActivityRepository(ABC):
 
     @abstractmethod
     def delete_by_user(self, user_id: str) -> int:
-        """Delete all activities for a user.
+        """Delete all PostgreSQL activity data owned by ``user_id``.
 
-        Used for user deauthorization — hard delete of all user data.
-        activity_routes are cascade-deleted via FK (ON DELETE CASCADE).
+        Hard-deletes rows from ``desirelines.activities`` (cascading
+        ``activity_routes``, ``activity_regions``, and ``activity_external_ids``
+        via ``ON DELETE CASCADE`` after locking mappings ``FOR UPDATE``) and
+        clears ``desirelines.activity_deletion_fences`` by ``user_id``.
+
+        Legacy ``desirelines.deleted_activities`` tombstones (keyed only by
+        ``(source, external_id)``, no ``user_id`` or PII) are not purged here,
+        and staged ``desirelines.activity_connection_generations`` is not yet
+        wired. See ``schemas/activities/deauthorization_store_inventory.json``.
 
         Args:
             user_id: trusted app UID (string)

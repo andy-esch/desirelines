@@ -10,6 +10,11 @@ file(
     source="sport_types.json",
 )
 
+file(
+    name="config_source",
+    source="config.go",
+)
+
 go_package(
     dependencies=[
         ":embedded_files",  # For go:embed compilation

@@ -111,3 +111,25 @@ consumer's `pubsub_message_id`.
 Strava deauthorization still triggers full-account cleanup. Before enabling
 independent enrollment or reconnect, gate claims on pending cleanup, fence
 cross-store mutations, and drain older deliveries and workers.
+
+## Store, queue, and cache inventory
+
+[`schemas/activities/deauthorization_store_inventory.json`](../../schemas/activities/deauthorization_store_inventory.json)
+is the single source of truth for every PostgreSQL table, BigQuery table,
+Firestore collection/rule path, Pub/Sub topic/subscription, and service cache
+TTL, including each item's deletion mechanism or known gap.
+[`test_deauthorization_inventory_drift.py`](../../packages/stravapipe/tests/unit/test_deauthorization_inventory_drift.py)
+enforces it in CI against migrations, Terraform, `firestore.rules`, and code.
+
+### Residual cache serving windows
+
+| Cache | Default TTL | Post-deauth invalidation | Bounded residual window |
+|---|---|---|---|
+| API gateway allowlist (`API_ALLOWLIST_CACHE_TTL`) | `30s` | Positive-only TTL expiry; `/auth/callback` uncached (`0s`) | `<= 30s` per warm instance after `allowlist/{uid}` delete |
+| Dispatcher allowlist (`ALLOWLIST_CACHE_TTL`) | `5m` | Immediate `Invalidate(uid)` on handling instance; TTL on peers | `0s` same instance; `<= 5m` peer warm instances |
+| Dispatcher tokens (`TOKEN_CACHE_TTL`) | `5m` | Evicted by `DeleteTokens`; `GetTokens` runs uncached `ValidateOwner` first | `0s` once Firestore registry pair is removed or held |
+| Web HTTP & TanStack Query | `no-store` (HTTP); `5m`/`Infinity` (memory) | `Cache-Control: no-store`; `queryClient.clear()` on sign-out; Firestore listeners fail closed on `allowlist/{uid}` delete | `0s` HTTP/CDN; `0s` on sign-out; `< 1s` Firestore rules |
+
+When adding a table, Firestore collection/rule, queue, or cache TTL, update
+`deauthorization_store_inventory.json` and run
+`just py-test tests/unit/test_deauthorization_inventory_drift.py`.
