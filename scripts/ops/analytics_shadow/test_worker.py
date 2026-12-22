@@ -11,7 +11,11 @@ from ops.analytics_shadow.rehearse import (
 )
 import pytest
 
-from stravapipe.adapters.gcp.guarded_analytics import GuardedWriter
+from stravapipe.adapters.gcp.guarded_analytics import (
+    GuardedWriter,
+    purge_guarded_connection,
+)
+from stravapipe.domain.ownership import ActivityOwner
 
 Harness = tuple[GuardedWriter, Mock]
 
@@ -34,6 +38,73 @@ def test_unbound_message_is_not_acknowledged(harness: Harness) -> None:
     with pytest.raises(ValueError, match="unsupported activity ownership"):
         writer.run_batch([{"ackId": "lease", "message": {}}])
     assert clients.mock_calls == []
+
+
+def test_fixture_purge_uses_the_writers_scratch_tables(harness: Harness) -> None:
+    writer, clients = harness
+    fixture = Fixture(writer, clients.pubsub, Path("publish-rows"), "scratch-topic", [])
+
+    fixture.purge(ActivityOwner("fixture-123", "123", OLD))
+
+    sql = clients.db.query.call_args.args[0]
+    assert f"UPDATE {writer.connections}" in sql
+    assert f"DELETE FROM {writer.activity}" in sql
+    assert f"DELETE FROM {writer.order}" in sql
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+def test_purge_binds_the_captured_generation_on_the_guarded_tables(
+    environment: str,
+) -> None:
+    db = Mock(project=f"desirelines-{environment}")
+    owner = ActivityOwner("app-uid", "9007199254741001", OLD)
+
+    purge_guarded_connection(db, owner, environment=environment)
+
+    query = db.query.call_args
+    dataset = f"{db.project}.desirelines"
+    assert f"UPDATE `{dataset}.activities_guarded_connections`" in query.args[0]
+    assert f"DELETE FROM `{dataset}.activities_guarded`" in query.args[0]
+    assert f"DELETE FROM `{dataset}.activities_guarded_order`" in query.args[0]
+    assert query.kwargs["job_config"].query_parameters == [
+        bigquery.ScalarQueryParameter("subject", "INT64", 9007199254741001),
+        bigquery.ScalarQueryParameter("uid", "STRING", "app-uid"),
+        bigquery.ScalarQueryParameter("generation", "STRING", OLD),
+    ]
+    db.query.return_value.result.assert_called_once_with(timeout=65, job_retry=None)
+
+
+@pytest.mark.parametrize(
+    ("project", "environment", "suffix", "generation", "error"),
+    [
+        (PROJECT, "dev", None, None, "requires a connection generation"),
+        (
+            PROJECT,
+            "dev",
+            None,
+            "2026-12-01T00:00:00.000000Z",
+            "invalid activity connection generation",
+        ),
+        (PROJECT, "prod", None, OLD, "does not match"),
+        ("desirelines-prod", "prod", "0123456789ab", OLD, "disposable dev suffix"),
+    ],
+)
+def test_purge_rejects_unverified_inputs_before_querying(
+    project: str,
+    environment: str,
+    suffix: str | None,
+    generation: str | None,
+    error: str,
+) -> None:
+    db = Mock(project=project)
+    with pytest.raises(ValueError, match=error):
+        purge_guarded_connection(
+            db,
+            ActivityOwner("app-uid", "123", generation),
+            environment=environment,
+            scratch_suffix=suffix,
+        )
+    db.query.assert_not_called()
 
 
 @pytest.mark.parametrize("activity_id", ["456", "999"])

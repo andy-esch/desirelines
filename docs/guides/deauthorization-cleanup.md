@@ -46,6 +46,9 @@ streams or unapplied changes remain. Reconnect also requires a fence against
 delayed or replayed upserts.
 [BigQuery CDC limitations](https://docs.cloud.google.com/bigquery/docs/change-data-capture#limitations)
 
+The [guarded analytics rehearsal](../../scripts/ops/README.md#analytics-shadow-rehearsal)
+exercises the generation fence for purge, delayed replay and reconnect.
+
 V1 remains usable after registry removal, including when a store fails or an
 ACK is lost. Desirelines targets cleanup within 48 hours of revocation. See
 [Strava's API Policy §7.4](https://www.strava.com/legal/api_policy).
