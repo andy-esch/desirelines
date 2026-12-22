@@ -6,7 +6,8 @@
 #
 #   - dashboards.tf        Cloud Monitoring dashboard
 #   - alerts.tf            Static-threshold alert policies (pipeline
-#                          health: DLQ + non-SLO 5xx + PubSub backlog;
+#                          health: DLQ + 5xx outside SLO coverage +
+#                          PubSub backlog;
 #                          security: per-response-code anomaly signals;
 #                          OTel application-metric alerts)
 #   - uptime_checks.tf     Synthetic HTTPS probes + alerts

@@ -3,7 +3,7 @@
 # ============================================================================
 # Static-threshold alert policies in three categories:
 #   - Pipeline health: DLQ messages (Postgres writer, deletion service),
-#     PubSub backlog age, non-SLO Cloud Run 5xx ratio.
+#     PubSub backlog age, Cloud Run 5xx outside SLO coverage.
 #   - Security: per-response-code anomaly signals (401/403, 404, 429
 #     on apigateway; 400 on dispatcher). Each maps a single response_code
 #     to a specific attack pattern (credential stuffing, scanner activity,
@@ -26,9 +26,22 @@
 # different filter syntax — `resource.label."service_name"`, space-joined — so
 # they intentionally don't share these.)
 locals {
-  apigateway_request_count      = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${google_cloud_run_v2_service.api_gateway.name}\" AND metric.type=\"run.googleapis.com/request_count\""
-  dispatcher_request_count      = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${google_cloud_run_v2_service.dispatcher.name}\" AND metric.type=\"run.googleapis.com/request_count\""
-  python_services_request_count = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=monitoring.regex.full_match(\"desirelines-(postgres-writer|deletion-service)\") AND metric.type=\"run.googleapis.com/request_count\""
+  apigateway_request_count = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${google_cloud_run_v2_service.api_gateway.name}\" AND metric.type=\"run.googleapis.com/request_count\""
+  dispatcher_request_count = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${google_cloud_run_v2_service.dispatcher.name}\" AND metric.type=\"run.googleapis.com/request_count\""
+
+  # Services `service_5xx_errors` watches, each with why. The apigateway joins
+  # when its availability SLO reads the /v1 counter, which can't see 5xx from
+  # /auth/* or ones Cloud Run returns itself; request_count sees both.
+  service_5xx_watched = merge(
+    {
+      (google_cloud_run_v2_service.postgres_writer.name)  = "no SLO"
+      (google_cloud_run_v2_service.deletion_service.name) = "no SLO"
+    },
+    var.enable_application_metric_alerts ? {
+      (google_cloud_run_v2_service.api_gateway.name) = "backstop for 5xx outside SLO 4: `/auth/*`, `/ready`, and ones Cloud Run returns itself"
+    } : {},
+  )
+  service_5xx_request_count = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=monitoring.regex.full_match(\"(${join("|", keys(local.service_5xx_watched))})\") AND metric.type=\"run.googleapis.com/request_count\""
 }
 
 # CRITICAL: DLQ Messages Detected (Deletion Service)
@@ -385,14 +398,17 @@ resource "google_monitoring_alert_policy" "dispatcher_bad_request_surge" {
   }
 }
 
-# CRITICAL: 5xx Server Errors on non-SLO Cloud Run services
+# CRITICAL: 5xx Server Errors outside SLO coverage
 #
-# Scope: postgres-writer, deletion-service. The apigateway and dispatcher
-# are excluded to avoid double-paging with their burn-rate alert pairs in
-# slos.tf: SLO 1 (dispatcher availability) and SLO 4 (apigateway
-# availability). SLO 4 counts only /v1 5xx the apigateway writes itself, so
-# a 5xx from /auth/* or one Cloud Run returns for the apigateway pages
-# nothing short of a full outage (the /api/health uptime check).
+# Scope: postgres-writer and deletion-service, which have no SLO, and the
+# apigateway when enable_application_metric_alerts points SLO 4 at the /v1
+# counter. That SLI counts only /v1 5xx the apigateway writes itself; this
+# policy's request_count also sees /auth/*, /ready, and 5xx Cloud Run returns
+# for the service (a crashed or OOM-killed instance, a request timeout).
+# request_count has no path label, so a /v1 outage can page here and on SLO
+# 4 fast burn: two pages for one incident, the price of the gaps paging at
+# all. The dispatcher stays out: SLO 1 reads its request_count, so its burn
+# alerts already see every dispatcher 5xx.
 #
 # Shape: ratio condition (5xx count / total count), not a raw rate. The
 # pre-2026-05-12 version used ALIGN_RATE without a denominator, which
@@ -405,7 +421,7 @@ resource "google_monitoring_alert_policy" "dispatcher_bad_request_surge" {
 # it doesn't carry actionable information that the dashboard tile and
 # log search don't already cover.
 resource "google_monitoring_alert_policy" "service_5xx_errors" {
-  display_name = "🚨 Cloud Run: 5xx errors on non-SLO services"
+  display_name = "🚨 Cloud Run: 5xx errors outside SLO coverage"
   # AND_WITH_MATCHING_RESOURCE: both the ratio AND the absolute-count floor
   # must trip for the SAME service before paging. These services scale to
   # zero and see near-zero traffic, so a single benign cold-start 503 (the
@@ -421,15 +437,13 @@ resource "google_monitoring_alert_policy" "service_5xx_errors" {
     content = <<-EOT
       **Runbook**: docs/runbooks/service-5xx-server-errors.md
 
-      **CRITICAL**: One of the non-SLO Cloud Run services is returning
-      5xx at >2% of its request volume.
+      **CRITICAL**: A watched Cloud Run service is returning 5xx on >2%
+      of its requests, at least 5 in 10 minutes.
 
       **Monitored Services**:
-      - desirelines-postgres-writer (PostgreSQL writer)
-      - desirelines-deletion-service (deletion handler)
+      ${join("\n", [for name, why in local.service_5xx_watched : "- ${name} (${why})"])}
 
-      apigateway + dispatcher 5xx is covered by SLO 1 + SLO 4 burn-rate
-      alerts (slos.tf; SLO 4 covers `/v1` only) and is intentionally
+      Dispatcher 5xx is covered by the SLO 1 burn-rate alerts and is
       excluded from this policy.
 
       **Action Required**:
@@ -439,21 +453,24 @@ resource "google_monitoring_alert_policy" "service_5xx_errors" {
       4. For postgres_writer: cross-reference with the corresponding DLQ
          alert (failures here typically end up in DLQ)
       5. Verify dependencies (BigQuery, PostgreSQL, Firestore) are healthy
+      6. For the apigateway: if SLO 4 fast burn also paged, the 5xx are on
+         `/v1`; start from its runbook. Otherwise see the apigateway
+         section of this alert's runbook.
 
       Dashboard: ${google_monitoring_dashboard.desirelines_observability.id}
     EOT
   }
 
   conditions {
-    display_name = "Non-SLO service 5xx ratio > 2%"
+    display_name = "Service 5xx ratio > 2%"
 
     condition_threshold {
-      # 5xx count on the three non-SLO services
-      filter             = "${local.python_services_request_count} AND metric.labels.response_code_class=\"5xx\""
+      # 5xx count on each watched service
+      filter             = "${local.service_5xx_request_count} AND metric.labels.response_code_class=\"5xx\""
       duration           = "300s" # 5 minutes
       comparison         = "COMPARISON_GT"
       threshold_value    = 0.02 # 2% of requests on the rolling window
-      denominator_filter = local.python_services_request_count
+      denominator_filter = local.service_5xx_request_count
 
       aggregations {
         alignment_period     = "60s"
@@ -479,10 +496,10 @@ resource "google_monitoring_alert_policy" "service_5xx_errors" {
   # real outage easily exceeds it. The exact floor is a first cut; calibrate
   # against real prod data (see the planning-repo SLO re-audit task).
   conditions {
-    display_name = "Non-SLO service 5xx count ≥ 5 in 10m"
+    display_name = "Service 5xx count ≥ 5 in 10m"
 
     condition_threshold {
-      filter          = "${local.python_services_request_count} AND metric.labels.response_code_class=\"5xx\""
+      filter          = "${local.service_5xx_request_count} AND metric.labels.response_code_class=\"5xx\""
       duration        = "0s"
       comparison      = "COMPARISON_GT"
       threshold_value = 4 # > 4 means ≥5 5xx in the 10m window

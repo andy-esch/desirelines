@@ -15,7 +15,8 @@ See "Volume guard" in `docs/slo.md`.
 **Target**: 99.5% of `/v1/*` requests return < 500 over a rolling 30 days.
 **Error budget**: 0.5% of `/v1` requests, about 5 5xx responses a month at
 current volume. 5xx outside `/v1`, or ones Cloud Run returns itself, don't
-count (see SLO 4 "Blind spots" in `docs/slo.md`).
+count (see SLO 4 "Blind spots" in `docs/slo.md`); a burst of those pages
+through `service-5xx-server-errors.md` instead.
 
 **First place to look**:
 

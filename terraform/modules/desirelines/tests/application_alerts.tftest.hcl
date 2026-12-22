@@ -123,6 +123,17 @@ run "dev_application_alerts" {
     ])
     error_message = "Each burn alert's volume guard counts its SLI's denominator over the burn window: more than 4 in 1h, more than 9 in 6h."
   }
+
+  assert {
+    condition = alltrue([
+      for filter in [
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[0].condition_threshold).filter,
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[0].condition_threshold).denominator_filter,
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[1].condition_threshold).filter,
+      ] : strcontains(filter, "monitoring.regex.full_match(\"(desirelines-api-gateway|desirelines-deletion-service|desirelines-postgres-writer)\")")
+    ])
+    error_message = "With SLO 4 on the /v1 counter, the 5xx alert watches the apigateway's request_count too, so 5xx outside /v1 and ones Cloud Run returns still page."
+  }
 }
 
 run "slos_without_application_metrics" {
@@ -154,6 +165,17 @@ run "slos_without_application_metrics" {
       ] : policy.combiner == "OR" && length(policy.conditions) == 1
     ])
     error_message = "Without application metrics there is no /v1 counter to guard on, so the burn alerts keep only their burn condition."
+  }
+
+  assert {
+    condition = alltrue([
+      for filter in [
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[0].condition_threshold).filter,
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[0].condition_threshold).denominator_filter,
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[1].condition_threshold).filter,
+      ] : strcontains(filter, "monitoring.regex.full_match(\"(desirelines-deletion-service|desirelines-postgres-writer)\")")
+    ])
+    error_message = "Without application metrics SLO 4 reads the apigateway's request_count itself, so the 5xx alert leaves the apigateway out rather than page twice."
   }
 }
 

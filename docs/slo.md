@@ -104,7 +104,7 @@ postgres-writer is on the user-noticed critical path.
 | **Window** | Rolling 30 days |
 | **Error budget** | 0.5% of `/v1` requests: about 5 5xx responses a month at the ~1,100 `/v1` requests a month measured in December 2026 |
 | **Metric source** | The apigateway's OTel request counter, `prometheus.googleapis.com/desirelines.io/http/requests/counter` on resource `prometheus_target`, filtered to `job="desirelines-api-gateway"` and an `http.route` matching `/v1(/.*)?`; an `http.status_code` matching `5..` is bad. 4xx and 429 count as good: they aren't availability failures. The counter carries the same labels and `/health`+`/ready` exclusion as the histogram SLO 5 cuts; it exists because a good/total ratio needs a numeric metric and Cloud Monitoring rejects a histogram there. Requires `enable_application_metric_alerts`: without it (a new project whose apigateway has served no traffic yet, since an SLO can't be created on a metric the project has never written) the SLI reads Cloud Run's `request_count` for the whole service, probes and `/auth/*` included. |
-| **Blind spots** | The counter is recorded in-process after routing, so the SLI misses 5xx responses Cloud Run returns itself (an instance crashing mid-request, an OOM kill), 5xx from `/auth/*` or `/ready`, and a panic in the outer middleware (recorded as route `unknown`). A full outage still fails the `/api/health` uptime check. The "5xx on non-SLO services" alert excludes the apigateway, so partial failures outside the SLI page nothing. |
+| **Blind spots** | The counter is recorded in-process after routing, so the SLI misses 5xx responses Cloud Run returns itself (an instance crashing mid-request, an OOM kill), 5xx from `/auth/*` or `/ready`, and a panic in the outer middleware (recorded as route `unknown`). A full outage still fails the `/api/health` uptime check, and the "Cloud Run: 5xx errors outside SLO coverage" alert reads the apigateway's `request_count`, so a burst the SLI misses (at least 5 5xx in 10 minutes, over 2% of requests) still pages. That alert can't tell `/v1` apart, so a `/v1` outage pages there and on SLO 4. The apigateway returned no 5xx in the 42 days to 2026-12-22, in dev or prod. |
 | **Rationale** | Higher volume than dispatcher → tighter target meaningful. 99.5% absorbs individual transient blips (Neon cold compute, Cloud Run cold start) without flapping; sustained issue still trips burn-rate alert quickly. |
 
 ### SLO 5 — Apigateway latency
@@ -233,6 +233,14 @@ Resolved 2026-12-21:
 - **Burn-alert volume guard** on SLOs 4 and 5 (see
   [Volume guard](#volume-guard)): at `/v1` volume one bad request
   alone was enough to page.
+
+Resolved 2026-12-22:
+
+- **apigateway 5xx backstop**: with SLO 4 on `/v1` only, the
+  "Cloud Run: 5xx errors outside SLO coverage" alert also watches the
+  apigateway's `request_count`, so 5xx from `/auth/*`, `/ready` or
+  Cloud Run itself still page. Trade-off: a `/v1` outage pages twice
+  (this alert and SLO 4 fast burn).
 
 ## Implementation status
 
