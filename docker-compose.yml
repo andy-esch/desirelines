@@ -38,7 +38,7 @@ services:
       - PUBSUB_EMULATOR_HOST=pubsub-emulator:8085
       - GCP_PROJECT_ID=local-dev
       # PostgreSQL connection string for local development (application_name required for observability)
-      - POSTGRES_CONNECTION_STRING=postgresql://${POSTGRES_USER_LOCAL}:${POSTGRES_PASSWORD_LOCAL}@postgres:5432/${POSTGRES_DB_LOCAL}?application_name=postgres-writer
+      - POSTGRES_CONNECTION_STRING=postgresql://writer:writer_local@postgres:5432/${POSTGRES_DB_LOCAL}?application_name=postgres-writer
       - LOG_LEVEL=INFO
       - ENABLE_CLOUD_LOGGING=true
     env_file:
@@ -64,7 +64,7 @@ services:
       - GCP_PROJECT_ID=local-dev
       - GCP_BIGQUERY_DATASET=local_dev_dataset
       - FIRESTORE_DATABASE=(default)
-      - POSTGRES_CONNECTION_STRING=postgresql://${POSTGRES_USER_LOCAL}:${POSTGRES_PASSWORD_LOCAL}@postgres:5432/${POSTGRES_DB_LOCAL}?application_name=deletion-service
+      - POSTGRES_CONNECTION_STRING=postgresql://deletion:deletion_local@postgres:5432/${POSTGRES_DB_LOCAL}?application_name=deletion-service
       - LOG_LEVEL=INFO
       - ENABLE_CLOUD_LOGGING=true
       - GOOGLE_APPLICATION_CREDENTIALS=/tmp/keys/adc.json
@@ -210,7 +210,7 @@ services:
       # Anonymous volume - automatically removed on `docker compose down`
       # This ensures a clean slate every startup (no stale migrations)
       - /var/lib/postgresql/data
-      # Init script creates login roles (writer, apigateway, flyway, admin)
+      # Init script creates login roles (one per service, plus flyway and admin)
       - ./schemas/database/local/init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
     healthcheck:
       # Combined check: accepting connections AND can execute queries
@@ -235,12 +235,13 @@ services:
       - DB_USER=${POSTGRES_USER_LOCAL}
       - DB_PASSWORD=${POSTGRES_PASSWORD_LOCAL}
       # Include callbacks and local-only migrations (role grants, seed data) - not used in prod
-      - FLYWAY_LOCATIONS=filesystem:/flyway/sql,filesystem:/flyway/callbacks,filesystem:/flyway/local
+      - FLYWAY_LOCATIONS=filesystem:/flyway/sql,filesystem:/flyway/callbacks,filesystem:/flyway/local,filesystem:/flyway/grants
       # Belt-and-suspenders: retry connections even if healthcheck passes early
       - FLYWAY_CONNECT_RETRIES=30
     volumes:
       # Mount local-only migrations (not copied in Dockerfile)
       - ./schemas/database/local:/flyway/local:ro
+      - ./schemas/database/scripts/grant-activity-connection-access.sql:/flyway/grants/R__grant_activity_connection_access.sql:ro
     depends_on:
       postgres:
         condition: service_healthy

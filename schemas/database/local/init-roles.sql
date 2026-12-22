@@ -80,6 +80,28 @@ GRANT desirelines_dml_grp TO writer;
 ALTER ROLE writer SET search_path = desirelines, extensions, public;
 COMMENT ON ROLE writer IS 'postgres-writer Cloud Run service (local dev)';
 
+-- backfill Cloud Run job
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'backfill') THEN
+        CREATE ROLE backfill WITH LOGIN PASSWORD 'backfill_local';
+    END IF;
+END $$;
+GRANT desirelines_dml_grp TO backfill;
+ALTER ROLE backfill SET search_path = desirelines, extensions, public;
+COMMENT ON ROLE backfill IS 'backfill Cloud Run job (local dev)';
+
+-- deletion-service Cloud Run service
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'deletion') THEN
+        CREATE ROLE deletion WITH LOGIN PASSWORD 'deletion_local';
+    END IF;
+END $$;
+GRANT desirelines_dml_grp TO deletion;
+ALTER ROLE deletion SET search_path = desirelines, extensions, public;
+COMMENT ON ROLE deletion IS 'deletion-service Cloud Run service (local dev)';
+
 -- apigateway service (read-only)
 DO $$
 BEGIN

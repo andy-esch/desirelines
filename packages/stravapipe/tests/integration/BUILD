@@ -19,6 +19,9 @@ python_tests(
         "test_owned_fence_preparation.py": {
             "dependencies": ["scripts/ci:inputs"],
         },
+        "test_activity_logins.py": {
+            "dependencies": ["schemas/database:login_roles"],
+        },
         "test_activity_id_cleanup.py": {
             "dependencies": ["schemas/database:local_seeds"],
         },

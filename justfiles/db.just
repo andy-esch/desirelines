@@ -1,4 +1,4 @@
-# Connect to PostgreSQL database (env: local, dev, prod; role: admin, apigateway, writer)
+# Connect to PostgreSQL database (env: local, dev, prod; role: admin, apigateway, writer, backfill, deletion)
 db-connect env role='admin':
     #!/usr/bin/env bash
     if [[ "{{env}}" == "local" ]]; then

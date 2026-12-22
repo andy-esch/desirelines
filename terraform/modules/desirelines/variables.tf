@@ -131,6 +131,18 @@ variable "stage_deletion_service_bigquery_table_grants" {
   nullable    = false
 }
 
+variable "activity_postgres_login_stage" {
+  description = "PostgreSQL credential used by the backfill job and deletion service. \"shared\" mounts the writer secret. \"dedicated\" mounts each workload's own secret, which must already have an enabled version, and keeps writer-secret access for rollback. \"isolated\" also revokes that access. Move one stage at a time."
+  type        = string
+  default     = "shared"
+  nullable    = false
+
+  validation {
+    condition     = contains(["shared", "dedicated", "isolated"], var.activity_postgres_login_stage)
+    error_message = "activity_postgres_login_stage must be shared, dedicated or isolated."
+  }
+}
+
 # Deployment version tracking for code provenance and observability
 variable "deployment_version" {
   description = "Desired application version for observability and tag-based Cloud Run image fallback. Hosted releases use a full git commit SHA; image_digests select the deployed bytes. This value alone does not verify image provenance."

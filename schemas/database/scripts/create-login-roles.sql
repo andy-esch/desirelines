@@ -5,6 +5,9 @@
 -- These are LOGIN roles (can authenticate), unlike role GROUPS (NOLOGIN).
 -- Role groups must be created first - see docs/guides/database-setup.md Section 2.
 --
+-- After migrations, run scripts/grant-activity-connection-access.sql to give the
+-- activity logins their connection-fence functions.
+--
 -- See: local/init-roles.sql for the local dev equivalent (with hardcoded passwords)
 --
 -- Connection strings are stored in Infisical (/backend/secrets) and synced to
@@ -27,6 +30,24 @@ CREATE ROLE writer WITH LOGIN PASSWORD 'GENERATE_SECURE_32CHAR_PASSWORD';
 GRANT desirelines_dml_grp TO writer;
 ALTER ROLE writer SET search_path = desirelines, extensions, public;
 COMMENT ON ROLE writer IS 'postgres-writer Cloud Run service';
+
+-- =============================================================================
+-- backfill job (read/write via dml_grp)
+-- Infisical: POSTGRES_CONN_BACKFILL
+-- =============================================================================
+CREATE ROLE backfill WITH LOGIN PASSWORD 'GENERATE_SECURE_32CHAR_PASSWORD';
+GRANT desirelines_dml_grp TO backfill;
+ALTER ROLE backfill SET search_path = desirelines, extensions, public;
+COMMENT ON ROLE backfill IS 'backfill Cloud Run job';
+
+-- =============================================================================
+-- deletion-service (read/write via dml_grp)
+-- Infisical: POSTGRES_CONN_DELETION
+-- =============================================================================
+CREATE ROLE deletion WITH LOGIN PASSWORD 'GENERATE_SECURE_32CHAR_PASSWORD';
+GRANT desirelines_dml_grp TO deletion;
+ALTER ROLE deletion SET search_path = desirelines, extensions, public;
+COMMENT ON ROLE deletion IS 'deletion-service Cloud Run service';
 
 -- =============================================================================
 -- apigateway service (read-only via ro_grp)

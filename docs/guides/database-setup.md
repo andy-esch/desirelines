@@ -70,6 +70,16 @@ CREATE ROLE writer WITH LOGIN PASSWORD 'GENERATE_32CHAR';
 GRANT desirelines_dml_grp TO writer;
 ALTER ROLE writer SET search_path = desirelines, extensions, public;
 
+-- backfill job
+CREATE ROLE backfill WITH LOGIN PASSWORD 'GENERATE_32CHAR';
+GRANT desirelines_dml_grp TO backfill;
+ALTER ROLE backfill SET search_path = desirelines, extensions, public;
+
+-- deletion-service
+CREATE ROLE deletion WITH LOGIN PASSWORD 'GENERATE_32CHAR';
+GRANT desirelines_dml_grp TO deletion;
+ALTER ROLE deletion SET search_path = desirelines, extensions, public;
+
 -- apigateway service (read-only)
 CREATE ROLE apigateway WITH LOGIN PASSWORD 'GENERATE_32CHAR';
 GRANT desirelines_ro_grp TO apigateway;
@@ -96,6 +106,8 @@ Connection strings are stored in Infisical and synced to GCP Secret Manager.
    |-------------|--------------|
    | `POSTGRES_CONN_FLYWAY` | `postgresql://flyway:PASSWORD@HOST/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=flyway` |
    | `POSTGRES_CONN_WRITER` | `postgresql://writer:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=postgres-writer` |
+   | `POSTGRES_CONN_BACKFILL` | `postgresql://backfill:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=backfill` |
+   | `POSTGRES_CONN_DELETION` | `postgresql://deletion:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=deletion-service` |
    | `POSTGRES_CONN_APIGATEWAY` | `postgresql://apigateway:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=apigateway` |
    | `POSTGRES_CONN_READER` | `postgresql://reader:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=reader` |
    | `POSTGRES_CONN_ADMIN` | `postgresql://admin:PASSWORD@HOST/desirelines?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=admin` |
@@ -133,6 +145,15 @@ just db-connect dev
 \dt desirelines.*
 ```
 
+Then grant the activity logins their connection-fence functions. The script is
+safe to rerun, and it fails if any runtime login has more or less access than
+the table in [Activity logins](#activity-logins):
+
+```bash
+./scripts/database/connect.sh dev --admin \
+  < schemas/database/scripts/grant-activity-connection-access.sql
+```
+
 ## 7. Verify Service Connectivity
 
 ```bash
@@ -151,6 +172,8 @@ psql "postgresql://writer:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&s
 | ------------ | ------- | ------------------------- |
 | `flyway`     | ddl_grp | Migrations                |
 | `writer`     | dml_grp | postgres-writer service   |
+| `backfill`   | dml_grp | backfill job              |
+| `deletion`   | dml_grp | deletion-service          |
 | `apigateway` | ro_grp  | API Gateway (read-only)   |
 | `reader`     | ro_grp  | General read-only access  |
 | `admin`      | ddl_grp | Manual admin access       |
@@ -161,6 +184,56 @@ psql "postgresql://writer:PASSWORD@HOST-pooler/desirelines?sslmode=verify-full&s
 | `db-migrate dev info`  | Check migration status   |
 | `db-connect dev`       | Connect psql (read-only) |
 | `db-connect dev admin` | Connect psql (admin)     |
+
+## Activity logins
+
+Three workloads write activity data, each with its own login. All three have
+the `dml_grp` table access. They differ in which functions they can call on the
+[connection fence](../../schemas/database/migrations/V0021__stage_activity_connection_fence.sql):
+
+| Login | Check a generation | Close a connection | Open a connection |
+| --- | --- | --- | --- |
+| `writer`, `backfill` | Yes | No | No |
+| `deletion` | No | Yes | No |
+| `apigateway`, `reader` | No | No | No |
+| `admin` (operator) | Yes | Yes | Yes |
+
+### Move an environment off the shared writer secret
+
+The backfill job and deletion-service mount the `writer` secret until the
+module's `activity_postgres_login_stage` input changes. Finish dev before
+starting prod.
+
+1. Apply the module with the default `shared` stage. This creates the two
+   secret containers and their access grants. Do it before adding the Infisical
+   keys, because Terraform can't create a container that already exists.
+2. Create the `backfill` and `deletion` logins ([section 4](#4-create-login-roles)),
+   then run the grant script above.
+3. Add `INFISICAL_POSTGRES_CONN_BACKFILL` and `INFISICAL_POSTGRES_CONN_DELETION`
+   to Infisical in one change ([section 5](#5-store-credentials-in-infisical)). Check that each secret has
+   an enabled version and that a new Terraform plan is empty. A sync that
+   overwrites its destination can delete a container whose key is missing from
+   Infisical.
+4. Check that each credential logs in as the expected role:
+
+   ```bash
+   for login in writer backfill deletion; do
+     ./scripts/database/connect.sh dev --$login <<< 'SELECT current_user;'
+   done
+   ```
+
+5. Set the stage to `dedicated` and deploy. Check deletion-service `/ready`,
+   and run a small backfill.
+6. Wait for older deletion-service requests and backfill executions to finish.
+   A backfill can run for an hour. Check `pg_stat_activity` for `writer`
+   sessions whose `application_name` isn't `postgres-writer`.
+7. Set the stage to `isolated` and deploy. Now the `writer` password can be
+   rotated without affecting the other two workloads.
+
+To roll back from `dedicated`, set the stage to `shared` and deploy. From
+`isolated`, go through `dedicated` first so that access returns before anything
+mounts the secret. Images don't need to change, because every image reads the
+same mount path.
 
 ## Connection Pooling
 

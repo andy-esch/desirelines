@@ -37,7 +37,7 @@ and parsed automatically by the deployment action and local scripts.
 
 The recipes are parameterized: `just db-migrate <env> [action]` (action: `migrate`
 (default), `info`, `clean`) and `just db-connect <env> [role]` (role: `admin`
-(default), `apigateway`, `writer`).
+(default), `apigateway`, `writer`, `backfill`, `deletion`).
 
 ```bash
 # Dev environment

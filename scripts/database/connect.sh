@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Connect to PostgreSQL database via psql
-# Usage: ./scripts/database/connect.sh dev|prod [--admin|--apigateway|--writer]
+# Usage: ./scripts/database/connect.sh dev|prod [--admin|--apigateway|--writer|--backfill|--deletion]
 
 set -euo pipefail
 
@@ -15,12 +15,14 @@ ENVIRONMENT="${1:-}"
 ROLE_FLAG="${2:---admin}"
 
 if [[ -z "$ENVIRONMENT" ]]; then
-  echo -e "${RED}Usage: ./scripts/database/connect.sh dev|prod [--admin|--apigateway|--writer]${NC}"
+  echo -e "${RED}Usage: ./scripts/database/connect.sh dev|prod [--admin|--apigateway|--writer|--backfill|--deletion]${NC}"
   echo ""
   echo "Roles:"
   echo "  --admin      Full admin access (default)"
   echo "  --apigateway Read-only access (apigateway role)"
   echo "  --writer     Write access (postgres-writer role)"
+  echo "  --backfill   Write access (backfill job role)"
+  echo "  --deletion   Write access (deletion-service role)"
   exit 1
 fi
 
@@ -44,8 +46,16 @@ case "$ROLE_FLAG" in
     ROLE="writer"
     SECRET_NAME="INFISICAL_POSTGRES_CONN_WRITER"
     ;;
+  --backfill)
+    ROLE="backfill"
+    SECRET_NAME="INFISICAL_POSTGRES_CONN_BACKFILL"
+    ;;
+  --deletion)
+    ROLE="deletion"
+    SECRET_NAME="INFISICAL_POSTGRES_CONN_DELETION"
+    ;;
   *)
-    echo -e "${RED}Role flag must be --admin, --apigateway, or --writer${NC}"
+    echo -e "${RED}Role flag must be --admin, --apigateway, --writer, --backfill, or --deletion${NC}"
     exit 1
     ;;
 esac

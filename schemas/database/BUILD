@@ -13,6 +13,11 @@ resources(
 )
 
 resources(
+    name="login_roles",
+    sources=["local/init-roles.sql", "scripts/grant-activity-connection-access.sql"],
+)
+
+resources(
     name="local_seeds",
     sources=["local/R__*.sql"],
 )

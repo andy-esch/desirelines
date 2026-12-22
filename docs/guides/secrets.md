@@ -41,7 +41,9 @@ Secrets synced to GCP Secret Manager use the `INFISICAL_` prefix to indicate pro
 - `INFISICAL_POSTGRES_CONN_ADMIN`
 - `INFISICAL_POSTGRES_CONN_FLYWAY`
 - `INFISICAL_POSTGRES_CONN_APIGATEWAY`
-- `INFISICAL_POSTGRES_CONN_WRITER`
+- `INFISICAL_POSTGRES_CONN_WRITER` (postgres-writer; also backfill and deletion-service until [their logins are split](./database-setup.md#activity-logins))
+- `INFISICAL_POSTGRES_CONN_BACKFILL`
+- `INFISICAL_POSTGRES_CONN_DELETION`
 - `INFISICAL_POSTGRES_CONN_READER`
 
 Value formats for the `POSTGRES_CONN_*` secrets: [database-setup.md](./database-setup.md#5-store-credentials-in-infisical).
