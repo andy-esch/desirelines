@@ -111,11 +111,12 @@ postgres-writer is on the user-noticed critical path.
 
 | Aspect | Value |
 |---|---|
-| **SLI** | `% of /v1/* requests completing within 1000ms` |
+| **SLI** | `% of successful (2xx/3xx) /v1/* requests completing within 1000ms` |
 | **Target** | 95% |
 | **Window** | Rolling 30 days |
 | **Error budget** | 5% of requests can be slow without burning |
-| **Metric source** | The apigateway's OTel request histogram, `prometheus.googleapis.com/desirelines.io/http/request.duration/histogram` on resource `prometheus_target`, filtered to `job="desirelines-api-gateway"` and an `http.route` matching `/v1(/.*)?`, and excluding 5xx (`http.status_code` matching `5..`). The middleware already leaves out `/health` and `/ready`; the route filter also drops `/auth/*` and unmatched paths (route `unknown`). 1000ms is a bucket boundary of the histogram, so the cut is exact. Requires `enable_application_metric_alerts`: without it (a new project whose apigateway has served no traffic yet) the SLI reads Cloud Run's `request_latencies` for the whole service instead. |
+| **Metric source** | The apigateway's OTel request histogram, `prometheus.googleapis.com/desirelines.io/http/request.duration/histogram` on resource `prometheus_target`, filtered to `job="desirelines-api-gateway"`, an `http.route` matching `/v1(/.*)?`, and an `http.status_code` matching `[23]..`. The middleware already leaves out `/health` and `/ready`; the route filter also drops `/auth/*` and unmatched paths (route `unknown`). Only successful requests count, as the SRE Workbook recommends for latency: the per-user rate limiters and the auth middleware answer inside the `/v1` routes, so their instant 429s and 401s would otherwise count as fast successes, most of all during a flood. 1000ms is a bucket boundary of the histogram, so the cut is exact. Requires `enable_application_metric_alerts`: without it (a new project whose apigateway has served no traffic yet) the SLI reads Cloud Run's `request_latencies` for the whole service instead, still counting only 2xx/3xx. |
+| **Blind spots** | Neither metric includes container startup, so the first request after scale-to-zero is slower than the SLI shows: all 29 apigateway cold starts in the 30 days to 2026-12-20 took over 1s. And at `/v1` volumes (about 35 requests a day, median 1 in an hour that has any), one slow request alone in an hour puts the 1h burn rate at 20× and trips the fast-burn alert. Replaying those 30 days gives one such page; a minimum-request condition on the burn-rate alerts would stop it. |
 | **Rationale** | Sub-second is the right "feels responsive" target for the dashboard. 95% is conservative — observed warm-path p95 from production traces was 21-118ms, so the 1000ms budget includes plenty of headroom for cold-start variance. Tighten if real p95 stabilizes well below 500ms. |
 
 ## Error budget policy
@@ -184,8 +185,8 @@ Resolved 2026-05-10:
 Resolved 2026-12-20:
 
 - **SLO 5 path scope**: read the apigateway's OTel request
-  histogram, filtered to `/v1` routes, instead of Cloud Run's
-  `request_latencies`. Only `service` and `slo_id` force a new SLO,
+  histogram, filtered to successful (2xx/3xx) requests on `/v1`
+  routes, instead of Cloud Run's non-5xx `request_latencies`. Only `service` and `slo_id` force a new SLO,
   so the SLI change applies in place. Budget figures from before
   the switch measured every request to the service, probes and
   `/api/auth/*` included.

@@ -31,9 +31,9 @@ type TraceContext struct {
 
 // RequestMetrics are the per-request instruments. Either may be nil.
 //
-// Both record the same attributes on the same requests, so a ratio of Count
-// series (the apigateway availability SLO) and a cut of Duration (its latency
-// SLO) measure the same population.
+// Both record the same attributes on the same requests, so a good/total
+// ratio over Count series and a distribution cut of Duration measure the same
+// requests.
 type RequestMetrics struct {
 	// Duration records latency in milliseconds (desirelines.io/http/request.duration).
 	Duration metric.Float64Histogram

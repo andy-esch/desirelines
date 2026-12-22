@@ -64,10 +64,10 @@ run "dev_application_alerts" {
         "resource.type=\"prometheus_target\"",
         "resource.label.\"job\"=\"desirelines-api-gateway\"",
         "metric.label.\"http.route\"=monitoring.regex.full_match(\"/v1(/.*)?\")",
-        "NOT metric.label.\"http.status_code\"=monitoring.regex.full_match(\"5..\")",
+        "metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")",
       ] : strcontains(one(one(google_monitoring_slo.apigateway_latency.request_based_sli).distribution_cut).distribution_filter, term)
     ])
-    error_message = "With application metrics on, the latency SLO reads the apigateway's /v1 non-5xx requests from its OTel histogram."
+    error_message = "With application metrics on, the latency SLO reads the apigateway's successful /v1 requests from its OTel histogram."
   }
 }
 

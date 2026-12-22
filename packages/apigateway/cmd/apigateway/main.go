@@ -308,7 +308,7 @@ func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger,
 	oauthHist := newDurationHistogram(meter, log, "desirelines.io/strava/oauth_exchange.duration", "Strava OAuth exchange duration")
 	deps.httpMetrics = gcplog.RequestMetrics{
 		Duration: newDurationHistogram(meter, log, "desirelines.io/http/request.duration", "HTTP request duration"),
-		// The apigateway availability SLO reads this counter, filtered to /v1 routes.
+		// For a good/total-ratio SLO (/v1 availability), which can't read the histogram.
 		Count: newCounter(meter, log, "desirelines.io/http/requests", "HTTP requests served, excluding probes"),
 	}
 

@@ -305,7 +305,7 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_bu
 # ============================================================================
 # SLO 5 — Apigateway latency (target: 95% under 1s over 30 days)
 # ============================================================================
-# SLI: % of /v1 requests completing in <= 1000ms, excluding 5xx.
+# SLI: % of successful (2xx/3xx) /v1 requests completing in <= 1000ms.
 #
 # Reads the apigateway's request histogram, desirelines.io/http/request.duration
 # (packages/shared/gcplog/middleware.go). It labels each request with its chi
@@ -319,9 +319,12 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_bu
 # exact; a `max` between boundaries makes Cloud Monitoring estimate within a
 # bucket.
 #
-# Excludes 5xx: a request that errored fast doesn't validate the latency
-# story, and SLO 4 already counts it (the SRE Workbook counts latency only on
-# successful requests).
+# Counts only 2xx/3xx, as the SRE Workbook does for latency: an error says
+# nothing about how fast the dashboard is served, and SLO 4 already counts
+# 5xx. Rejections matter most: the per-user rate limiters and the auth
+# middleware run inside the /v1 routes, after the request logger, so their
+# instant 429s and 401s are recorded under real /v1 routes. Counted as good,
+# a flood of them would make latency look best exactly when it is worst.
 #
 # Without enable_application_metric_alerts the SLI reads Cloud Run's
 # request_latencies instead, which has no route label and so counts every
@@ -339,12 +342,12 @@ locals {
     "resource.type=\"prometheus_target\"",
     "resource.label.\"job\"=\"${local.apigateway_otel_job}\"",
     "metric.label.\"http.route\"=monitoring.regex.full_match(\"/v1(/.*)?\")",
-    "NOT metric.label.\"http.status_code\"=monitoring.regex.full_match(\"5..\")",
+    "metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")",
     ]) : join(" ", [
     "metric.type=\"run.googleapis.com/request_latencies\"",
     "resource.type=\"cloud_run_revision\"",
     "resource.label.\"service_name\"=\"${google_cloud_run_v2_service.api_gateway.name}\"",
-    "metric.label.\"response_code_class\"!=\"5xx\"",
+    "metric.label.\"response_code_class\"=monitoring.regex.full_match(\"[23]xx\")",
   ])
 }
 
