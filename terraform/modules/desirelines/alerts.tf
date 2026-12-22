@@ -387,10 +387,12 @@ resource "google_monitoring_alert_policy" "dispatcher_bad_request_surge" {
 
 # CRITICAL: 5xx Server Errors on non-SLO Cloud Run services
 #
-# Scope: postgres-writer, deletion-service. The apigateway
-# and dispatcher 5xx cases are covered by SLO 4 (apigateway availability)
-# and SLO 1 (dispatcher availability) burn-rate alert pairs in slos.tf,
-# so they're excluded here to avoid double-paging.
+# Scope: postgres-writer, deletion-service. The apigateway and dispatcher
+# are excluded to avoid double-paging with their burn-rate alert pairs in
+# slos.tf: SLO 1 (dispatcher availability) and SLO 4 (apigateway
+# availability). SLO 4 counts only /v1 5xx the apigateway writes itself, so
+# a 5xx from /auth/* or one Cloud Run returns for the apigateway pages
+# nothing short of a full outage (the /api/health uptime check).
 #
 # Shape: ratio condition (5xx count / total count), not a raw rate. The
 # pre-2026-05-12 version used ALIGN_RATE without a denominator, which
@@ -427,7 +429,8 @@ resource "google_monitoring_alert_policy" "service_5xx_errors" {
       - desirelines-deletion-service (deletion handler)
 
       apigateway + dispatcher 5xx is covered by SLO 1 + SLO 4 burn-rate
-      alerts (slos.tf) and is intentionally excluded from this policy.
+      alerts (slos.tf; SLO 4 covers `/v1` only) and is intentionally
+      excluded from this policy.
 
       **Action Required**:
       1. Identify the failing service from the alert's `service_name` label

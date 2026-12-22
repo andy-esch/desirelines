@@ -7,6 +7,10 @@ responses are pushing `/v1/*` p95 above 1 second. Two alerts share this runbook:
   ~2 days. Investigate now.
 - **Slow burn (6h)** — sustained mild latency degradation. Lower urgency.
 
+Both also need real traffic in their window (at least 5 successful `/v1`
+requests in the hour, 10 in six hours), so one slow request alone can't page.
+See "Volume guard" in `docs/slo.md`.
+
 **Target**: 95% of `/v1/*` requests complete in < 1000ms over a rolling 30 days.
 **Error budget**: 5% of requests can be slow before the budget burns.
 
