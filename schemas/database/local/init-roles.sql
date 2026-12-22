@@ -1,5 +1,7 @@
 -- AUTHORITATIVE SOURCE for local development database setup.
--- Runs at PostgreSQL init time (docker-entrypoint-initdb.d) before Flyway.
+-- Runs at PostgreSQL init time (docker-entrypoint-initdb.d) before Flyway, and
+-- again as a Flyway beforeMigrate callback, because PostgreSQL skips init scripts
+-- when the volume already has data. Keep every statement safe to rerun.
 --
 -- Creates everything that Neon's neondb_owner would create in production:
 --   1. Role groups (permission containers)
@@ -79,6 +81,28 @@ END $$;
 GRANT desirelines_dml_grp TO writer;
 ALTER ROLE writer SET search_path = desirelines, extensions, public;
 COMMENT ON ROLE writer IS 'postgres-writer Cloud Run service (local dev)';
+
+-- backfill Cloud Run job
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'backfill') THEN
+        CREATE ROLE backfill WITH LOGIN PASSWORD 'backfill_local';
+    END IF;
+END $$;
+GRANT desirelines_dml_grp TO backfill;
+ALTER ROLE backfill SET search_path = desirelines, extensions, public;
+COMMENT ON ROLE backfill IS 'backfill Cloud Run job (local dev)';
+
+-- deletion-service Cloud Run service
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'deletion') THEN
+        CREATE ROLE deletion WITH LOGIN PASSWORD 'deletion_local';
+    END IF;
+END $$;
+GRANT desirelines_dml_grp TO deletion;
+ALTER ROLE deletion SET search_path = desirelines, extensions, public;
+COMMENT ON ROLE deletion IS 'deletion-service Cloud Run service (local dev)';
 
 -- apigateway service (read-only)
 DO $$

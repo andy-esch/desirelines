@@ -30,7 +30,8 @@ Infisical (source of truth)
 
 ## Secret Naming Convention
 
-Secrets synced to GCP Secret Manager use the `INFISICAL_` prefix to indicate provenance:
+Secrets synced to GCP Secret Manager use the `INFISICAL_` prefix to indicate provenance.
+The keys in Infisical have the same prefixed names, because the sync copies them unchanged:
 
 - `INFISICAL_STRAVA_CLIENT_ID` (dispatcher, apigateway)
 - `INFISICAL_STRAVA_CLIENT_SECRET` (dispatcher, apigateway)
@@ -41,10 +42,12 @@ Secrets synced to GCP Secret Manager use the `INFISICAL_` prefix to indicate pro
 - `INFISICAL_POSTGRES_CONN_ADMIN`
 - `INFISICAL_POSTGRES_CONN_FLYWAY`
 - `INFISICAL_POSTGRES_CONN_APIGATEWAY`
-- `INFISICAL_POSTGRES_CONN_WRITER`
+- `INFISICAL_POSTGRES_CONN_WRITER` (postgres-writer; also backfill and deletion-service until [their logins are split](./database-setup.md#activity-logins))
+- `INFISICAL_POSTGRES_CONN_BACKFILL`
+- `INFISICAL_POSTGRES_CONN_DELETION`
 - `INFISICAL_POSTGRES_CONN_READER`
 
-Value formats for the `POSTGRES_CONN_*` secrets: [database-setup.md](./database-setup.md#5-store-credentials-in-infisical).
+Value formats for the `INFISICAL_POSTGRES_CONN_*` secrets: [database-setup.md](./database-setup.md#5-store-credentials-in-infisical).
 
 ## Setup
 
@@ -123,7 +126,7 @@ If a secret was committed to Git, also follow [Secret scanning](./ci.md#secret-s
 
 ### Webhook Verify Token
 
-1. Update `STRAVA_WEBHOOK_VERIFY_TOKEN` in Infisical
+1. Update `INFISICAL_STRAVA_WEBHOOK_VERIFY_TOKEN` in Infisical
 2. Redeploy dispatcher (merge to main or trigger deploy repo)
 3. Delete old webhook: `just webhook delete dev`
 4. Create new webhook: `just webhook create dev`
@@ -165,7 +168,8 @@ Three things that have actually gone wrong here, worth knowing before you start:
 
 1. Check Infisical sync status in dashboard
 2. Verify secret exists: `gcloud secrets list --project=desirelines-dev`
-3. Check IAM permissions on the secret
+3. Check IAM permissions on the secret. A sync that recreated the secret drops them:
+   see [the recovery steps](./database-setup.md#recover-a-secret-the-sync-recreated)
 
 ### Local secrets not working
 

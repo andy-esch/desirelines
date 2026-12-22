@@ -64,7 +64,7 @@ one-off `scripts/ops/backfills/` scripts were retired 2026-06-05.
 
 Database connection and migration helpers (PostgreSQL).
 
-- `connect.sh` - Connect via psql
+- `connect.sh` - Connect via psql, run redirected SQL as one transaction, or `--verify` a stored login
 - `migrate.sh` - Run Flyway migrations
 
 ### `development/`

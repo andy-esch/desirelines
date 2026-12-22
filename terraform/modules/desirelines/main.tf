@@ -511,6 +511,38 @@ resource "google_secret_manager_secret" "postgres_conn_writer" {
   }
 }
 
+# Backfill job connection (read/write access)
+resource "google_secret_manager_secret" "postgres_conn_backfill" {
+  secret_id = "INFISICAL_POSTGRES_CONN_BACKFILL"
+  project   = var.gcp_project_id
+
+  replication {
+    auto {}
+  }
+
+  labels = {
+    environment = var.environment
+    purpose     = "postgres-backfill"
+    managed_by  = "infisical"
+  }
+}
+
+# Deletion service connection (read/write access)
+resource "google_secret_manager_secret" "postgres_conn_deletion" {
+  secret_id = "INFISICAL_POSTGRES_CONN_DELETION"
+  project   = var.gcp_project_id
+
+  replication {
+    auto {}
+  }
+
+  labels = {
+    environment = var.environment
+    purpose     = "postgres-deletion"
+    managed_by  = "infisical"
+  }
+}
+
 # Reader connection (generic read-only, for future services)
 resource "google_secret_manager_secret" "postgres_conn_reader" {
   secret_id = "INFISICAL_POSTGRES_CONN_READER"
@@ -704,12 +736,28 @@ resource "google_project_iam_member" "deletion_service_bigquery_job_user" {
   member  = "serviceAccount:${google_service_account.deletion_service.email}"
 }
 
-# Deletion service access to PostgreSQL writer connection string
+# Deletion service access to its own PostgreSQL connection string
+resource "google_secret_manager_secret_iam_member" "deletion_service_postgres_login_access" {
+  project   = var.gcp_project_id
+  secret_id = google_secret_manager_secret.postgres_conn_deletion.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.deletion_service.email}"
+}
+
+# Deletion service access to the shared writer connection string, kept until no
+# revision or execution that mounts it can still start.
 resource "google_secret_manager_secret_iam_member" "deletion_service_postgres_access" {
+  count = var.activity_postgres_login_stage == "isolated" ? 0 : 1
+
   project   = var.gcp_project_id
   secret_id = google_secret_manager_secret.postgres_conn_writer.secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.deletion_service.email}"
+}
+
+moved {
+  from = google_secret_manager_secret_iam_member.deletion_service_postgres_access
+  to   = google_secret_manager_secret_iam_member.deletion_service_postgres_access[0]
 }
 
 # Developer impersonation for deletion service
@@ -733,12 +781,28 @@ resource "google_project_iam_member" "backfill_firestore" {
   member  = "serviceAccount:${google_service_account.backfill.email}"
 }
 
-# Backfill access to PostgreSQL writer connection string
+# Backfill access to its own PostgreSQL connection string
+resource "google_secret_manager_secret_iam_member" "backfill_postgres_login_access" {
+  project   = var.gcp_project_id
+  secret_id = google_secret_manager_secret.postgres_conn_backfill.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.backfill.email}"
+}
+
+# Backfill access to the shared writer connection string, kept until no
+# revision or execution that mounts it can still start.
 resource "google_secret_manager_secret_iam_member" "backfill_postgres_access" {
+  count = var.activity_postgres_login_stage == "isolated" ? 0 : 1
+
   project   = var.gcp_project_id
   secret_id = google_secret_manager_secret.postgres_conn_writer.secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.backfill.email}"
+}
+
+moved {
+  from = google_secret_manager_secret_iam_member.backfill_postgres_access
+  to   = google_secret_manager_secret_iam_member.backfill_postgres_access[0]
 }
 
 # Backfill access to Strava API secrets (client_id, client_secret)

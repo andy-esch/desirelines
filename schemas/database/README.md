@@ -21,6 +21,8 @@ docker compose logs flyway
 ```
 
 **Volume behavior**: The database uses an anonymous volume that resets on every `docker compose down`. This ensures a clean slate and prevents stale migration issues. Each startup runs init scripts and migrations fresh.
+Starting again without `down` reuses the volume, so Flyway also runs `init-roles.sql`
+before each local migrate. That adds any login the volume predates and keeps its data.
 
 **Troubleshooting**:
 
@@ -37,7 +39,7 @@ and parsed automatically by the deployment action and local scripts.
 
 The recipes are parameterized: `just db-migrate <env> [action]` (action: `migrate`
 (default), `info`, `clean`) and `just db-connect <env> [role]` (role: `admin`
-(default), `apigateway`, `writer`).
+(default), `apigateway`, `writer`, `backfill`, `deletion`).
 
 ```bash
 # Dev environment
@@ -204,7 +206,7 @@ schemas/database/
 ├── callbacks/               # Flyway callbacks (run before/after migrations)
 │   └── beforeMigrate.sql    # Safety net: creates role groups/schemas if missing
 ├── local/                   # Local dev only (mounted via docker-compose)
-│   ├── init-roles.sql       # Docker entrypoint: creates roles, schemas, grants
+│   ├── init-roles.sql       # Docker entrypoint and local beforeMigrate: roles, schemas, grants
 │   ├── R__01_seed_data.sql  # Repeatable: 1000 sanitized activities
 │   └── R__02_shift_timestamps.sql  # Repeatable: shifts seed data to appear recent
 ├── flyway.conf              # Flyway configuration

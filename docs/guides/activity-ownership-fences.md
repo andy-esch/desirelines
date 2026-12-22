@@ -71,5 +71,7 @@ the app UID and exact Firestore generation.
 stages the transaction guard and scoped purge for the migration owner. Both use
 Read Committed and take the connection lock before activity locks. A purge closes
 the binding and removes its activities and owned fences atomically. Ambiguous
-mappings require reconciliation. Runtime grants, binding provisioning and
-enforcement follow in later releases.
+mappings require reconciliation. [The grant script](../../schemas/database/scripts/grant-activity-connection-access.sql)
+lets ingestion check a generation and deletion close one; follow the
+[activity login procedure](database-setup.md#activity-logins) in each
+environment. Binding provisioning and enforcement follow in later releases.
