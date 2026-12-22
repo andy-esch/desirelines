@@ -205,8 +205,9 @@ The backfill job and deletion-service mount the `writer` secret until the
 module's `activity_postgres_login_stage` input changes. Finish dev before
 starting prod.
 
-**Prerequisites in `desirelines-deploy`.** Merge these before the first switch
-to `dedicated`:
+#### Prerequisites in `desirelines-deploy`
+
+Merge these before the first switch to `dedicated`:
 
 - The secret preflight requires the two new secrets only for an environment
   whose stage is `dedicated` or `isolated`. One list for both environments would
@@ -216,7 +217,9 @@ to `dedicated`:
 - The secret inventory and the Infisical manifest list the new keys. The
   manifest tool's `--reconcile` deletes keys that it doesn't list.
 
-**Create the credentials.** The Infisical sync overwrites its destination: it
+#### Create the credentials
+
+The Infisical sync overwrites its destination: it
 deletes any secret whose key is missing or blank in Infisical, and it creates
 missing secrets without access grants. Pausing it fixes the order, so that
 Terraform creates each secret and the sync only fills it.
@@ -241,9 +244,9 @@ Terraform creates each secret and the sync only fills it.
    done
    ```
 
-**Switch the workloads.**
+#### Switch the workloads
 
-6. Check each stored connection string against the environment's reviewed target,
+1. Check each stored connection string against the environment's reviewed target,
    which is `verification.postgres_target` in the deployment repository's
    `environments/ENV/identity-bootstrap.json`. A login name alone also matches on
    the wrong Neon branch. Stop if any check fails.
@@ -254,14 +257,14 @@ Terraform creates each secret and the sync only fills it.
    done
    ```
 
-7. Set the stage to `dedicated` and deploy. Check that the new deletion-service
+2. Set the stage to `dedicated` and deploy. Check that the new deletion-service
    revision and the backfill job mount their own secrets, then run a small
    backfill. Deletion-service `/ready` checks only BigQuery and Firestore, so it
-   says nothing about the new PostgreSQL login. Step 6 is the check for that.
-8. Wait for older deletion-service requests and backfill executions to finish.
+   says nothing about the new PostgreSQL login. Step 1 is the check for that.
+3. Wait for older deletion-service requests and backfill executions to finish.
    A backfill can run for an hour. Check `pg_stat_activity` for `writer`
    sessions whose `application_name` isn't `postgres-writer`.
-9. Set the stage to `isolated` and deploy. Now the `writer` password can be
+4. Set the stage to `isolated` and deploy. Now the `writer` password can be
    rotated without affecting the other two workloads.
 
 ### Recover a secret the sync recreated
@@ -283,7 +286,8 @@ the stage back to `shared` restores service while you repair it.
 
    For deletion-service, use `postgres_conn_deletion` and
    `INFISICAL_POSTGRES_CONN_DELETION`.
-4. Repeat steps 5 and 6 above, then redeploy the affected workload.
+4. Repeat step 5 of [Create the credentials](#create-the-credentials) and step 1 of
+   [Switch the workloads](#switch-the-workloads), then redeploy the affected workload.
 
 ### Roll back
 
