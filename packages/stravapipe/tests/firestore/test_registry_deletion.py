@@ -16,6 +16,7 @@ from stravapipe.adapters.firestore.activity_connection import (
     ConnectionNotFoundError,
     ConnectionResolver,
     delete_user_documents,
+    finalize_connection_cleanup,
     hold_connection_for_cleanup,
     verify_deletion_owner,
 )
@@ -278,6 +279,101 @@ def test_disconnect_hold_does_not_consume_legacy_receipt(client: Client) -> None
     assert not hold_connection_for_cleanup(
         client, "app-user", "111", generation=generation
     )
+
+
+def test_finalization_purges_strava_documents_and_preserves_app_data(
+    client: Client,
+) -> None:
+    seed(client, "app-user", "111")
+    other = seed(client, "111", "222")
+    generation = _generation(client, "111")
+    app_profile = client.document("users/app-user/profile/v1")
+    app_profile.set({"displayName": "app profile"})
+    assert hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+
+    assert finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+    for path in (
+        "provider_accounts/strava:111",
+        "users/app-user/connections/strava",
+        "users/app-user/private/strava_tokens",
+        "users/app-user/private/profile",
+    ):
+        assert not client.document(path).get().exists
+    assert not finalize_connection_cleanup(
+        client, "app-user", "111", generation=generation
+    )
+
+    assert client.document("allowlist/app-user").get().exists
+    assert app_profile.get().to_dict() == {"displayName": "app profile"}
+    assert client.document("users/app-user/config/v1").get().to_dict() == {
+        "canary": "config"
+    }
+    assert client.document("provider_accounts/strava:222").get().to_dict() == other
+    assert client.document("users/111/private/strava_tokens").get().exists
+
+
+def test_finalization_requires_a_hold(client: Client) -> None:
+    record = seed(client, "app-user", "111")
+    generation = _generation(client, "111")
+
+    with pytest.raises(
+        ConnectionConflictError, match="finalization requires a disconnect hold"
+    ):
+        finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+
+    assert client.document("provider_accounts/strava:111").get().to_dict() == record
+    assert client.document("users/app-user/private/strava_tokens").get().exists
+
+
+def test_finalization_rejects_a_legacy_receipt_on_a_held_pair(client: Client) -> None:
+    seed(client, "app-user", "111")
+    generation = _generation(client, "111")
+    assert hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    receipt = client.collection(PENDING_DEAUTH_COLLECTION).document("app-user")
+    saved = {"subject": "111", "generation": generation}
+    receipt.set(saved)
+
+    with pytest.raises(ConnectionConflictError, match="legacy cleanup receipt"):
+        finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+
+    assert receipt.get().to_dict() == saved
+    assert (
+        client.document("provider_accounts/strava:111").get().get("status")
+        == "disconnected"
+    )
+    assert client.document("users/app-user/connections/strava").get().exists
+    assert client.document("users/app-user/private/profile").get().exists
+
+
+def test_finalization_rejects_an_incomplete_hold(client: Client) -> None:
+    seed(client, "app-user", "111")
+    generation = _generation(client, "111")
+    assert hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    client.document("provider_accounts/strava:111").delete()
+
+    with pytest.raises(ConnectionConflictError, match="incomplete registry pair"):
+        finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+
+    assert client.document("users/app-user/connections/strava").get().exists
+    assert client.document("users/app-user/private/strava_tokens").get().exists
+
+
+def test_old_finalization_cannot_touch_a_replacement(client: Client) -> None:
+    seed(client, "app-user", "111")
+    generation = _generation(client, "111")
+    assert hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    assert finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+
+    replacement = seed(client, "app-user", "111")
+    assert _generation(client, "111") != generation
+    with pytest.raises(ConnectionConflictError, match="connection generation"):
+        finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+
+    assert (
+        client.document("provider_accounts/strava:111").get().to_dict() == replacement
+    )
+    assert client.document("users/app-user/private/strava_tokens").get().exists
+    assert client.document("users/app-user/private/profile").get().exists
 
 
 def test_disconnect_hold_survives_rollback_and_committed_sql_retry(

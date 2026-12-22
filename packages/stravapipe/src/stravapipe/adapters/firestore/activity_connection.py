@@ -207,6 +207,18 @@ def _owned_registry_pair(
     return refs, matched
 
 
+def _disconnect_cleanup_targets(
+    transaction: Transaction, client: Client, uid: str, subject: str, generation: str
+) -> tuple[list[DocumentReference], ConnectionRecord | None]:
+    refs, record = _owned_registry_pair(transaction, client, uid, subject, generation)
+    pending = client.collection(PENDING_DEAUTH_COLLECTION).document(uid)
+    if pending.get(transaction=transaction).exists:
+        raise ConnectionConflictError(
+            "disconnect cleanup conflicts with a legacy cleanup receipt"
+        )
+    return refs, record
+
+
 def hold_connection_for_cleanup(
     client: Client, uid: str, subject: str, *, generation: str
 ) -> bool:
@@ -218,17 +230,12 @@ def hold_connection_for_cleanup(
     """
     validate_uid(uid)
     validate_generation(generation)
-    pending = client.collection(PENDING_DEAUTH_COLLECTION).document(uid)
 
     @transactional
     def hold(transaction: Transaction) -> bool:
-        refs, record = _owned_registry_pair(
+        refs, record = _disconnect_cleanup_targets(
             transaction, client, uid, subject, generation
         )
-        if pending.get(transaction=transaction).exists:
-            raise ConnectionConflictError(
-                "disconnect hold conflicts with a legacy cleanup receipt"
-            )
         if record is None:
             return False
         if record.status != DISCONNECTED:
@@ -237,6 +244,39 @@ def hold_connection_for_cleanup(
         return True
 
     return bool(hold(client.transaction()))
+
+
+def _strava_private_refs(user: DocumentReference) -> tuple[DocumentReference, ...]:
+    private = user.collection("private")
+    return private.document("profile"), private.document("strava_tokens")
+
+
+def finalize_connection_cleanup(
+    client: Client, uid: str, subject: str, *, generation: str
+) -> bool:
+    """Release the exact hold and remove its Strava private documents.
+
+    The caller must complete every downstream cleanup step first. A retry
+    after the pair has been removed returns false without deleting anything.
+    """
+    validate_uid(uid)
+    validate_generation(generation)
+    user = client.collection("users").document(uid)
+
+    @transactional
+    def finalize(transaction: Transaction) -> bool:
+        refs, record = _disconnect_cleanup_targets(
+            transaction, client, uid, subject, generation
+        )
+        if record is None:
+            return False
+        if record.status != DISCONNECTED:
+            raise ConnectionConflictError("finalization requires a disconnect hold")
+        for ref in (*refs, *_strava_private_refs(user)):
+            transaction.delete(ref)
+        return True
+
+    return bool(finalize(client.transaction()))
 
 
 def _deletion_targets(
@@ -304,8 +344,7 @@ def delete_user_documents(
             return 0
 
         refs = [
-            user.collection("private").document("profile"),
-            user.collection("private").document("strava_tokens"),
+            *_strava_private_refs(user),
             user.collection("config").document("v1"),
             client.collection("allowlist").document(uid),
             *registry_refs,
