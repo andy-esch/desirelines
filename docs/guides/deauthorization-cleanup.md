@@ -46,6 +46,9 @@ streams or unapplied changes remain. Reconnect also requires a fence against
 delayed or replayed upserts.
 [BigQuery CDC limitations](https://docs.cloud.google.com/bigquery/docs/change-data-capture#limitations)
 
+The [guarded analytics rehearsal](../../scripts/ops/README.md#analytics-shadow-rehearsal)
+exercises the generation fence for purge, delayed replay and reconnect.
+
 V1 remains usable after registry removal, including when a store fails or an
 ACK is lost. Desirelines targets cleanup within 48 hours of revocation. See
 [Strava's API Policy §7.4](https://www.strava.com/legal/api_policy).
@@ -68,12 +71,6 @@ Before loading the production copy, check as the deletion identity that
 `bigquery.tables.updateData` is granted on the purge tables and absent on the
 guarded tables.
 [BigQuery table permission check](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/tables/testIamPermissions)
-
-The [guarded purge](../../packages/stravapipe/src/stravapipe/adapters/gcp/guarded_analytics.py)
-closes an exact generation and deletes its analytics rows and ordering keys
-in one transaction. The [dev rehearsal](../../scripts/ops/README.md#analytics-shadow-rehearsal)
-exercises it. Production activation requires connecting it to V2 cleanup and
-handling the frozen native table and retained copies.
 
 ### Generation-aware delivery
 

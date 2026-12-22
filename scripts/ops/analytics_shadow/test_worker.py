@@ -40,6 +40,18 @@ def test_unbound_message_is_not_acknowledged(harness: Harness) -> None:
     assert clients.mock_calls == []
 
 
+def test_fixture_purge_uses_the_writers_scratch_tables(harness: Harness) -> None:
+    writer, clients = harness
+    fixture = Fixture(writer, clients.pubsub, Path("publish-rows"), "scratch-topic", [])
+
+    fixture.purge(ActivityOwner("fixture-123", "123", OLD))
+
+    sql = clients.db.query.call_args.args[0]
+    assert f"UPDATE {writer.connections}" in sql
+    assert f"DELETE FROM {writer.activity}" in sql
+    assert f"DELETE FROM {writer.order}" in sql
+
+
 @pytest.mark.parametrize("environment", ["dev", "prod"])
 def test_purge_binds_the_captured_generation_on_the_guarded_tables(
     environment: str,

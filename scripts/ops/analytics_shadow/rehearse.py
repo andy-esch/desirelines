@@ -152,7 +152,6 @@ class Fixture:
     topic: str
     schema: list[bigquery.SchemaField]
     subjects_by_id: dict[int, int] | None = None
-    scratch_suffix: str | None = None
 
     def send(
         self,
@@ -250,7 +249,10 @@ class Fixture:
 
     def purge(self, owner: ActivityOwner) -> bigquery.QueryJob:
         return purge_guarded_connection(
-            self.worker.db, owner, environment="dev", scratch_suffix=self.scratch_suffix
+            self.worker.db,
+            owner,
+            environment="dev",
+            scratch_suffix=self.worker.scratch_suffix,
         )
 
 
@@ -284,7 +286,6 @@ def expect_purge_rejected(fixture: Fixture, owner: ActivityOwner) -> None:
     except BadRequest as exc:
         if "guarded purge requires one exact connection" not in str(exc):
             raise
-        print(f"Rejected unsafe purge: {exc}", flush=True)
     else:
         raise RuntimeError("Purge accepted an outdated or ambiguous binding")
 
@@ -297,15 +298,15 @@ def verify_reconnect(fixture: Fixture, other: dict[str, Any]) -> None:
         print(f"{label}: {purge.job_id}", flush=True)
         check(fixture.read() == {KEEP: other}, "purge preserves the other owner")
 
-    worker.query(f"""
-ASSERT NOT EXISTS (SELECT 1 FROM {worker.order} WHERE subject = {A})
-AND EXISTS (SELECT 1 FROM {worker.order} WHERE id = {KEEP} AND subject = {B})
-AS 'purge removes only the disconnected owner ordering keys';
-""")  # noqa: S608 -- generated scratch table and fixture constants
     fixture.send(A, FIRST, 950, rich=True)
     fixture.send(A, UNSEEN, 950)
     fixture.apply("delayed deliveries while disconnected", fixture.pull(2))
     check(fixture.read() == {KEEP: other}, "closed binding fences late deliveries")
+    worker.query(f"""
+ASSERT NOT EXISTS (SELECT 1 FROM {worker.order} WHERE subject = {A})
+AND EXISTS (SELECT 1 FROM {worker.order} WHERE id = {KEEP} AND subject = {B})
+AS 'purge and late replay preserve only the other owner ordering keys';
+""")  # noqa: S608 -- generated scratch table and fixture constants
 
     worker.query(f"""
 UPDATE {worker.connections} SET active = TRUE, generation = '{NEW}'
@@ -397,16 +398,7 @@ def rehearse(scratch: Path) -> None:
     print(f"Creating disposable resources {name} in {PROJECT}", flush=True)
     with ExitStack() as cleanup:
         provision(worker, pubsub, schema, cleanup)
-        exercise(
-            Fixture(
-                worker,
-                pubsub,
-                scratch / "publish-rows",
-                name,
-                schema,
-                scratch_suffix=suffix,
-            )
-        )
+        exercise(Fixture(worker, pubsub, scratch / "publish-rows", name, schema))
     print(
         f"PASS: verified {len(schema)} columns, replay, ordering and purge. Scratch resources removed.",
         flush=True,

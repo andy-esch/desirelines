@@ -27,7 +27,7 @@ def _guarded_tables(
 ) -> tuple[str, str, str, str]:
     expected_project = PROJECTS.get(environment)
     if expected_project is None or expected_project != project:
-        raise ValueError("BigQuery project does not match the guarded writer target")
+        raise ValueError("BigQuery project does not match the guarded analytics target")
     if scratch_suffix is None:
         dataset = f"{project}.{DATASET}"
         activity, connections, order = (
@@ -216,6 +216,7 @@ class GuardedWriter:
         _validate_schema(schema)
         self.db = db
         self.acknowledge = acknowledge
+        self.scratch_suffix = scratch_suffix
         if scratch_suffix is None:
             subscription = f"desirelines-activity-rows-guarded-writer-{environment}"
         else:
