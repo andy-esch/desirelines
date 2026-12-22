@@ -56,6 +56,31 @@ run "dev_application_alerts" {
     ])
     error_message = "Only dev may install sparse latency alerts before their metrics are emitted."
   }
+
+  assert {
+    condition = alltrue([
+      for term in [
+        "metric.type=\"prometheus.googleapis.com/desirelines.io/http/request.duration/histogram\"",
+        "resource.type=\"prometheus_target\"",
+        "resource.label.\"job\"=\"desirelines-api-gateway\"",
+        "metric.label.\"http.route\"=monitoring.regex.full_match(\"/v1(/.*)?\")",
+        "metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")",
+      ] : strcontains(one(one(google_monitoring_slo.apigateway_latency.request_based_sli).distribution_cut).distribution_filter, term)
+    ])
+    error_message = "With application metrics on, the latency SLO reads the apigateway's successful /v1 requests from its OTel histogram."
+  }
+}
+
+run "latency_slo_without_application_metrics" {
+  command = plan
+  variables {
+    enable_application_metric_alerts = false
+  }
+
+  assert {
+    condition     = strcontains(one(one(google_monitoring_slo.apigateway_latency.request_based_sli).distribution_cut).distribution_filter, "metric.type=\"run.googleapis.com/request_latencies\"")
+    error_message = "Without application metrics, the latency SLO reads Cloud Run's request_latencies, which exists in a new project."
+  }
 }
 
 run "prod_application_alerts" {

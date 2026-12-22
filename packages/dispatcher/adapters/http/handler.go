@@ -232,7 +232,7 @@ type Handler struct {
 	rowPublishCounter    metric.Int64Counter
 	rowEncoding          bqrow.Encoding
 	rowRefetchTimeout    time.Duration
-	httpHistogram        metric.Float64Histogram
+	httpMetrics          gcplog.RequestMetrics
 	callbackCounter      metric.Int64Counter
 	callbackHash         [sha256.Size]byte
 	callbackConfigured   bool
@@ -255,7 +255,7 @@ type HandlerConfig struct {
 	// from detection through confirmation, handoff and token deletion (see
 	// recordDeauthCleanup). Optional; nil disables the metric.
 	DeauthCleanupCounter metric.Int64Counter
-	HTTPHistogram        metric.Float64Histogram
+	HTTPMetrics          gcplog.RequestMetrics
 	// CallbackCapabilityCounter records accepted and rejected callback outcomes.
 	// Optional; nil disables the metric.
 	CallbackCapabilityCounter metric.Int64Counter
@@ -339,7 +339,7 @@ func NewHandler(publisher ports.Publisher, deauthPublisher ports.DeauthPublisher
 		rowPublishCounter:    cfg.RowPublishCounter,
 		rowEncoding:          rowEncoding,
 		rowRefetchTimeout:    rowRefetchTimeout,
-		httpHistogram:        cfg.HTTPHistogram,
+		httpMetrics:          cfg.HTTPMetrics,
 		callbackCounter:      cfg.CallbackCapabilityCounter,
 		callbackHash:         callbackHash,
 		callbackConfigured:   callbackConfigured,
@@ -392,7 +392,7 @@ func (h *Handler) RegisterRoutesInstrumented(instrument func(http.Handler) http.
 	r.Use(chiMiddleware.RequestID)
 	r.Use(gcplog.BridgeRequestID)
 	if h.rateLimiter != nil {
-		// 429 rejections short-circuit here, before HTTPRequestLoggerWithMetrics —
+		// 429 rejections short-circuit here, before HTTPRequestLoggerWithMetrics,
 		// by design, so a fast reject doesn't pollute the latency histogram. The
 		// limiter self-reports rejections via its desirelines.io/ratelimit/rejected
 		// counter instead.
@@ -400,7 +400,7 @@ func (h *Handler) RegisterRoutesInstrumented(instrument func(http.Handler) http.
 	}
 	r.Use(gcplog.WithCloudTraceContext)
 	r.Use(sharedotel.StampRequestID)
-	r.Use(gcplog.HTTPRequestLoggerWithMetrics(h.logger, h.httpHistogram))
+	r.Use(gcplog.HTTPRequestLoggerWithMetrics(h.logger, h.httpMetrics))
 	r.Use(chiMiddleware.Recoverer)
 
 	// Health check endpoint for Cloud Run / docker health checks

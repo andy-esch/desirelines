@@ -77,7 +77,7 @@ variable "enable_apis" {
 }
 
 variable "enable_application_metric_alerts" {
-  description = "Enable the OTel application-metric alert policies. Creating a policy fails when its metric has never been written in the project. In dev, policies on metrics dev may never write skip metric validation or are prod-only."
+  description = "Enable the OTel application-metric alert policies, and point the apigateway latency SLO at the OTel request histogram. Creating a policy or SLO fails when its metric has never been written in the project. In dev, policies on metrics dev may never write skip metric validation or are prod-only."
   type        = bool
   default     = false
 }

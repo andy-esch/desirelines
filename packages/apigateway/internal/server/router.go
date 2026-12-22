@@ -16,7 +16,6 @@ import (
 	"github.com/andy-esch/desirelines/packages/shared/ratelimit"
 	"github.com/go-chi/chi/v5"
 	chiMiddleware "github.com/go-chi/chi/v5/middleware"
-	"go.opentelemetry.io/otel/metric"
 )
 
 // AuthMiddleware defines the interface for authentication middleware.
@@ -35,7 +34,7 @@ type RouterConfig struct {
 	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter on /auth/*
 	UserRateLimiter     *ratelimit.Limiter // per-UID limiter on authenticated non-tile routes
 	TileRateLimiter     *ratelimit.Limiter // higher-burst per-UID limiter on the MVT tile route
-	HTTPHistogram       metric.Float64Histogram
+	HTTPMetrics         gcplog.RequestMetrics
 
 	// EnableSyntheticFaults gates the synthetic-fault routes in
 	// `internal/synthetic` — when true, `/v1/__synthetic_fault__` is
@@ -133,7 +132,7 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 	// real request down with it. Same behavior the tile/auth limiters already have.
 	// Outermost: a panic in any middleware above chi's Recoverer (innermost,
 	// below) still ends in a structured 500 and a histogram entry.
-	r.Use(RecoverOutermost(logger, cfg.HTTPHistogram))
+	r.Use(RecoverOutermost(logger, cfg.HTTPMetrics))
 	r.Use(chiMiddleware.RequestID)
 	r.Use(gcplog.BridgeRequestID)
 	r.Use(gcplog.CloudRunRealIP)
@@ -150,7 +149,7 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 	// (apierrors only emits trace_id in error response bodies). Exposed
 	// cross-origin via CORS Access-Control-Expose-Headers in CORSMiddleware.
 	r.Use(otel.TraceIDResponseHeader)
-	r.Use(gcplog.HTTPRequestLoggerWithMetrics(logger, cfg.HTTPHistogram))
+	r.Use(gcplog.HTTPRequestLoggerWithMetrics(logger, cfg.HTTPMetrics))
 	r.Use(chiMiddleware.Recoverer)
 
 	// Root-level endpoints (health checks)

@@ -285,7 +285,10 @@ func initDependencies(cfg *config.Config, log *slog.Logger, meter metric.Meter, 
 	deauthCleanupCounter := newCounter(meter, log, "desirelines.io/webhook/deauth_cleanup", "Deauth verification, durable-handoff, and token-cleanup outcomes")
 	callbackCapabilityCounter := newCounter(meter, log, "desirelines.io/webhook/callback_capability", "Webhook callback capability outcomes (accepted/rejected)")
 	rowPublishCounter := newCounter(meter, log, "desirelines.io/bigquery/row_publish", "BigQuery activity-row publish outcomes (published/skipped/error)")
-	httpHist := newHistogram(meter, log, "desirelines.io/http/request.duration", "HTTP request duration")
+	httpMetrics := gcplog.RequestMetrics{
+		Duration: newHistogram(meter, log, "desirelines.io/http/request.duration", "HTTP request duration"),
+		Count:    newCounter(meter, log, "desirelines.io/http/requests", "HTTP requests served, excluding probes"),
+	}
 
 	// 2. Initialize infrastructure adapters
 	publisher, err := pubsub.NewPublisher(startupCtx, cfg.GCPProjectID, cfg.GCPPubSubTopicID, log, pubsubHist, tracer)
@@ -409,7 +412,7 @@ func initDependencies(cfg *config.Config, log *slog.Logger, meter metric.Meter, 
 		OwnerCheckCounter:         ownerCheckCounter,
 		DeauthCleanupCounter:      deauthCleanupCounter,
 		CallbackCapabilityCounter: callbackCapabilityCounter,
-		HTTPHistogram:             httpHist,
+		HTTPMetrics:               httpMetrics,
 		WebhookCallbackCapability: webhookCallbackCapability,
 		RowPublisher:              rowPublisherPort,
 		RowPublishCounter:         rowPublishCounter,

@@ -7,15 +7,13 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
-	"strconv"
 	"time"
 
 	chiMiddleware "github.com/go-chi/chi/v5/middleware"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 
 	"github.com/andy-esch/desirelines/packages/apigateway/pkg/cors"
 	"github.com/andy-esch/desirelines/packages/shared/apierrors"
+	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 )
 
 // RecoverOutermost turns a panic in the middleware that run before chi's
@@ -24,14 +22,15 @@ import (
 // headers, CORS, the limiter) would otherwise reach net/http, which logs it as
 // unstructured text and drops the connection. This guard logs the panic with
 // its stack, writes the 500 if nothing has been written yet, and records the
-// request in the histogram the request logger feeds, with the same attributes,
-// so the failure counts where every other 500 does.
-func RecoverOutermost(logger *slog.Logger, histogram metric.Float64Histogram) func(http.Handler) http.Handler {
+// request in the metrics the request logger feeds, with route "unknown", so
+// the failure counts where every other 500 does. The availability SLO reads
+// only /v1 routes, so these 500s show in the metrics but not in its budget.
+func RecoverOutermost(logger *slog.Logger, metrics gcplog.RequestMetrics) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			ww := chiMiddleware.NewWrapResponseWriter(w, r.ProtoMajor)
-			//nolint:contextcheck // the 500 and the histogram deliberately use the request context, as the request logger's own deferred recorder does
+			//nolint:contextcheck // the 500 and the metrics deliberately use the request context, as the request logger's own deferred recorder does
 			defer func() {
 				rec := recover()
 				if rec == nil {
@@ -49,15 +48,7 @@ func RecoverOutermost(logger *slog.Logger, histogram metric.Float64Histogram) fu
 				if ww.Status() == 0 {
 					apierrors.WriteError(ww, r, apierrors.NewAPIError(http.StatusInternalServerError, "Internal server error"), logger)
 				}
-				if histogram != nil {
-					histogram.Record(r.Context(), float64(time.Since(start).Milliseconds()),
-						metric.WithAttributes(
-							attribute.String("http.method", r.Method),
-							attribute.String("http.status_code", strconv.Itoa(http.StatusInternalServerError)),
-							attribute.String("http.route", "unknown"),
-						),
-					)
-				}
+				metrics.Record(r.Context(), r.Method, http.StatusInternalServerError, "unknown", time.Since(start))
 			}()
 
 			next.ServeHTTP(ww, r)

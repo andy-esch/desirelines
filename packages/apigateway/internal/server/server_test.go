@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -755,25 +756,33 @@ func TestPreflightBypassesGlobalRateLimiter(t *testing.T) {
 	}
 }
 
-// recoveredRequests returns the status codes RecoverOutermost recorded in its
-// histogram, one per recorded request.
-func recoveredRequests(t *testing.T, reader *sdkmetric.ManualReader) []string {
+// recoveredRequests returns the status codes RecoverOutermost recorded, one
+// per recorded request, keyed by instrument kind ("histogram" or "counter").
+func recoveredRequests(t *testing.T, reader *sdkmetric.ManualReader) map[string][]string {
 	t.Helper()
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &rm); err != nil {
 		t.Fatalf("collect metrics: %v", err)
 	}
-	var statuses []string
+	statuses := map[string][]string{}
+	add := func(kind string, attrs attribute.Set) {
+		status, _ := attrs.Value(attribute.Key("http.status_code"))
+		statuses[kind] = append(statuses[kind], status.AsString())
+	}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			h, ok := m.Data.(metricdata.Histogram[float64])
-			if !ok {
-				continue
-			}
-			for _, dp := range h.DataPoints {
-				status, _ := dp.Attributes.Value(attribute.Key("http.status_code"))
-				for range dp.Count {
-					statuses = append(statuses, status.AsString())
+			switch data := m.Data.(type) {
+			case metricdata.Histogram[float64]:
+				for _, dp := range data.DataPoints {
+					for range dp.Count {
+						add("histogram", dp.Attributes)
+					}
+				}
+			case metricdata.Sum[int64]:
+				for _, dp := range data.DataPoints {
+					for range dp.Value {
+						add("counter", dp.Attributes)
+					}
 				}
 			}
 		}
@@ -783,12 +792,16 @@ func recoveredRequests(t *testing.T, reader *sdkmetric.ManualReader) []string {
 
 func TestRecoverOutermost_PanicBecomesAJSON500AndIsRecorded(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
-	hist, err := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).
-		Meter("test").Float64Histogram("desirelines.io/http/request.duration")
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")
+	hist, err := meter.Float64Histogram("desirelines.io/http/request.duration")
 	if err != nil {
 		t.Fatalf("histogram: %v", err)
 	}
-	handler := RecoverOutermost(slog.New(slog.DiscardHandler), hist)(
+	counter, err := meter.Int64Counter("desirelines.io/http/requests")
+	if err != nil {
+		t.Fatalf("counter: %v", err)
+	}
+	handler := RecoverOutermost(slog.New(slog.DiscardHandler), gcplog.RequestMetrics{Duration: hist, Count: counter})(
 		//nolint:forbidigo // the panic is what this test feeds the guard
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }),
 	)
@@ -806,13 +819,14 @@ func TestRecoverOutermost_PanicBecomesAJSON500AndIsRecorded(t *testing.T) {
 	if body["error"] != "Internal server error" {
 		t.Errorf("error = %v, want %q", body["error"], "Internal server error")
 	}
-	if got := recoveredRequests(t, reader); len(got) != 1 || got[0] != "500" {
-		t.Errorf("recorded statuses = %v, want [500]", got)
+	got := recoveredRequests(t, reader)
+	if want := map[string][]string{"histogram": {"500"}, "counter": {"500"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("recorded statuses = %v, want %v", got, want)
 	}
 }
 
 func TestRecoverOutermost_LeavesAWrittenResponseAlone(t *testing.T) {
-	handler := RecoverOutermost(slog.New(slog.DiscardHandler), nil)(
+	handler := RecoverOutermost(slog.New(slog.DiscardHandler), gcplog.RequestMetrics{})(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusAccepted)
 			panic("after the response started") //nolint:forbidigo // the panic is what this test feeds the guard
@@ -828,7 +842,7 @@ func TestRecoverOutermost_LeavesAWrittenResponseAlone(t *testing.T) {
 }
 
 func TestRecoverOutermost_PassesOnTheAbortSignal(t *testing.T) {
-	handler := RecoverOutermost(slog.New(slog.DiscardHandler), nil)(
+	handler := RecoverOutermost(slog.New(slog.DiscardHandler), gcplog.RequestMetrics{})(
 		//nolint:forbidigo // the panic is what this test feeds the guard
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }),
 	)

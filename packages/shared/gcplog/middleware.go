@@ -29,6 +29,38 @@ type TraceContext struct {
 	TraceSampled bool
 }
 
+// RequestMetrics are the per-request instruments. Either may be nil.
+//
+// Both record the same attributes on the same requests, so a good/total
+// ratio over Count series and a distribution cut of Duration measure the same
+// requests.
+type RequestMetrics struct {
+	// Duration records latency in milliseconds (desirelines.io/http/request.duration).
+	Duration metric.Float64Histogram
+	// Count adds one per request (desirelines.io/http/requests). An SLO's
+	// good/total ratio needs a numeric counter; it can't read a histogram's count.
+	Count metric.Int64Counter
+}
+
+// Record adds one request to each instrument that is set, labeled with
+// http.method, http.status_code and http.route.
+func (m RequestMetrics) Record(ctx context.Context, method string, status int, route string, latency time.Duration) {
+	if m.Duration == nil && m.Count == nil {
+		return
+	}
+	attrs := metric.WithAttributes(
+		attribute.String("http.method", method),
+		attribute.String("http.status_code", strconv.Itoa(status)),
+		attribute.String("http.route", route),
+	)
+	if m.Duration != nil {
+		m.Duration.Record(ctx, float64(latency.Milliseconds()), attrs)
+	}
+	if m.Count != nil {
+		m.Count.Add(ctx, 1, attrs)
+	}
+}
+
 // HTTPRequestLogger is a middleware that logs structured request information using slog.
 // It formats the httpRequest field according to GCP Cloud Logging specifications,
 // enabling parent-child log hierarchy in the Cloud Console.
@@ -38,23 +70,21 @@ type TraceContext struct {
 //   - 4xx errors: WARN
 //   - All others: INFO
 func HTTPRequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
-	return requestLogger(logger, nil)
+	return requestLogger(logger, RequestMetrics{})
 }
 
-// HTTPRequestLoggerWithMetrics is a variant of HTTPRequestLogger that also records
-// request duration to an OpenTelemetry histogram. The histogram is recorded with
-// http.method, http.status_code, and http.route attributes.
+// HTTPRequestLoggerWithMetrics is a variant of HTTPRequestLogger that also
+// records each request to metrics (see RequestMetrics.Record).
 //
 // The http.route attribute uses chi's RouteContext for low-cardinality route patterns
 // (e.g., "/activities/{id}") rather than the actual URL path.
-func HTTPRequestLoggerWithMetrics(logger *slog.Logger, histogram metric.Float64Histogram) func(http.Handler) http.Handler {
-	return requestLogger(logger, histogram)
+func HTTPRequestLoggerWithMetrics(logger *slog.Logger, metrics RequestMetrics) func(http.Handler) http.Handler {
+	return requestLogger(logger, metrics)
 }
 
 // requestLogger is the shared implementation for both HTTPRequestLogger and
-// HTTPRequestLoggerWithMetrics. When histogram is non-nil, it records request
-// duration as an OTel metric.
-func requestLogger(logger *slog.Logger, histogram metric.Float64Histogram) func(http.Handler) http.Handler {
+// HTTPRequestLoggerWithMetrics.
+func requestLogger(logger *slog.Logger, metrics RequestMetrics) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -62,7 +92,7 @@ func requestLogger(logger *slog.Logger, histogram metric.Float64Histogram) func(
 			// Wrap the response writer to capture the status code and bytes written
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 
-			//nolint:contextcheck // logger/histogram deliberately use the request context inside defer to preserve trace/correlation IDs; cancellation on client disconnect is acceptable for post-request metrics
+			//nolint:contextcheck // logger/metrics deliberately use the request context inside defer to preserve trace/correlation IDs; cancellation on client disconnect is acceptable for post-request metrics
 			defer func() {
 				status := ww.Status()
 				latency := time.Since(start)
@@ -108,30 +138,23 @@ func requestLogger(logger *slog.Logger, histogram metric.Float64Histogram) func(
 					logger.Info("HTTP Request", attrs...)
 				}
 
-				// Record OTel histogram if provided.
-				//
 				// Skip /health and /ready: GCP uptime checks (multi-region,
 				// every 60s) and Cloud Scheduler readiness probes hit these
 				// paths constantly. Their sub-1ms latencies would drag the
-				// histogram P50 down and pollute bucket distribution without
-				// telling us anything diagnostic. Mirrors the OTel trace
+				// histogram P50 down, and their cold-start failures would
+				// count against the availability SLO, without telling us
+				// anything about user traffic. Mirrors the OTel trace
 				// filter at packages/apigateway/cmd/apigateway/main.go (see
-				// otelhttp.WithFilter call) — note that filter sees the
+				// otelhttp.WithFilter call). Note that filter sees the
 				// public path (/api/health) while this one runs inside chi
 				// after http.StripPrefix("/api", ...) and sees the bare path
 				// (/health, /ready).
-				if histogram != nil && !isProbePath(r.URL.Path) {
+				if !isProbePath(r.URL.Path) {
 					route := "unknown"
 					if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.RoutePattern() != "" {
 						route = rctx.RoutePattern()
 					}
-					histogram.Record(r.Context(), float64(latency.Milliseconds()),
-						metric.WithAttributes(
-							attribute.String("http.method", r.Method),
-							attribute.String("http.status_code", strconv.Itoa(status)),
-							attribute.String("http.route", route),
-						),
-					)
+					metrics.Record(r.Context(), r.Method, status, route, latency)
 				}
 			}()
 
