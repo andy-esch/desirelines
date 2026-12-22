@@ -4,6 +4,7 @@
 -- Run as admin after migrations and after creating the logins:
 --   ./scripts/database/connect.sh dev --admin \
 --     < schemas/database/scripts/grant-activity-connection-access.sql
+-- connect.sh runs it as one transaction, so a failed check leaves no grants.
 -- Local compose applies it through Flyway. It is safe to rerun. Rerun it if a
 -- migration drops and recreates one of these functions, which discards grants.
 --

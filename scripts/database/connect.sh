@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # Connect to PostgreSQL database via psql
 # Usage: ./scripts/database/connect.sh dev|prod [--admin|--apigateway|--writer|--backfill|--deletion]
+#          [--verify HOST:PORT/DATABASE]
+#
+# From a terminal this opens an interactive session. SQL redirected to stdin runs
+# as one transaction that stops at the first error, rolls back and exits nonzero:
+#   ./scripts/database/connect.sh dev --admin < script.sql
+#
+# --verify runs no SQL from stdin. It checks that the stored connection string
+# names exactly that target and logs in as the role the flag names.
 
 set -euo pipefail
 
@@ -13,9 +21,11 @@ NC='\033[0m' # No Color
 # Parse arguments
 ENVIRONMENT="${1:-}"
 ROLE_FLAG="${2:---admin}"
+VERIFY_FLAG="${3:-}"
+EXPECTED_TARGET="${4:-}"
 
 if [[ -z "$ENVIRONMENT" ]]; then
-  echo -e "${RED}Usage: ./scripts/database/connect.sh dev|prod [--admin|--apigateway|--writer|--backfill|--deletion]${NC}"
+  echo -e "${RED}Usage: ./scripts/database/connect.sh dev|prod [--admin|--apigateway|--writer|--backfill|--deletion] [--verify HOST:PORT/DATABASE]${NC}"
   echo ""
   echo "Roles:"
   echo "  --admin      Full admin access (default)"
@@ -28,6 +38,11 @@ fi
 
 if [[ "$ENVIRONMENT" != "dev" && "$ENVIRONMENT" != "prod" ]]; then
   echo -e "${RED}Environment must be 'dev' or 'prod'${NC}"
+  exit 1
+fi
+
+if [[ $# -gt 4 || (-n "$VERIFY_FLAG" && ("$VERIFY_FLAG" != "--verify" || -z "$EXPECTED_TARGET")) ]]; then
+  echo -e "${RED}The only option after the role is --verify HOST:PORT/DATABASE${NC}"
   exit 1
 fi
 
@@ -108,8 +123,45 @@ fi
 # Intentionally do not echo DB_USER, DB_PASSWORD, or CONNECTION_STRING — they
 # contain credentials. Per docs/guides/secure-scripting.md ("No Echoing Secrets").
 
+if [[ -n "$VERIFY_FLAG" ]]; then
+  # Compare the literal target, like the deployment guard: a login name alone
+  # can't tell two branches apart. Refuse parameters that would redirect libpq.
+  TARGET_PATTERN='^postgresql://([A-Za-z0-9.-]+)(:([0-9]+))?/([A-Za-z0-9_-]+)(\?.*)?$'
+  OVERRIDE_PATTERN='[?&](host|hostaddr|port|dbname|database|service|user)='
+  if [[ ! "$URL_WITHOUT_CREDS" =~ $TARGET_PATTERN ]]; then
+    echo -e "${RED}❌ ${SECRET_NAME} has an unsupported target form${NC}"
+    exit 1
+  fi
+  TARGET="${BASH_REMATCH[1]}:${BASH_REMATCH[3]:-5432}/${BASH_REMATCH[4]}"
+  if [[ "$URL_WITHOUT_CREDS" =~ $OVERRIDE_PATTERN ]]; then
+    echo -e "${RED}❌ ${SECRET_NAME} overrides its target in a query parameter${NC}"
+    exit 1
+  fi
+  if [[ "$TARGET" != "$EXPECTED_TARGET" ]]; then
+    echo -e "${RED}❌ ${SECRET_NAME} does not point at ${EXPECTED_TARGET}${NC}"
+    exit 1
+  fi
+
+  EXPECTED_LOGIN="${ROLE_FLAG#--}"
+  LOGIN=$(PGPASSWORD="$DB_PASSWORD" psql "$URL_WITHOUT_CREDS" --username "$DB_USER" \
+    --no-psqlrc --no-align --tuples-only --command 'SELECT session_user')
+  if [[ "$LOGIN" != "$EXPECTED_LOGIN" ]]; then
+    echo -e "${RED}❌ ${SECRET_NAME} logs in as '${LOGIN}', expected '${EXPECTED_LOGIN}'${NC}"
+    exit 1
+  fi
+  echo -e "${GREEN}✅ ${SECRET_NAME} logs in as ${LOGIN} on ${TARGET}${NC}"
+  exit 0
+fi
+
+# psql on its own carries on after an error, commits what did succeed and exits 0.
+PSQL_ARGS=()
+if [[ ! -t 0 ]]; then
+  PSQL_ARGS=(--no-psqlrc --set ON_ERROR_STOP=1 --single-transaction --file -)
+fi
+
 # Connect via psql
 echo -e "${GREEN}🚀 Connecting to PostgreSQL...${NC}"
 # PGPASSWORD is exported only for this psql invocation, so it is not inherited
 # by anything the session spawns (e.g. psql's \! shell escape).
-PGPASSWORD="$DB_PASSWORD" psql "$URL_WITHOUT_CREDS" --username "$DB_USER"
+PGPASSWORD="$DB_PASSWORD" psql "$URL_WITHOUT_CREDS" --username "$DB_USER" \
+  ${PSQL_ARGS[@]+"${PSQL_ARGS[@]}"}

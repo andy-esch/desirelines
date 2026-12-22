@@ -210,7 +210,8 @@ services:
       # Anonymous volume - automatically removed on `docker compose down`
       # This ensures a clean slate every startup (no stale migrations)
       - /var/lib/postgresql/data
-      # Init script creates login roles (one per service, plus flyway and admin)
+      # Creates login roles (one per service, plus flyway and admin) on an empty
+      # volume only. Flyway reruns the same script for volumes that already exist.
       - ./schemas/database/local/init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
     healthcheck:
       # Combined check: accepting connections AND can execute queries
@@ -235,12 +236,15 @@ services:
       - DB_USER=${POSTGRES_USER_LOCAL}
       - DB_PASSWORD=${POSTGRES_PASSWORD_LOCAL}
       # Include callbacks and local-only migrations (role grants, seed data) - not used in prod
-      - FLYWAY_LOCATIONS=filesystem:/flyway/sql,filesystem:/flyway/callbacks,filesystem:/flyway/local,filesystem:/flyway/grants
+      - FLYWAY_LOCATIONS=filesystem:/flyway/sql,filesystem:/flyway/callbacks,filesystem:/flyway/local,filesystem:/flyway/local-roles,filesystem:/flyway/grants
       # Belt-and-suspenders: retry connections even if healthcheck passes early
       - FLYWAY_CONNECT_RETRIES=30
     volumes:
       # Mount local-only migrations (not copied in Dockerfile)
       - ./schemas/database/local:/flyway/local:ro
+      # beforeMigrate runs on every migrate, so a volume older than a login gets
+      # the login before the grants below name it.
+      - ./schemas/database/local/init-roles.sql:/flyway/local-roles/beforeMigrate__local_roles.sql:ro
       - ./schemas/database/scripts/grant-activity-connection-access.sql:/flyway/grants/R__grant_activity_connection_access.sql:ro
     depends_on:
       postgres:

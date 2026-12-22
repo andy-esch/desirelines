@@ -1,5 +1,7 @@
 -- AUTHORITATIVE SOURCE for local development database setup.
--- Runs at PostgreSQL init time (docker-entrypoint-initdb.d) before Flyway.
+-- Runs at PostgreSQL init time (docker-entrypoint-initdb.d) before Flyway, and
+-- again as a Flyway beforeMigrate callback, because PostgreSQL skips init scripts
+-- when the volume already has data. Keep every statement safe to rerun.
 --
 -- Creates everything that Neon's neondb_owner would create in production:
 --   1. Role groups (permission containers)

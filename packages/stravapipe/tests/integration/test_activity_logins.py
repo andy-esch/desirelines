@@ -1,6 +1,9 @@
 """Exercise each runtime login's grants, using the shipped role scripts."""
 
 from datetime import UTC, datetime
+import os
+import subprocess
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -41,6 +44,15 @@ CLOSE = text("""
 """)
 GRANTS = "scripts/grant-activity-connection-access.sql"
 ROUTE = '{"type":"LineString","coordinates":[[-73.99,40.73],[-73.98,40.74]]}'
+# As written in docs/guides/database-setup.md, run from the repository root.
+GRANT_COMMAND = (
+    "./scripts/database/connect.sh dev --admin"
+    " < schemas/database/scripts/grant-activity-connection-access.sql"
+)
+DELETION_CAN_CLOSE = text("""
+    SELECT has_function_privilege('deletion',
+        'desirelines.purge_activity_connection(text,text,text,text)', 'EXECUTE')
+""")
 RUNTIME_LOGINS = ("writer", "backfill", "deletion", "apigateway", "reader")
 
 
@@ -57,6 +69,56 @@ def logins(db_session):
         db_session.execute(text(database_resource(script).read_text()))
     db_session.execute(OPEN, BINDING)
     return db_session
+
+
+@pytest.fixture
+def run_grant_command(engine, tmp_path):
+    """Commit the logins, then run the documented command as a throwaway operator."""
+    operator = f"operator_{uuid4().hex}"
+    logins_sql = "SELECT rolname FROM pg_roles WHERE rolcanlogin"
+    with engine.connect() as connection:
+        existing = set(connection.execute(text(logins_sql)).scalars())
+    gcloud = tmp_path / "gcloud"
+    gcloud.write_text(
+        '#!/bin/sh\ncase "$*" in *secrets*) printf "%s\\n" "$TEST_DSN" ;; esac\n'
+    )
+    gcloud.chmod(0o755)
+    url = engine.url.set(
+        drivername="postgresql", username=operator, password="operator_test", query={}
+    )
+
+    def run():
+        return subprocess.run(
+            ["/bin/bash", "-c", GRANT_COMMAND],
+            cwd=database_resource(GRANTS).parents[3],
+            env=os.environ
+            | {
+                "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                "TEST_DSN": url.render_as_string(hide_password=False),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    try:
+        with engine.begin() as connection:
+            script = database_resource("local/init-roles.sql").read_text()
+            connection.execute(text(script))
+            connection.execute(
+                text(f"""
+                CREATE ROLE {operator} LOGIN PASSWORD 'operator_test'
+                    IN ROLE desirelines_ddl_grp
+            """)
+            )
+        yield run
+    finally:
+        # Roles are cluster-wide: drop only the ones this test added.
+        with engine.begin() as connection:
+            added = set(connection.execute(text(logins_sql)).scalars()) - existing
+            for login in added & {*RUNTIME_LOGINS, "flyway", "admin", operator}:
+                connection.execute(text(f"DROP OWNED BY {login}"))
+                connection.execute(text(f"DROP ROLE {login}"))
 
 
 def become(session, login):
@@ -171,3 +233,23 @@ def test_grant_script_reruns_and_rejects_excess_access(logins):
         logins.begin_nested(),
     ):
         logins.execute(script)
+
+
+def test_documented_grant_command_rolls_back_a_failed_check(engine, run_grant_command):
+    excess = "FUNCTION desirelines.purge_activity_connection(TEXT, TEXT, TEXT, TEXT)"
+    with engine.begin() as connection:
+        connection.execute(text(f"GRANT EXECUTE ON {excess} TO writer"))
+
+    rejected = run_grant_command()
+
+    assert rejected.returncode != 0
+    assert "login writer has unexpected" in rejected.stderr
+    with engine.begin() as connection:
+        assert connection.execute(DELETION_CAN_CLOSE).scalar_one() is False
+        connection.execute(text(f"REVOKE EXECUTE ON {excess} FROM writer"))
+
+    accepted = run_grant_command()
+
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    with engine.connect() as connection:
+        assert connection.execute(DELETION_CAN_CLOSE).scalar_one() is True
