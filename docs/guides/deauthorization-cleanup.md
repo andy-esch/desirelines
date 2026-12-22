@@ -89,11 +89,14 @@ Their generation and claim keys stay reserved through cleanup. The current
 consumer retries deliveries targeting a held pair. A legacy receipt must finish
 through the existing flow before hold-based cleanup can start.
 
-The [cross-store test](../../packages/stravapipe/tests/firestore/test_registry_deletion.py)
-rehearses SQL rollback and retry after commit. Wiring the hold into live
-deauthorization requires the [PostgreSQL rollout gates](activity-ownership-fences.md#connection-generation-preparation)
-and a finalizer that releases only the same-generation pair after all required
-stores confirm cleanup.
+The staged finalizer deletes the held pair, Strava tokens and Strava profile
+in one Firestore transaction after downstream cleanup succeeds. The
+[emulator tests](../../packages/stravapipe/tests/firestore/test_registry_deletion.py)
+cover retry and preservation of account admission and preferences.
+
+Before activating hold-based cleanup, meet the
+[PostgreSQL rollout gates](activity-ownership-fences.md#connection-generation-preparation),
+drain V1 deliveries and enforce the V2 cleanup boundary across rollbacks.
 
 ## Deployment and rollback
 
