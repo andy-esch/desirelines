@@ -16,5 +16,6 @@ b7f65a76a16be0eb669e9303f329c2e98eb0270b:docker-compose.yml:generic-password:152
 946b09785f591d474838695502c329557e4fec13:packages/apigateway/adapters/postgres/pool_test.go:generic-password:209
 
 # Made-up passwords in connect.sh tests: a stub connection string and a throwaway role.
-e9152b6d59903a9a66c2454d13fbbba31ca013a2:scripts/database/test_connect.py:generic-credential-uri:20
-e9152b6d59903a9a66c2454d13fbbba31ca013a2:packages/stravapipe/tests/integration/test_activity_logins.py:generic-password:87
+# No commit SHA, so these still match after a rebase.
+scripts/database/test_connect.py:generic-credential-uri:20
+packages/stravapipe/tests/integration/test_activity_logins.py:generic-password:87
