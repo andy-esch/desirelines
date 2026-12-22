@@ -85,7 +85,7 @@ infisical run --env=dev --path=/ci/deploy -- terraform output github_wif_service
 
 | Name | Version |
 | ---- | ------- |
-| <a name="provider_google"></a> [google](#provider\_google) | 8.9.0 |
+| <a name="provider_google"></a> [google](#provider\_google) | 8.12.0 |
 
 ## Resources
 
@@ -95,10 +95,10 @@ infisical run --env=dev --path=/ci/deploy -- terraform output github_wif_service
 | [google_iam_workload_identity_pool_provider.github](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/iam_workload_identity_pool_provider) | resource |
 | [google_project_iam_member.additional_roles](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.artifact_registry_writer](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
+| [google_project_iam_member.default_read_roles](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.firebase_hosting_admin](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.run_developer](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.service_account_user](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
-| [google_project_iam_member.viewer](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_service_account.github_actions_deploy](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/service_account) | resource |
 | [google_service_account_iam_member.workload_identity_user](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/service_account_iam_member) | resource |
 
@@ -141,8 +141,13 @@ When `grant_default_roles = true` (the default), the service account receives th
 - `roles/run.developer` - Deploy Cloud Run services
 - `roles/artifactregistry.writer` - Push Docker images
 - `roles/iam.serviceAccountUser` - Deploy as other service accounts
-- `roles/viewer` - Verify deployments
+- `roles/datastore.viewer` - Read Firestore database metadata and rollout-guard state
+- `roles/firebaserules.viewer` - Verify deployed Firestore security rules releases
+- `roles/iam.workloadIdentityPoolViewer` - Read Workload Identity pools/providers during Terraform refresh
+- `roles/serviceusage.serviceUsageViewer` - Read enabled API status during deploys and Terraform refresh
 - `roles/firebasehosting.admin` - Deploy web frontend
+
+Primitive roles (`roles/viewer`, `roles/editor`, `roles/owner`) are excluded from defaults and rejected by `additional_project_roles` validation so CI deploy identities do not inherit `cloudtrace.traces.get`.
 
 When `grant_default_roles = false`, **no project-level roles** are granted. Use this for build-only service accounts that only need cross-project Artifact Registry access (granted separately).
 
@@ -150,9 +155,9 @@ For Terraform-applying SAs (e.g., `ci-deploy`), add infrastructure roles via `ad
 
 ## Security Considerations
 
-1. **Repository Restriction**: Only the specified GitHub repository can authenticate (enforced via `attribute_condition`)
+1. **Repository Restriction**: The pool's `attribute_condition` restricts the GitHub owner, and the service account's `workloadIdentityUser` binding restricts impersonation to the specified repository
 2. **No Long-Lived Credentials**: OIDC tokens are short-lived and automatically rotated
-3. **Least Privilege**: Service account has only deployment permissions (no data access)
+3. **Scoped Roles**: Default roles cover deployments and read-only verification without primitive roles or Cloud Trace access; build-only SAs set `grant_default_roles = false` for zero project roles
 4. **Audit Trail**: All authentication events are logged in GCP Cloud Logging
 
 ## Troubleshooting

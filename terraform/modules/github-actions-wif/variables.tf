@@ -89,4 +89,12 @@ variable "additional_project_roles" {
   description = "Additional project-level IAM roles to grant the service account"
   type        = list(string)
   default     = []
+
+  validation {
+    condition = alltrue([
+      for r in var.additional_project_roles :
+      !contains(["roles/viewer", "roles/editor", "roles/owner"], r)
+    ])
+    error_message = "Primitive roles (roles/viewer, roles/editor, roles/owner) are disallowed; grant scoped predefined roles instead."
+  }
 }

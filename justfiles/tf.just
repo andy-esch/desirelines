@@ -20,6 +20,8 @@ tf-validate-all:
 tf-test:
     terraform -chdir=terraform/modules/desirelines init -backend=false -lockfile=readonly
     terraform -chdir=terraform/modules/desirelines test
+    terraform -chdir=terraform/modules/github-actions-wif init -backend=false -lockfile=readonly
+    terraform -chdir=terraform/modules/github-actions-wif test
     python3 scripts/ci/activity_table_lifecycle.py
 
 # Lint Terraform files with TFLint
