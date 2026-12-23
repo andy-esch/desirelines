@@ -1,5 +1,5 @@
 -- Grant the activity logins their connection-fence functions, then check the
--- effective privileges of every runtime login.
+-- effective privileges of every runtime login. The reader login is optional.
 --
 -- Run as admin after migrations and after creating the logins:
 --   ./scripts/database/connect.sh dev --admin \
@@ -36,6 +36,15 @@ BEGIN
             ('reader',     FALSE, FALSE, FALSE)
         ) AS expected (login, can_check, can_close, can_write)
     LOOP
+        -- No service uses reader, so an environment can leave it out. Any other
+        -- missing login is an error.
+        IF checked.login = 'reader'
+           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = checked.login)
+        THEN
+            RAISE NOTICE 'login reader does not exist, skipping its checks';
+            CONTINUE;
+        END IF;
+
         IF has_function_privilege(checked.login,
                'desirelines.require_activity_connection_generation(text,text,text,text)', 'EXECUTE')
                <> checked.can_check

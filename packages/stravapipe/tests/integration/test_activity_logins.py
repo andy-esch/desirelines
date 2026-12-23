@@ -235,6 +235,20 @@ def test_grant_script_reruns_and_rejects_excess_access(logins):
         logins.execute(script)
 
 
+def test_grant_script_requires_every_login_except_reader(logins):
+    script = text(database_resource(GRANTS).read_text())
+
+    logins.execute(text("ALTER ROLE reader RENAME TO absent_reader"))
+    logins.execute(script)
+
+    logins.execute(text("ALTER ROLE apigateway RENAME TO absent_apigateway"))
+    with (
+        pytest.raises(DBAPIError, match='role "apigateway" does not exist'),
+        logins.begin_nested(),
+    ):
+        logins.execute(script)
+
+
 def test_documented_grant_command_rolls_back_a_failed_check(engine, run_grant_command):
     excess = "FUNCTION desirelines.purge_activity_connection(TEXT, TEXT, TEXT, TEXT)"
     with engine.begin() as connection:
