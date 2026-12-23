@@ -85,7 +85,7 @@ CREATE ROLE apigateway WITH LOGIN PASSWORD 'GENERATE_32CHAR';
 GRANT desirelines_ro_grp TO apigateway;
 ALTER ROLE apigateway SET search_path = desirelines, extensions, public;
 
--- reader (general read-only access)
+-- reader (general read-only access; optional, no service uses it)
 CREATE ROLE reader WITH LOGIN PASSWORD 'GENERATE_32CHAR';
 GRANT desirelines_ro_grp TO reader;
 ALTER ROLE reader SET search_path = desirelines, extensions, public;
@@ -148,7 +148,8 @@ just db-connect dev
 
 Then grant the activity logins their connection-fence functions. The script is
 safe to rerun. If any runtime login has more or less access than the table in
-[Activity logins](#activity-logins), it exits nonzero and leaves no new grants:
+[Activity logins](#activity-logins), it exits nonzero and leaves no new grants.
+Every login in that table must exist except `reader`:
 
 ```bash
 ./scripts/database/connect.sh dev --admin \
