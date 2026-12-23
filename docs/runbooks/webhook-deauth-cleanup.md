@@ -1,12 +1,14 @@
 # Alert: Dispatcher deauthorization confirmation, cleanup, or forgery
 
-Covers both alerts on `desirelines.io/webhook/deauth_cleanup`:
+Covers the three alerts on `desirelines.io/webhook/deauth_cleanup`:
 
 - **`🔒 dispatcher: Forged Strava deauthorization events`** (HIGH) — sustained
   nonzero rate of `outcome="rejected_forged"` over 5m (baseline is `0`).
-- **`🚨 dispatcher: Deauthorization cleanup or detection failing`** (HIGH, 24h
-  renotify) — sustained nonzero rate of `unconfirmed_error` or `publish_failed`
-  over 5m, OR any single occurrence (`duration="0s"`) of `delete_failed` or
+- **`🚨 dispatcher: Deauthorization confirmation or handoff failing`** (HIGH, 24h
+  renotify): sustained nonzero rate of `unconfirmed_error` or `publish_failed`
+  over 5m.
+- **`🚨 dispatcher: Deauthorization acked without full cleanup`** (HIGH, 24h
+  renotify): any single occurrence (`duration="0s"`) of `delete_failed` or
   `unrecognized_authorized`.
 
 Un-alerted outcomes (visible on the **Webhook Deauthorization Outcomes**
