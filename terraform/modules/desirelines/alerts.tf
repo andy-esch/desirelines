@@ -1229,7 +1229,7 @@ resource "google_monitoring_alert_policy" "activity_row_publish_errors" {
 # ==============================================================================
 # `desirelines.io/webhook/deauth_cleanup` is a zero-baseline sparse counter:
 # in normal operation no datapoints exist until a deauthorization or forged
-# athlete update arrives. Both policies use PromQL with
+# athlete update arrives. All its policies use PromQL with
 # `disable_metric_validation = true` so `terraform apply` succeeds before the
 # first sample is ever written.
 #
@@ -1288,32 +1288,24 @@ resource "google_monitoring_alert_policy" "webhook_deauth_forged" {
   }
 }
 
-# HIGH: Deauthorization confirmation, handoff, inline token delete, or detector
-# classification failure. Protects the 48h Strava deletion obligation and
-# catches unrecognized `authorized` encodings that could silently drop a revoke.
+# HIGH: Deauthorization confirmation or handoff failure. Protects the 48h Strava
+# deletion obligation. Cloud Monitoring allows one condition per PromQL policy,
+# so the any-occurrence outcomes have their own policy below.
 resource "google_monitoring_alert_policy" "webhook_deauth_cleanup_failing" {
   count = local.enable_webhook_metric_alerts ? 1 : 0
 
-  display_name = "🚨 dispatcher: Deauthorization cleanup or detection failing"
+  display_name = "🚨 dispatcher: Deauthorization confirmation or handoff failing"
   combiner     = "OR"
 
   documentation {
     content = <<-EOT
       **Runbook**: docs/runbooks/webhook-deauth-cleanup.md
 
-      **HIGH**: Dispatcher failed to confirm, hand off, delete tokens for, or
-      classify an athlete deauthorization event. Check the firing `outcome`
-      label:
-
-      - `unconfirmed_error` / `publish_failed` (sustained > 0 for 5m): Strava
-        verification, ownership resolution, or Pub/Sub publish is failing;
-        Strava caps webhook retries at 3 attempts, risking a missed 48h purge.
-      - `delete_failed` (any occurrence): durable deauth event published, but
-        inline Firestore token delete failed (privacy signal; verify
-        deletion-service cleans up).
-      - `unrecognized_authorized` (any occurrence): athlete update carried an
-        `authorized` value the detector could not classify and was acked
-        without cleanup — may be a new Strava revocation encoding.
+      **HIGH**: Dispatcher is failing to confirm or hand off athlete
+      deauthorizations (`unconfirmed_error` or `publish_failed`, sustained > 0
+      for 5m). Strava verification, ownership resolution, or Pub/Sub publish is
+      failing. Strava caps webhook retries at 3 attempts, risking a missed 48h
+      purge. Check the firing `outcome` label.
 
       Dashboard: ${google_monitoring_dashboard.desirelines_observability.id}
     EOT
@@ -1332,6 +1324,45 @@ resource "google_monitoring_alert_policy" "webhook_deauth_cleanup_failing" {
       duration                  = "300s"
       evaluation_interval       = "60s"
     }
+  }
+
+  notification_channels = local.notification_channels
+
+  alert_strategy {
+    auto_close = "3600s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
+  }
+}
+
+# HIGH: Inline token delete or detector classification failure. Catches
+# unrecognized `authorized` encodings that could silently drop a revoke.
+resource "google_monitoring_alert_policy" "webhook_deauth_incomplete" {
+  count = local.enable_webhook_metric_alerts ? 1 : 0
+
+  display_name = "🚨 dispatcher: Deauthorization acked without full cleanup"
+  combiner     = "OR"
+
+  documentation {
+    content = <<-EOT
+      **Runbook**: docs/runbooks/webhook-deauth-cleanup.md
+
+      **HIGH**: Dispatcher acked an athlete event without finishing its own
+      cleanup. Any occurrence fires. Check the firing `outcome` label:
+
+      - `delete_failed`: durable deauth event published, but inline Firestore
+        token delete failed (privacy signal; verify deletion-service cleans up).
+      - `unrecognized_authorized`: athlete update carried an `authorized` value
+        the detector could not classify and was acked without cleanup. It may
+        be a new Strava revocation encoding.
+
+      Dashboard: ${google_monitoring_dashboard.desirelines_observability.id}
+    EOT
   }
 
   conditions {

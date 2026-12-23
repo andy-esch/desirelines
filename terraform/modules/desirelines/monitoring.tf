@@ -248,6 +248,7 @@ output "alert_policy_ids" {
     webhook_owner_check_error      = one(google_monitoring_alert_policy.webhook_owner_check_error[*].id)
     webhook_deauth_forged          = one(google_monitoring_alert_policy.webhook_deauth_forged[*].id)
     webhook_deauth_cleanup_failing = one(google_monitoring_alert_policy.webhook_deauth_cleanup_failing[*].id)
+    webhook_deauth_incomplete      = one(google_monitoring_alert_policy.webhook_deauth_incomplete[*].id)
     unknown_sport_type_detected    = google_monitoring_alert_policy.unknown_sport_type_detected.id
   }
 }
