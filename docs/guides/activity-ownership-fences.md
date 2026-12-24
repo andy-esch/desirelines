@@ -62,29 +62,22 @@ requirement that granting DML declares protocol 1.
 cover preservation, least-privilege grants and actual runtime DELETE/full-account
 cleanup under the writer role.
 
-## Connection generation checks
+## Connection generation preparation
 
 [V0020](../../schemas/database/migrations/V0020__prepare_activity_connection_generations.sql)
-prepares an empty, private table keyed by source and provider subject. It stores
-the app UID and exact Firestore generation.
+stores the UID and exact generation for each provider subject.
 [V0021](../../schemas/database/migrations/V0021__stage_activity_connection_fence.sql)
-stages the transaction guard and scoped purge for the migration owner. Both use
-Read Committed and take the connection lock before activity locks. A purge closes
-the binding and removes its activities and owned fences atomically. Ambiguous
-mappings require reconciliation. [The grant script](../../schemas/database/scripts/grant-activity-connection-access.sql)
-lets ingestion check a generation and deletion close one; follow the
-[activity login procedure](database-setup.md#activity-logins) in each
-environment.
+adds the shared transaction lock for writers and an exclusive lock for scoped
+purges. Both take the connection lock before any activity lock and require
+Read Committed. The purge closes the binding and removes its rows atomically.
+See [activity logins](database-setup.md#activity-logins) for grants.
 
 [V0022](../../schemas/database/migrations/V0022__stage_activity_connection_write_guard.sql)
-adds the operator-owned write policy with enforcement off. The writer checks it
-before CREATE, both UPDATE paths and DELETE. Backfill does the same at the start
-of each batch attempt. When enabled, the check takes the shared connection lock
-in the same transaction as the activity changes and rejects missing or replaced
-bindings, including legacy events without a captured generation. Full-account
-cleanup uses its existing path.
+stages the writer and backfill check with enforcement off. Once enabled, each
+write transaction must match its captured registry binding before taking
+activity locks. Missing or replaced generations fail the transaction.
 
-Activation is a later rollout. Verify bindings, stage a deployment guard for
-the new writer protocol, drain older revisions, executions, in-flight writes
-and unbound deliveries, and verify the scoped PostgreSQL and analytics cleanup
-before turning enforcement on. This release retains the current writer floor.
+Before activation, verify SQL bindings, publish the generation-aware writer
+floor, and drain older revisions, jobs, in-flight writes, and unbound deliveries.
+Use the [disconnect hold rollout](deauthorization-cleanup.md#disconnect-hold-preparation)
+for the cross-store cleanup and rollback gates.

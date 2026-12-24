@@ -112,8 +112,8 @@ writer's `pubsub_message_id`.
 
 Each [backfill execution](../../packages/stravapipe/src/stravapipe/cloudrun/backfill_job.py)
 captures one generation for its credential reads, refresh writes and activity
-batches, including in-process retries. Closing the write race with cleanup
-requires checking and holding the generation in the PostgreSQL transaction.
+batches, including in-process retries. Writer and backfill pass that captured
+binding to the [staged PostgreSQL check](activity-ownership-fences.md#connection-generation-preparation).
 
 ## Inventory and review
 

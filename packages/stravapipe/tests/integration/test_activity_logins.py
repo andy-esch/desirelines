@@ -57,6 +57,9 @@ DELETION_CAN_CLOSE = text("""
     SELECT has_function_privilege('deletion',
         'desirelines.purge_activity_connection(text,text,text,text)', 'EXECUTE')
 """)
+ENABLE_WRITE_GUARD = text("""
+    UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
+""")
 RUNTIME_LOGINS = ("writer", "backfill", "deletion", "apigateway", "reader")
 
 
@@ -166,12 +169,8 @@ def test_staged_writer_accepts_legacy_event_with_no_sql_binding(logins):
 
 
 @pytest.mark.parametrize("login", ["writer", "backfill"])
-def test_ingestion_checks_generation_before_entering_write_transaction(logins, login):
-    logins.execute(
-        text("""
-        UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
-    """)
-    )
+def test_ingestion_rejects_missing_and_stale_generations(logins, login):
+    logins.execute(ENABLE_WRITE_GUARD)
     become(logins, login)
     denied(
         logins,
@@ -189,10 +188,11 @@ def test_ingestion_checks_generation_before_entering_write_transaction(logins, l
     ]:
         owner = ActivityOwner(OWNER.uid, OWNER.subject, generation)
         with (
-            pytest.raises(DBAPIError, match=error),
-            SqlAlchemyUnitOfWork(factory, owner=owner),
+            pytest.raises(DBAPIError, match=error) as failure,
+            SqlAlchemyUnitOfWork(factory, owner=owner) as uow,
         ):
-            pytest.fail("a rejected generation must never enter the write context")
+            uow.activities.insert(activity(752), 200)
+        assert owner.uid not in str(failure.value)
 
     owner = ActivityOwner(OWNER.uid, OWNER.subject, BINDING["generation"])
     with SqlAlchemyUnitOfWork(factory, owner=owner) as uow:
@@ -201,11 +201,7 @@ def test_ingestion_checks_generation_before_entering_write_transaction(logins, l
 
 
 def test_deletion_cannot_use_guard_to_check_a_binding(logins):
-    logins.execute(
-        text("""
-        UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
-    """)
-    )
+    logins.execute(ENABLE_WRITE_GUARD)
     become(logins, "deletion")
     owner = ActivityOwner(OWNER.uid, OWNER.subject, BINDING["generation"])
     factory = sessionmaker(
@@ -213,9 +209,9 @@ def test_deletion_cannot_use_guard_to_check_a_binding(logins):
     )
     with (
         pytest.raises(ProgrammingError, match="permission denied"),
-        SqlAlchemyUnitOfWork(factory, owner=owner),
+        SqlAlchemyUnitOfWork(factory, owner=owner) as uow,
     ):
-        pytest.fail("the write guard must preserve the generation-check grant")
+        uow.activities.insert(activity(753), 200)
 
 
 def test_postgres_writer_keeps_its_operations(logins):

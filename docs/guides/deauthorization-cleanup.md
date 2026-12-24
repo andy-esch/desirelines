@@ -96,7 +96,8 @@ cover retry and preservation of account admission and preferences.
 
 Before activating hold-based cleanup, meet the
 [PostgreSQL rollout gates](activity-ownership-fences.md#connection-generation-preparation),
-drain V1 deliveries and enforce the V2 cleanup boundary across rollbacks.
+verify scoped PostgreSQL and analytics purges together, and drain legacy receipts
+and V1 deliveries. Keep the V2 cleanup boundary on rollback.
 
 ## Deployment and rollback
 

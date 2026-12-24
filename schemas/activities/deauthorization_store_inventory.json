@@ -34,7 +34,7 @@
     "activity_connection_generations": {
       "status": "staged_gap",
       "mechanism": "V0021 scoped purge staged with per-login grants; live deletion does not call it",
-      "reason": "Private V0020 binding table read by the staged writer check. Wire scoped cleanup before V2 hold activation."
+      "reason": "V0020 stores the app UID and exact connection generation for fencing and scoped cleanup."
     },
     "activity_connection_write_policy": {
       "status": "exempt",

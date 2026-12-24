@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from stravapipe.adapters.postgres import (
     SqlAlchemyActivityRepository,
@@ -43,6 +43,9 @@ REQUIRE_BINDING = text("""
 PURGE = text("""
     SELECT desirelines.purge_activity_connection(:source, :subject, :uid, :generation)
 """)
+ENABLE_WRITE_GUARD = text("""
+    UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
+""")
 INSERT_FENCE = text(f"""
     INSERT INTO {OWNED_FENCES} (source, external_id, user_id, external_owner_id, deletion_event_time)
     VALUES (:source, '56', :uid, :subject, 100)
@@ -55,8 +58,8 @@ def engine(db_url):
         yield isolated
 
 
-def insert_activity(session, external_id, owner=OWNER):
-    activity = StandardActivity(
+def make_activity(external_id, owner=OWNER):
+    return StandardActivity(
         id=external_id,
         athlete=MetaAthlete(id=int(owner.subject), resource_state=1),
         name="Connection fence",
@@ -68,10 +71,11 @@ def insert_activity(session, external_id, owner=OWNER):
         elapsed_time=100,
         total_elevation_gain=0,
     )
-    assert (
-        SqlAlchemyActivityRepository(session, owner=owner).insert(activity, 200)
-        is InsertResult.INSERTED
-    )
+
+
+def insert_activity(session, external_id, owner=OWNER):
+    repo = SqlAlchemyActivityRepository(session, owner=owner)
+    assert repo.insert(make_activity(external_id, owner), 200) is InsertResult.INSERTED
 
 
 def test_staged_functions_are_callable_only_by_the_migration_role(db_session):
@@ -264,18 +268,22 @@ def test_writer_and_purge_serialize_through_commit(engine, purge_first):
     binding = BINDING | {"subject": "444" if purge_first else "555"}
     owner = ActivityOwner(binding["uid"], binding["subject"], binding["generation"])
     external_id = int(owner.subject)
-    with Session(engine) as first, Session(engine) as second, ExitStack() as stack:
+    with (
+        Session(engine) as first,
+        engine.connect() as waiting_connection,
+        Session(waiting_connection, join_transaction_mode="control_fully") as second,
+        ExitStack() as stack,
+    ):
         first.execute(INSERT_BINDING, binding)
-        first.execute(
-            text("""
-            UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
-        """)
-        )
+        first.execute(ENABLE_WRITE_GUARD)
         first.commit()
 
         def write():
             with SqlAlchemyUnitOfWork(lambda: second, owner=owner) as uow:
-                insert_activity(second, external_id, owner)
+                assert (
+                    uow.activities.insert(make_activity(external_id, owner), 200)
+                    is InsertResult.INSERTED
+                )
                 uow.commit()
 
         def purge(session):
@@ -288,10 +296,13 @@ def test_writer_and_purge_serialize_through_commit(engine, purge_first):
             writer = stack.enter_context(
                 SqlAlchemyUnitOfWork(lambda: first, owner=owner)
             )
-            insert_activity(first, external_id, owner)
+            assert (
+                writer.activities.insert(make_activity(external_id, owner), 200)
+                is InsertResult.INSERTED
+            )
 
-        second.execute(text("SET LOCAL statement_timeout = '12s'"))
-        pid = second.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        waiting_connection.execute(text("SET LOCAL statement_timeout = '12s'"))
+        pid = waiting_connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
         with ThreadPoolExecutor(max_workers=1) as pool:
             waiting = pool.submit(write) if purge_first else pool.submit(purge, second)
             wait_until_waiting_on_a_lock(engine, pid)
@@ -306,5 +317,31 @@ def test_writer_and_purge_serialize_through_commit(engine, purge_first):
                 assert waiting.result(timeout=15) == 1
                 second.commit()
 
-        assert activity_id_for(first, external_id) is None
-        assert purge(first) == 0
+    with engine.connect() as observer:
+        assert activity_id_for(observer, external_id) is None
+        assert observer.execute(PURGE, binding).scalar_one() == 0
+
+
+@pytest.mark.parametrize("commit", [True, False], ids=["commit", "rollback"])
+def test_next_transaction_rechecks_generation_after_purge(engine, commit):
+    binding = BINDING | {"subject": "666" if commit else "777"}
+    owner = ActivityOwner(binding["uid"], binding["subject"], binding["generation"])
+    external_id = int(owner.subject)
+    with engine.begin() as operator:
+        operator.execute(INSERT_BINDING, binding)
+        operator.execute(ENABLE_WRITE_GUARD)
+
+    activity = make_activity(external_id, owner)
+    with SqlAlchemyUnitOfWork(sessionmaker(engine), owner=owner) as uow:
+        assert uow.activities.insert(activity, 200) is InsertResult.INSERTED
+        if commit:
+            uow.commit()
+        else:
+            uow.rollback()
+        with engine.begin() as operator:
+            operator.execute(PURGE, binding)
+        with pytest.raises(DBAPIError, match="generation does not match"):
+            uow.activities.insert(activity, 201)
+
+    with engine.connect() as connection:
+        assert activity_id_for(connection, external_id) is None
