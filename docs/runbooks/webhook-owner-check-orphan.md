@@ -42,5 +42,6 @@ up as one or two events, not a sustained rate.
 
 **If still stuck**: if it recurs without an obvious cause, suspect a deletion
 bug — check recent commits to the dispatcher's Firestore adapter. See
-`webhook-owner-check-error.md` for ownership/admission failures. Those return 500
+`webhook-owner-check-auth-failed.md` when tokens exist but Strava refuses them,
+and `webhook-owner-check-error.md` for ownership/admission failures. Those return 500
 for redelivery and do not enter the orphan branch.

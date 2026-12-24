@@ -2345,6 +2345,124 @@ func TestVerifyGrant_StaleRejectedCacheRereadsAuthoritativeToken(t *testing.T) {
 	}
 }
 
+// rejectingTokenServer refuses "stale-refresh" with Strava's structured
+// refresh-token error and serves the activity only to "Bearer fresh-access".
+func rejectingTokenServer(t *testing.T, tokenCalls *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case testTokenPath:
+			tokenCalls.Add(1)
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("ParseForm: %v", err)
+			}
+			if got := r.Form.Get(paramRefreshToken); got != "stale-refresh" {
+				t.Errorf("refresh_token = %q, want stale-refresh", got)
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			if _, err := w.Write([]byte(`{"errors":[{"resource":"RefreshToken","field":"refresh_token","code":"invalid"}]}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
+		case testActivityPath:
+			if r.Header.Get("Authorization") != "Bearer fresh-access" {
+				t.Errorf("activity fetched with %q, want the re-read token", r.Header.Get("Authorization"))
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if _, err := w.Write([]byte(`{"id":12345}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+}
+
+// The webhook handler acks a refresh-token rejection, so a rejection caused by
+// a stale cache (another process rotated the token within the TTL) must recover
+// inside FetchActivity rather than rely on Strava redelivering.
+func TestFetchActivity_StaleRejectedCacheRereadsAuthoritativeToken(t *testing.T) {
+	var tokenCalls atomic.Int32
+	server := rejectingTokenServer(t, &tokenCalls)
+	defer server.Close()
+
+	store := &staleGrantTokenStore{
+		stale: &stravatoken.Data{AccessToken: "stale-access", RefreshToken: "stale-refresh", ExpiresAt: pastExpiry()},
+		fresh: &stravatoken.Data{AccessToken: "fresh-access", RefreshToken: "fresh-refresh", ExpiresAt: futureExpiry()},
+	}
+	client := newTestClient(server, store)
+
+	body, err := client.FetchActivity(context.Background(), portstest.LegacyOwner(testOwnerID), testActivityID)
+	if err != nil {
+		t.Fatalf("FetchActivity() error = %v, want the activity fetched with the re-read token", err)
+	}
+	if string(body) != `{"id":12345}` {
+		t.Errorf("body = %s", body)
+	}
+	if got := tokenCalls.Load(); got != 1 {
+		t.Errorf("token endpoint calls = %d, want 1 (the re-read token is live, no second refresh)", got)
+	}
+}
+
+func TestFetchActivity_RejectionConfirmedByRereadIsFinal(t *testing.T) {
+	var tokenCalls atomic.Int32
+	server := rejectingTokenServer(t, &tokenCalls)
+	defer server.Close()
+
+	dead := &stravatoken.Data{AccessToken: "stale-access", RefreshToken: "stale-refresh", ExpiresAt: pastExpiry()}
+	store := &staleGrantTokenStore{stale: dead, fresh: dead}
+	client := newTestClient(server, store)
+
+	_, err := client.FetchActivity(context.Background(), portstest.LegacyOwner(testOwnerID), testActivityID)
+	if !errors.Is(err, ports.ErrRefreshTokenRejected) || !errors.Is(err, ports.ErrStravaAuthFailed) {
+		t.Fatalf("err = %v, want ErrRefreshTokenRejected and ErrStravaAuthFailed", err)
+	}
+	if got := tokenCalls.Load(); got != 1 {
+		t.Errorf("token endpoint calls = %d, want 1 (same credentials after the re-read, nothing to retry)", got)
+	}
+}
+
+// rereadFailsTokenStore serves tokens until invalidated, then fails the read.
+type rereadFailsTokenStore struct {
+	staleGrantTokenStore
+	rereadErr error
+}
+
+func (s *rereadFailsTokenStore) GetTokens(ctx context.Context, owner ports.CredentialOwner) (*stravatoken.Data, error) {
+	s.mu.Lock()
+	invalidated := s.invalidated
+	s.mu.Unlock()
+	if invalidated {
+		return nil, s.rereadErr
+	}
+	return s.staleGrantTokenStore.GetTokens(ctx, owner)
+}
+
+// Without the confirming re-read, a rejection is unproven: it must not reach
+// the handler as a refresh-token rejection, which it would ack and drop.
+func TestFetchActivity_RejectionWithFailedRereadIsNotFinal(t *testing.T) {
+	var tokenCalls atomic.Int32
+	server := rejectingTokenServer(t, &tokenCalls)
+	defer server.Close()
+
+	store := &rereadFailsTokenStore{
+		staleGrantTokenStore: staleGrantTokenStore{
+			stale: &stravatoken.Data{AccessToken: "stale-access", RefreshToken: "stale-refresh", ExpiresAt: pastExpiry()},
+		},
+		rereadErr: errors.New("firestore unavailable"),
+	}
+	client := newTestClient(server, store)
+
+	_, err := client.FetchActivity(context.Background(), portstest.LegacyOwner(testOwnerID), testActivityID)
+	if err == nil {
+		t.Fatal("err = nil, want the re-read failure")
+	}
+	if errors.Is(err, ports.ErrRefreshTokenRejected) || errors.Is(err, ports.ErrStravaAuthFailed) {
+		t.Errorf("unconfirmed rejection surfaced as final: %v", err)
+	}
+}
+
 func TestVerifyGrant_NoTokensReturnsUnknownAndErrTokenNotFound(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("no Strava call expected with no stored tokens, got %s %s", r.Method, r.URL.Path)
