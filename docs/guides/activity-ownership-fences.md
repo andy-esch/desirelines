@@ -27,10 +27,10 @@ activity and mapping deletions roll back together.
 | Connection generation checks staged with enforcement off | 2 | 1 |
 | Connection generation enforcement enabled by an activation release | 2 | 2 |
 
-The deployment guard reads capability from each authenticated Python image's
-build source and migration requirements from the candidate source. It requires
-the reviewed floor and receipt before Flyway. Operators verify and drain
-incompatible workloads before raising the floor.
+The deployment guard reads capability from the authenticated Python build
+source and the migration requirement from the candidate source. Before
+Flyway, it checks that the reviewed live minimum covers the migration
+requirement and that the image meets that minimum.
 
 Deploy compatible writer, deletion service and backfill in **both environments**
 before activating dev, so production can promote the intermediate release.
@@ -76,7 +76,9 @@ stages the writer and backfill check with enforcement off. Once enabled, each
 write transaction must match its captured registry binding before taking
 activity locks. Missing or replaced generations fail the transaction.
 
-Deploy protocol-2 images while the release minimum is 1. Before raising either
-environment's minimum to 2, verify SQL bindings and drain older revisions,
-jobs, in-flight writes and unbound deliveries. Use the [disconnect hold rollout](deauthorization-cleanup.md#disconnect-hold-preparation)
+Stage protocol-2 images in both environments with migration requirement 1.
+Before raising either environment's minimum to 2, verify the serving revisions,
+backfill job template and SQL bindings. Drain older revisions, job executions,
+in-flight writes and unbound deliveries. Use the
+[disconnect hold rollout](deauthorization-cleanup.md#disconnect-hold-preparation)
 for the cross-store cleanup and rollback gates.
