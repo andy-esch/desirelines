@@ -200,81 +200,38 @@ the `dml_grp` table access. They differ in which functions they can call on the
 | `apigateway`, `reader` | No | No | No |
 | `admin` (operator) | Yes | Yes | Yes |
 
-### Move an environment off the shared writer secret
+Each workload can read only its own secret, so the three passwords can be
+rotated separately. In a new environment, create the logins
+([section 4](#4-create-login-roles)), store their connection strings
+([section 5](#5-store-credentials-in-infisical)) and run the
+[grant script](#6-run-migrations).
 
-The backfill job and deletion-service mount the `writer` secret until the
-module's `activity_postgres_login_stage` input changes. Finish dev before
-starting prod.
+### Check the logins
 
-#### Prerequisites in `desirelines-deploy`
+Compare each stored connection string with the environment's reviewed target,
+which is `verification.postgres_target` in the deployment repository's
+`environments/ENV/identity-bootstrap.json`. A login name alone also matches on
+the wrong Neon branch.
 
-Merge these before the first switch to `dedicated`:
+```bash
+for login in writer backfill deletion; do
+  ./scripts/database/connect.sh dev --$login --verify HOST-pooler:5432/desirelines || break
+done
+```
 
-- The secret preflight requires the two new secrets only for an environment
-  whose stage is `dedicated` or `isolated`. One list for both environments would
-  block prod deploys while prod is still `shared`.
-- For those environments, the database-target guard also compares the two new
-  secrets with the environment's reviewed PostgreSQL target.
-- The secret inventory and the Infisical manifest list the new keys. The
-  manifest tool's `--reconcile` deletes keys that it doesn't list.
-
-#### Create the credentials
-
-The Infisical sync overwrites its destination: it
-deletes any secret whose key is missing or blank in Infisical, and it creates
-missing secrets without access grants. Pausing it fixes the order, so that
-Terraform creates each secret and the sync only fills it.
-
-1. Create the `backfill` and `deletion` logins ([section 4](#4-create-login-roles)),
-   then run the [grant script](#6-run-migrations).
-2. In Infisical, turn off auto-sync for this environment's Secret Manager sync.
-   Until step 5, no other secret change reaches this environment either.
-3. Add `INFISICAL_POSTGRES_CONN_BACKFILL` and `INFISICAL_POSTGRES_CONN_DELETION`
-   with their values ([section 5](#5-store-credentials-in-infisical)).
-4. Apply the module with the default `shared` stage. This creates the two
-   secrets and their access grants. If the module version was already applied,
-   check that its plan is empty.
-5. Trigger the sync by hand and wait for it to succeed. Check that each new
-   secret has an enabled version and its workload's accessor, and that a new
-   Terraform plan is empty. Then turn auto-sync back on.
-
-   ```bash
-   for secret in INFISICAL_POSTGRES_CONN_BACKFILL INFISICAL_POSTGRES_CONN_DELETION; do
-     gcloud secrets versions list "$secret" --project=PROJECT_ID --filter=state=ENABLED
-     gcloud secrets get-iam-policy "$secret" --project=PROJECT_ID
-   done
-   ```
-
-#### Switch the workloads
-
-1. Check each stored connection string against the environment's reviewed target,
-   which is `verification.postgres_target` in the deployment repository's
-   `environments/ENV/identity-bootstrap.json`. A login name alone also matches on
-   the wrong Neon branch. Stop if any check fails.
-
-   ```bash
-   for login in writer backfill deletion; do
-     ./scripts/database/connect.sh dev --$login --verify HOST-pooler:5432/desirelines || break
-   done
-   ```
-
-2. Set the stage to `dedicated` and deploy. Check that the new deletion-service
-   revision and the backfill job mount their own secrets, then run a small
-   backfill. Deletion-service `/ready` checks only BigQuery and Firestore, so it
-   says nothing about the new PostgreSQL login. Step 1 is the check for that.
-3. Wait for older deletion-service requests and backfill executions to finish.
-   A backfill can run for an hour. Check `pg_stat_activity` for `writer`
-   sessions whose `application_name` isn't `postgres-writer`.
-4. Set the stage to `isolated` and deploy. Now the `writer` password can be
-   rotated without affecting the other two workloads.
+Deletion-service `/ready` checks only BigQuery and Firestore, so it says nothing
+about its PostgreSQL login.
 
 ### Recover a secret the sync recreated
 
-If a sync deletes and recreates a secret, its access grants are gone and the
-workload fails with "permission denied" on the secret. In `dedicated`, setting
-the stage back to `shared` restores service while you repair it.
+The Infisical sync overwrites its destination: it deletes any secret whose key
+is missing or blank in Infisical, and it creates missing secrets without access
+grants. If it deletes and recreates one of these secrets, the workload fails with
+"permission denied" on the secret.
 
-1. Turn off auto-sync, and check that both keys have values in Infisical.
+1. In Infisical, turn off auto-sync for this environment's Secret Manager sync,
+   and check that the key has a value. No other secret change reaches this
+   environment until step 4.
 2. Run a Terraform plan. It should only restore the missing secret, labels or
    accessor grants. Stop if it shows anything else.
 3. Apply it. If Terraform reports that the secret already exists, the sync
@@ -285,17 +242,19 @@ the stage back to `shared` restores service while you repair it.
      projects/PROJECT_ID/secrets/INFISICAL_POSTGRES_CONN_BACKFILL
    ```
 
-   For deletion-service, use `postgres_conn_deletion` and
+   For the other two, use `postgres_conn_writer` with
+   `INFISICAL_POSTGRES_CONN_WRITER`, or `postgres_conn_deletion` with
    `INFISICAL_POSTGRES_CONN_DELETION`.
-4. Repeat step 5 of [Create the credentials](#create-the-credentials) and step 1 of
-   [Switch the workloads](#switch-the-workloads), then redeploy the affected workload.
+4. Trigger the sync by hand and wait for it to succeed. Check that the secret has
+   an enabled version and its workload's accessor, and that a new Terraform plan
+   is empty. Then turn auto-sync back on.
 
-### Roll back
+   ```bash
+   gcloud secrets versions list SECRET_NAME --project=PROJECT_ID --filter=state=ENABLED
+   gcloud secrets get-iam-policy SECRET_NAME --project=PROJECT_ID
+   ```
 
-To roll back from `dedicated`, set the stage to `shared` and deploy. From
-`isolated`, go through `dedicated` first so that access returns before anything
-mounts the secret. Images don't need to change, because every image reads the
-same mount path.
+5. [Check the logins](#check-the-logins), then redeploy the affected workload.
 
 ## Connection Pooling
 
