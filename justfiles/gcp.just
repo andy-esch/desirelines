@@ -19,7 +19,7 @@ auth-status:
 webhook action env:
     ./scripts/ops/webhook-management.sh {{action}} {{env}}
 
-# DLQ redrive (service: postgres-writer, deletion-service, activity-rows). Dry run unless --execute
+# DLQ redrive (service: postgres-writer, deletion-service, activity-rows, activity-rows-guarded). Dry run unless --execute
 dlq-replay service env *flags:
     ./scripts/ops/dlq-replay.sh {{service}} {{env}} {{flags}}
 

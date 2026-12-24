@@ -69,13 +69,64 @@ resource "google_pubsub_subscription" "activity_rows_guarded" {
   name                       = "${var.project_name}-activity-rows-guarded-writer-${var.environment}"
   topic                      = google_pubsub_topic.activity_rows_guarded[0].name
   labels                     = local.common_labels
-  ack_deadline_seconds       = 120
   message_retention_duration = local.guarded_row_retention
+
+  # Match the job timeout, so rows a run holds aren't redelivered to that run.
+  ack_deadline_seconds = 600
+
+  # Each hourly run delivers a held row once, so this allows about ten hours to
+  # repair a connection before the row moves to the dead-letter topic.
+  dead_letter_policy {
+    dead_letter_topic     = google_pubsub_topic.activity_rows_guarded_dead_letter[0].id
+    max_delivery_attempts = 10
+  }
 
   # Keep the staged queue available during idle periods.
   expiration_policy {
     ttl = ""
   }
+}
+
+# Separate from the native dead-letter topic: a replay must return these rows to
+# the guarded topic.
+resource "google_pubsub_topic" "activity_rows_guarded_dead_letter" {
+  count = local.stage_guarded_analytics ? 1 : 0
+
+  name                       = "${var.project_name}-activity-rows-guarded-dlq-${var.environment}"
+  labels                     = local.common_labels
+  message_retention_duration = "1209600s" # 14 days
+}
+
+resource "google_pubsub_subscription" "activity_rows_guarded_dlq_monitoring" {
+  count = local.stage_guarded_analytics ? 1 : 0
+
+  name                       = "${var.project_name}-activity-rows-guarded-dlq-monitoring-${var.environment}"
+  topic                      = google_pubsub_topic.activity_rows_guarded_dead_letter[0].name
+  labels                     = local.common_labels
+  message_retention_duration = "1209600s" # 14 days
+  ack_deadline_seconds       = 600
+
+  expiration_policy {
+    ttl = ""
+  }
+}
+
+# Pub/Sub's own service agent forwards dead letters: it publishes to the
+# dead-letter topic and acknowledges on the source subscription.
+resource "google_pubsub_topic_iam_member" "activity_rows_guarded_dlq_publisher" {
+  count = local.stage_guarded_analytics ? 1 : 0
+
+  topic  = google_pubsub_topic.activity_rows_guarded_dead_letter[0].name
+  role   = "roles/pubsub.publisher"
+  member = "serviceAccount:service-${var.gcp_project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
+resource "google_pubsub_subscription_iam_member" "activity_rows_guarded_dlq_subscriber" {
+  count = local.stage_guarded_analytics ? 1 : 0
+
+  subscription = google_pubsub_subscription.activity_rows_guarded[0].name
+  role         = "roles/pubsub.subscriber"
+  member       = "serviceAccount:service-${var.gcp_project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
 
 # Stage the topic grant with the queue so IAM can propagate before a route change.
@@ -136,7 +187,7 @@ resource "google_cloud_run_v2_job" "guarded_analytics" {
     template {
       service_account = google_service_account.guarded_analytics_writer[0].email
       max_retries     = 0
-      timeout         = "180s"
+      timeout         = "600s"
 
       containers {
         image   = local.image_ref.stravapipe
@@ -156,6 +207,44 @@ resource "google_cloud_run_v2_job" "guarded_analytics" {
       }
     }
   }
+}
+
+# ---- Hourly schedule (off unless guarded_analytics_schedule is set) ----------
+resource "google_service_account" "guarded_analytics_scheduler" {
+  count = var.guarded_analytics_schedule == null ? 0 : 1
+
+  account_id   = "guarded-analytics-scheduler"
+  display_name = "Cloud Scheduler invoker for the guarded analytics job"
+}
+
+resource "google_cloud_run_v2_job_iam_member" "guarded_analytics_scheduler" {
+  count = var.guarded_analytics_schedule == null ? 0 : 1
+
+  name     = google_cloud_run_v2_job.guarded_analytics[0].name
+  location = google_cloud_run_v2_job.guarded_analytics[0].location
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.guarded_analytics_scheduler[0].email}"
+}
+
+resource "google_cloud_scheduler_job" "guarded_analytics" {
+  count = var.guarded_analytics_schedule == null ? 0 : 1
+
+  name        = "${var.project_name}-guarded-analytics"
+  description = "Run the guarded analytics writer"
+  schedule    = var.guarded_analytics_schedule
+  time_zone   = "UTC"
+  region      = var.gcp_region
+
+  http_target {
+    http_method = "POST"
+    uri         = "https://run.googleapis.com/v2/projects/${var.gcp_project_id}/locations/${var.gcp_region}/jobs/${google_cloud_run_v2_job.guarded_analytics[0].name}:run"
+
+    oauth_token {
+      service_account_email = google_service_account.guarded_analytics_scheduler[0].email
+    }
+  }
+
+  depends_on = [google_project_service.required_apis]
 }
 
 resource "google_service_account_iam_member" "guarded_analytics_impersonation" {

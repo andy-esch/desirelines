@@ -15,8 +15,8 @@ just dlq-replay postgres-writer prod --execute  # replay it
 just dlq-replay activity-rows dev              # inspect BINARY CDC messages
 ```
 
-Supported services are `postgres-writer`, `deletion-service`, and
-`activity-rows`. The command discovers the topic encoding and carries data as
+Supported services are `postgres-writer`, `deletion-service`, `activity-rows`,
+and `activity-rows-guarded`. The command discovers the topic encoding and carries data as
 base64 in the [Pub/Sub publish API](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.topics/publish),
 preserving JSON and BINARY bytes, including NULs and trailing newlines. A dry run
 pulls without publishing or acknowledging, then releases its leases; its count

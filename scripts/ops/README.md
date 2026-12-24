@@ -55,10 +55,11 @@ gcloud run jobs execute desirelines-guarded-analytics \
   --project=desirelines-dev --region=us-central1 --wait
 ```
 
-The job processes one batch from the guarded queue and acknowledges it after
-BigQuery commits. If a binding is missing, ambiguous or older than the
-delivery, the batch stays queued. Reconcile the binding before retention
-expires. If ACK fails after commit, use the logged BigQuery job ID to verify
+The job drains the guarded queue and acknowledges each batch after BigQuery
+commits. If BigQuery rejects a batch, the job writes each activity separately, so
+only the bad rows are held. A run that holds rows exits with an error. Held rows
+are retried by later runs and then dead-lettered; see the
+[runbook](../../docs/runbooks/guarded-activity-rows.md). If ACK fails after commit, use the logged BigQuery job ID to verify
 the write before retrying.
 
 ### Staging the production job
@@ -77,6 +78,9 @@ Rehearse the job in dev and promote its pipeline image before enabling
 Use the [deployment readback](../../docs/guides/deployment.md#verify-deployment)
 to verify its digest, readiness and guarded writer identity. Confirm zero
 executions, an idle guarded queue, and native CDC delivery to `activities_live`.
+
+The job runs on demand until `guarded_analytics_schedule` is set. Use an hourly
+schedule such as `"20 * * * *"`: the dead-letter limit assumes one run an hour.
 
 Keep the prod job idle until the cutover review verifies connection bindings,
 accounts for pending deliveries and holds, and passes the cutover gate below.

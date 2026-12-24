@@ -107,6 +107,17 @@ variable "enable_guarded_analytics_prod_job" {
   }
 }
 
+variable "guarded_analytics_schedule" {
+  description = "UTC cron schedule for the guarded analytics job, no more often than hourly. Null leaves the job on demand. Set it only after connection bindings are seeded."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.guarded_analytics_schedule == null || var.environment == "dev" || var.enable_guarded_analytics_prod_job
+    error_message = "The guarded analytics schedule requires the guarded production job."
+  }
+}
+
 variable "route_activity_rows_to_guarded" {
   description = "Route the dev dispatcher's protobuf activity rows to the guarded pull queue for rehearsal."
   type        = bool

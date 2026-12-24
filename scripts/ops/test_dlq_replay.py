@@ -147,6 +147,7 @@ def test_attributes_and_ordering_key_preserved_without_stale_validation_metadata
             b'{"aspect_type":"delete","object_type":"activity","owner_id":98765}',
         ),
         ("activity-rows", "BINARY", PROTOBUF_CDC),
+        ("activity-rows-guarded", "BINARY", PROTOBUF_CDC),
     ],
 )
 def test_activity_replay_preserves_the_original_ownership(
@@ -478,3 +479,11 @@ def test_api_error_does_not_print_private_response_contents(
     with pytest.raises(dlq.ReplayError, match=r"HTTP 400") as caught:
         dlq.PubSub().publish(TOPIC, {"data": ""})
     assert "private" not in str(caught.value)
+
+
+def test_guarded_rows_replay_to_the_guarded_topic() -> None:
+    assert dlq.destinations("activity-rows-guarded", "prod") == (
+        "desirelines-prod",
+        "projects/desirelines-prod/topics/desirelines-activity-rows-guarded-prod",
+        "projects/desirelines-prod/subscriptions/desirelines-activity-rows-guarded-dlq-monitoring-prod",
+    )
