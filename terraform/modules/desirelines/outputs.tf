@@ -63,6 +63,23 @@ output "service_accounts" {
   }
 }
 
+output "runtime_service_account_names" {
+  description = "Static-key map of runtime service account resource names that deploy CI must actAs (excludes non-runtime accounts such as infisical_sync)"
+  value = merge(
+    {
+      dispatcher       = google_service_account.dispatcher.name
+      api_gateway      = google_service_account.api_gateway.name
+      postgres_writer  = google_service_account.postgres_writer.name
+      deletion_service = google_service_account.deletion_service.name
+      backfill         = google_service_account.backfill.name
+      scheduler        = google_service_account.scheduler.name
+    },
+    local.stage_guarded_analytics ? {
+      guarded_analytics_writer = google_service_account.guarded_analytics_writer[0].name
+    } : {},
+  )
+}
+
 # Cloud Run Service URLs (Go services + Python FastAPI services)
 output "cloud_run_urls" {
   description = "Cloud Run service URLs (stable, do not change on redeploy)"

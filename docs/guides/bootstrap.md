@@ -19,7 +19,7 @@ This guide shows how to bootstrap a complete desirelines environment (dev or pro
    - Install the CLI: `brew install infisical/tap/infisical`
    - Log in: `infisical login`
    - Populate secrets in `/backend/secrets` and config in `/backend/config` for your environment
-   - Configure GCP Secret Manager sync in Infisical dashboard
+   - After `terraform apply` creates `infisical-sync` and the `INFISICAL_*` secret containers, configure GCP Secret Manager sync in the Infisical dashboard
    - See [secrets.md](./secrets.md) for details
 
 4. **Sign in to Google Cloud** (manual):

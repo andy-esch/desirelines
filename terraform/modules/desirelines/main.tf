@@ -246,27 +246,53 @@ resource "google_service_account" "infisical_sync" {
   description  = "Service account for Infisical to sync secrets to GCP Secret Manager"
 }
 
-# Grant Infisical permission to manage secrets (list, create, update, delete)
-# Required "admin" role because Infisical needs to list secrets in the dashboard to link them.
-resource "google_project_iam_member" "infisical_secret_admin" {
+locals {
+  # Shared IAM condition restricting Infisical version/value access solely to
+  # INFISICAL_-prefixed secrets in this project number.
+  infisical_secret_iam_condition = "(resource.type == \"secretmanager.googleapis.com/Secret\" || resource.type == \"secretmanager.googleapis.com/SecretVersion\") && resource.name.startsWith(\"projects/${var.gcp_project_number}/secrets/INFISICAL_\")"
+}
+
+# Least-privilege Infisical sync IAM:
+# - Project-level viewer so Infisical can list secrets/locations in the dashboard
+#   without granting secretmanager.secrets.setIamPolicy or blanket payload access.
+# - Prefix-conditioned version manager and accessor scoped solely to INFISICAL_*
+#   secrets so Infisical can diff and publish new versions; Terraform owns secret
+#   container creation and IAM bindings.
+# - Read-only Service Usage viewer to verify enabled APIs on GCP App Connection setup.
+resource "google_project_iam_member" "infisical_secret_viewer" {
   project = var.gcp_project_id
-  role    = "roles/secretmanager.admin"
+  role    = "roles/secretmanager.viewer"
   member  = "serviceAccount:${google_service_account.infisical_sync.email}"
 }
 
-# Grant Infisical permission to check enabled APIs
-# Required for GCP App Connection setup in Infisical dashboard
-resource "google_project_iam_member" "infisical_service_usage_admin" {
+resource "google_project_iam_member" "infisical_secret_version_manager" {
   project = var.gcp_project_id
-  role    = "roles/serviceusage.serviceUsageAdmin"
+  role    = "roles/secretmanager.secretVersionManager"
   member  = "serviceAccount:${google_service_account.infisical_sync.email}"
+
+  condition {
+    title       = "infisical-managed-secret-versions"
+    description = "Manage versions only on INFISICAL_-prefixed secrets in this project."
+    expression  = local.infisical_secret_iam_condition
+  }
 }
 
-# Grant Service Account Token Creator to the Infisical service account on itself for impersonation
-resource "google_service_account_iam_member" "infisical_token_creator" {
-  service_account_id = google_service_account.infisical_sync.name
-  role               = "roles/iam.serviceAccountTokenCreator"
-  member             = "serviceAccount:${google_service_account.infisical_sync.email}"
+resource "google_project_iam_member" "infisical_secret_accessor" {
+  project = var.gcp_project_id
+  role    = "roles/secretmanager.secretAccessor"
+  member  = "serviceAccount:${google_service_account.infisical_sync.email}"
+
+  condition {
+    title       = "infisical-managed-secret-accessor"
+    description = "Read values only on INFISICAL_-prefixed secrets in this project during sync diffing."
+    expression  = local.infisical_secret_iam_condition
+  }
+}
+
+resource "google_project_iam_member" "infisical_service_usage_viewer" {
+  project = var.gcp_project_id
+  role    = "roles/serviceusage.serviceUsageViewer"
+  member  = "serviceAccount:${google_service_account.infisical_sync.email}"
 }
 
 # Allow Infisical Cloud US to impersonate the sync service account
@@ -416,6 +442,7 @@ resource "google_secret_manager_secret_iam_member" "dispatcher_webhook_tokens" {
     google_secret_manager_secret.strava_webhook_subscription_id.secret_id,
     google_secret_manager_secret.strava_webhook_callback_capability.secret_id
   ])
+  project   = var.gcp_project_id
   secret_id = each.value
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.dispatcher.email}"
@@ -427,6 +454,7 @@ resource "google_secret_manager_secret_iam_member" "dispatcher_api_tokens" {
     google_secret_manager_secret.strava_client_id.secret_id,
     google_secret_manager_secret.strava_client_secret.secret_id,
   ])
+  project   = var.gcp_project_id
   secret_id = each.value
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.dispatcher.email}"
