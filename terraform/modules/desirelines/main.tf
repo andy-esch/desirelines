@@ -744,22 +744,6 @@ resource "google_secret_manager_secret_iam_member" "deletion_service_postgres_lo
   member    = "serviceAccount:${google_service_account.deletion_service.email}"
 }
 
-# Deletion service access to the shared writer connection string, kept until no
-# revision or execution that mounts it can still start.
-resource "google_secret_manager_secret_iam_member" "deletion_service_postgres_access" {
-  count = var.activity_postgres_login_stage == "isolated" ? 0 : 1
-
-  project   = var.gcp_project_id
-  secret_id = google_secret_manager_secret.postgres_conn_writer.secret_id
-  role      = "roles/secretmanager.secretAccessor"
-  member    = "serviceAccount:${google_service_account.deletion_service.email}"
-}
-
-moved {
-  from = google_secret_manager_secret_iam_member.deletion_service_postgres_access
-  to   = google_secret_manager_secret_iam_member.deletion_service_postgres_access[0]
-}
-
 # Developer impersonation for deletion service
 resource "google_service_account_iam_member" "deletion_service_impersonation" {
   count              = var.developer_email != null ? 1 : 0
@@ -772,7 +756,7 @@ resource "google_service_account_iam_member" "deletion_service_impersonation" {
 # Backfill Job IAM
 # ==============================================================================
 # Backfill needs Firestore for ownership lookups and OAuth token rotation,
-# plus PG writer and Strava API secrets.
+# plus its own PostgreSQL login and Strava API secrets.
 
 # Backfill reads credentials and conditionally persists refreshed tokens.
 resource "google_project_iam_member" "backfill_firestore" {
@@ -787,22 +771,6 @@ resource "google_secret_manager_secret_iam_member" "backfill_postgres_login_acce
   secret_id = google_secret_manager_secret.postgres_conn_backfill.secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.backfill.email}"
-}
-
-# Backfill access to the shared writer connection string, kept until no
-# revision or execution that mounts it can still start.
-resource "google_secret_manager_secret_iam_member" "backfill_postgres_access" {
-  count = var.activity_postgres_login_stage == "isolated" ? 0 : 1
-
-  project   = var.gcp_project_id
-  secret_id = google_secret_manager_secret.postgres_conn_writer.secret_id
-  role      = "roles/secretmanager.secretAccessor"
-  member    = "serviceAccount:${google_service_account.backfill.email}"
-}
-
-moved {
-  from = google_secret_manager_secret_iam_member.backfill_postgres_access
-  to   = google_secret_manager_secret_iam_member.backfill_postgres_access[0]
 }
 
 # Backfill access to Strava API secrets (client_id, client_secret)

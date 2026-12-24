@@ -42,9 +42,9 @@ The keys in Infisical have the same prefixed names, because the sync copies them
 - `INFISICAL_POSTGRES_CONN_ADMIN`
 - `INFISICAL_POSTGRES_CONN_FLYWAY`
 - `INFISICAL_POSTGRES_CONN_APIGATEWAY`
-- `INFISICAL_POSTGRES_CONN_WRITER` (postgres-writer; also backfill and deletion-service until [their logins are split](./database-setup.md#activity-logins))
-- `INFISICAL_POSTGRES_CONN_BACKFILL`
-- `INFISICAL_POSTGRES_CONN_DELETION`
+- `INFISICAL_POSTGRES_CONN_WRITER` (postgres-writer only; see [activity logins](./database-setup.md#activity-logins))
+- `INFISICAL_POSTGRES_CONN_BACKFILL` (backfill job only)
+- `INFISICAL_POSTGRES_CONN_DELETION` (deletion-service only)
 - `INFISICAL_POSTGRES_CONN_READER`
 
 Value formats for the `INFISICAL_POSTGRES_CONN_*` secrets: [database-setup.md](./database-setup.md#5-store-credentials-in-infisical).

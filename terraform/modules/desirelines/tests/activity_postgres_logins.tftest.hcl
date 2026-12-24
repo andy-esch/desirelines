@@ -30,34 +30,8 @@ variables {
   }
 }
 
-run "shared_stage_prepares_access_without_switching" {
+run "each_workload_uses_its_own_login" {
   command = apply
-
-  assert {
-    condition = (
-      local.activity_postgres_secrets.backfill == "INFISICAL_POSTGRES_CONN_WRITER" &&
-      local.activity_postgres_secrets.deletion == "INFISICAL_POSTGRES_CONN_WRITER"
-    )
-    error_message = "The default stage must keep mounting the writer secret."
-  }
-
-  assert {
-    condition = (
-      google_secret_manager_secret_iam_member.backfill_postgres_login_access.secret_id == "INFISICAL_POSTGRES_CONN_BACKFILL" &&
-      google_secret_manager_secret_iam_member.backfill_postgres_login_access.member == "serviceAccount:${google_service_account.backfill.email}" &&
-      google_secret_manager_secret_iam_member.deletion_service_postgres_login_access.secret_id == "INFISICAL_POSTGRES_CONN_DELETION" &&
-      google_secret_manager_secret_iam_member.deletion_service_postgres_login_access.member == "serviceAccount:${google_service_account.deletion_service.email}"
-    )
-    error_message = "Each workload must be able to read its own secret before the switch."
-  }
-}
-
-run "dedicated_stage_switches_and_keeps_rollback" {
-  command = apply
-
-  variables {
-    activity_postgres_login_stage = "dedicated"
-  }
 
   assert {
     condition = (
@@ -73,38 +47,13 @@ run "dedicated_stage_switches_and_keeps_rollback" {
 
   assert {
     condition = (
-      length(google_secret_manager_secret_iam_member.backfill_postgres_access) == 1 &&
-      length(google_secret_manager_secret_iam_member.deletion_service_postgres_access) == 1
+      google_secret_manager_secret_iam_member.backfill_postgres_login_access.secret_id == "INFISICAL_POSTGRES_CONN_BACKFILL" &&
+      google_secret_manager_secret_iam_member.backfill_postgres_login_access.member == "serviceAccount:${google_service_account.backfill.email}" &&
+      google_secret_manager_secret_iam_member.deletion_service_postgres_login_access.secret_id == "INFISICAL_POSTGRES_CONN_DELETION" &&
+      google_secret_manager_secret_iam_member.deletion_service_postgres_login_access.member == "serviceAccount:${google_service_account.deletion_service.email}" &&
+      google_secret_manager_secret_iam_member.postgres_writer_postgres_access.secret_id == "INFISICAL_POSTGRES_CONN_WRITER" &&
+      google_secret_manager_secret_iam_member.postgres_writer_postgres_access.member == "serviceAccount:${google_service_account.postgres_writer.email}"
     )
-    error_message = "Writer-secret access must remain while older revisions can start."
+    error_message = "Each workload must be able to read its own secret."
   }
-}
-
-run "isolated_stage_revokes_shared_access" {
-  command = apply
-
-  variables {
-    activity_postgres_login_stage = "isolated"
-  }
-
-  assert {
-    condition = (
-      length(google_secret_manager_secret_iam_member.backfill_postgres_access) == 0 &&
-      length(google_secret_manager_secret_iam_member.deletion_service_postgres_access) == 0 &&
-      local.activity_postgres_secrets.backfill == "INFISICAL_POSTGRES_CONN_BACKFILL" &&
-      local.activity_postgres_secrets.deletion == "INFISICAL_POSTGRES_CONN_DELETION" &&
-      google_secret_manager_secret_iam_member.postgres_writer_postgres_access.secret_id == "INFISICAL_POSTGRES_CONN_WRITER"
-    )
-    error_message = "Only postgres-writer may keep writer-secret access."
-  }
-}
-
-run "unknown_stage_is_rejected" {
-  command = plan
-
-  variables {
-    activity_postgres_login_stage = "split"
-  }
-
-  expect_failures = [var.activity_postgres_login_stage]
 }

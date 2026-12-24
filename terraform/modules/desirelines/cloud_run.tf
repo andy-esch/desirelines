@@ -543,19 +543,6 @@ resource "google_cloud_run_v2_service" "postgres_writer" {
   ]
 }
 
-# The stravapipe image reads its connection string from the
-# INFISICAL_POSTGRES_CONN_WRITER mount path in every workload. Only the secret
-# behind that path changes with the stage, so any image works at any stage.
-locals {
-  activity_postgres_secrets = var.activity_postgres_login_stage == "shared" ? {
-    backfill = google_secret_manager_secret.postgres_conn_writer.secret_id
-    deletion = google_secret_manager_secret.postgres_conn_writer.secret_id
-    } : {
-    backfill = google_secret_manager_secret.postgres_conn_backfill.secret_id
-    deletion = google_secret_manager_secret.postgres_conn_deletion.secret_id
-  }
-}
-
 # ==============================================================================
 # Backfill - Cloud Run Job (Python batch job)
 # ==============================================================================
@@ -609,7 +596,8 @@ resource "google_cloud_run_v2_job" "backfill" {
         # ATHLETE_ID and BACKFILL_YEARS are set at execution time via:
         #   gcloud run jobs execute ... --set-env-vars ATHLETE_ID=12345,BACKFILL_YEARS=2024,2025
 
-        # Mount PostgreSQL secret (see activity_postgres_secrets for the path)
+        # Mount this workload's own PostgreSQL secret. The stravapipe image reads
+        # every workload's connection string from the writer secret's path.
         volume_mounts {
           name       = "infisical-postgres-conn-writer"
           mount_path = "/etc/secrets/INFISICAL_POSTGRES_CONN_WRITER"
@@ -628,7 +616,7 @@ resource "google_cloud_run_v2_job" "backfill" {
       volumes {
         name = "infisical-postgres-conn-writer"
         secret {
-          secret       = local.activity_postgres_secrets.backfill
+          secret       = google_secret_manager_secret.postgres_conn_backfill.secret_id
           default_mode = 292 # 0444
           items {
             version = "latest"
@@ -657,7 +645,6 @@ resource "google_cloud_run_v2_job" "backfill" {
   }
 
   depends_on = [
-    google_secret_manager_secret_iam_member.backfill_postgres_access,
     google_secret_manager_secret_iam_member.backfill_postgres_login_access,
     google_secret_manager_secret_iam_member.backfill_strava_api_secrets,
     google_project_iam_member.backfill_firestore,
@@ -755,7 +742,8 @@ resource "google_cloud_run_v2_service" "deletion_service" {
         timeout_seconds       = 3
       }
 
-      # Mount PostgreSQL secret (see activity_postgres_secrets for the path)
+      # Mount this workload's own PostgreSQL secret. The stravapipe image reads
+      # every workload's connection string from the writer secret's path.
       volume_mounts {
         name       = "infisical-postgres-conn-writer"
         mount_path = "/etc/secrets/INFISICAL_POSTGRES_CONN_WRITER"
@@ -765,7 +753,7 @@ resource "google_cloud_run_v2_service" "deletion_service" {
     volumes {
       name = "infisical-postgres-conn-writer"
       secret {
-        secret       = local.activity_postgres_secrets.deletion
+        secret       = google_secret_manager_secret.postgres_conn_deletion.secret_id
         default_mode = 292 # 0444 in octal (read-only)
         items {
           version = "latest"
@@ -784,7 +772,6 @@ resource "google_cloud_run_v2_service" "deletion_service" {
   }
 
   depends_on = [
-    google_secret_manager_secret_iam_member.deletion_service_postgres_access,
     google_secret_manager_secret_iam_member.deletion_service_postgres_login_access,
     google_project_iam_member.deletion_service_firestore,
   ]
