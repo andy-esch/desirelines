@@ -1,6 +1,7 @@
 """Firestore deletion tests against the emulator, including bootstrap races."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import os
 from unittest.mock import MagicMock, patch
 
@@ -8,7 +9,7 @@ from google.cloud.firestore_v1 import Client, Transaction, transactional
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import sessionmaker
 
 from stravapipe.adapters.firestore.activity_connection import (
     PENDING_DEAUTH_COLLECTION,
@@ -20,12 +21,15 @@ from stravapipe.adapters.firestore.activity_connection import (
     hold_connection_for_cleanup,
     verify_deletion_owner,
 )
+from stravapipe.adapters.postgres import SqlAlchemyUnitOfWork
 from stravapipe.application.deletion.bq_user_deletion_service import BQDeletionResult
 from stravapipe.cloudrun.deletion_service_app import (
     DeletionResult,
     _delete_all_stores,
+    _delete_connection,
     _DeletionDeps,
 )
+from stravapipe.domain.ownership import ActivityOwner
 from tests.integration.helpers import (
     activity_id_for,
     insert_mapped_activity,
@@ -376,9 +380,8 @@ def test_old_finalization_cannot_touch_a_replacement(client: Client) -> None:
     assert client.document("users/app-user/private/profile").get().exists
 
 
-def test_disconnect_hold_survives_rollback_and_committed_sql_retry(
-    client: Client,
-) -> None:
+@pytest.fixture
+def scoped_connection(client: Client):
     db_url = os.environ.get("POSTGRES_TEST_CONNECTION_STRING")
     if not db_url:
         if os.environ.get("CI") == "true":
@@ -386,43 +389,109 @@ def test_disconnect_hold_survives_rollback_and_committed_sql_retry(
         pytest.skip("disposable PostgreSQL required for cross-store recovery")
     assert make_url(db_url).host in {"localhost", "127.0.0.1"}
 
-    uid = subject = "999"  # The historical activity fixture uses this owner.
+    uid = subject = "999"  # The historical SQL activity fixture uses this owner.
     seed(client, uid, subject)
     generation = _generation(client, subject)
-    binding = {"uid": uid, "subject": subject, "generation": generation}
-    purge = text(
-        "SELECT desirelines.purge_activity_connection('strava', :subject, :uid, :generation)"
-    )
-    with migrated_database(db_url, 21) as engine, Session(engine) as session:
-        session.execute(
-            text("""
-            INSERT INTO desirelines.activity_connection_generations
-                (source, external_owner_id, user_id, generation)
-            VALUES ('strava', :subject, :uid, :generation)
-        """),
-            binding,
+    with migrated_database(db_url, 22) as engine:
+        with sessionmaker(engine).begin() as operator:
+            operator.execute(
+                text("""
+                    INSERT INTO desirelines.activity_connection_generations
+                        (source, external_owner_id, user_id, generation)
+                    VALUES ('strava', :subject, :uid, :generation)
+                """),
+                {"uid": uid, "subject": subject, "generation": generation},
+            )
+            insert_mapped_activity(operator, 55, 100)
+            operator.execute(
+                text("""
+                UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
+            """)
+            )
+        yield engine, ActivityOwner(uid, subject, generation)
+
+
+@pytest.mark.parametrize(
+    "failure_at",
+    ["before-sql-commit", "after-sql-commit", "bigquery", "firestore_docs"],
+)
+def test_scoped_cleanup_holds_claims_through_partial_failure(
+    client: Client, scoped_connection, failure_at: str
+) -> None:
+    engine, owner = scoped_connection
+    uid, subject = owner.uid, owner.subject
+    other = seed(client, "other-owner", "111")
+    lookup = client.document(f"provider_accounts/strava:{subject}")
+    connection = client.document(f"users/{uid}/connections/strava")
+    deps = _DeletionDeps(sessionmaker(engine), MagicMock(), client, None, None)
+
+    def purge_while_held(captured: ActivityOwner):
+        assert captured == owner
+        assert lookup.get().get("status") == "disconnected"
+        assert connection.get().get("status") == "disconnected"
+        return MagicMock(job_id="guarded-purge-fixture")
+
+    analytics = MagicMock(side_effect=purge_while_held)
+    commit = SqlAlchemyUnitOfWork.commit
+
+    def interrupt_sql(uow: SqlAlchemyUnitOfWork) -> None:
+        if failure_at == "after-sql-commit":
+            commit(uow)
+        raise RuntimeError("interrupted SQL purge")
+
+    result = DeletionResult(uid)
+    with ExitStack() as attempt:
+        if failure_at == "bigquery":
+            analytics.side_effect = TimeoutError("guarded purge result unavailable")
+        elif failure_at == "firestore_docs":
+            attempt.enter_context(
+                patch(
+                    "stravapipe.cloudrun.deletion_service_app.finalize_connection_cleanup",
+                    side_effect=RuntimeError(
+                        "finalization interrupted after the analytics commit"
+                    ),
+                )
+            )
+        else:
+            attempt.enter_context(
+                patch.object(SqlAlchemyUnitOfWork, "commit", interrupt_sql)
+            )
+        assert _delete_connection(result, deps, owner, analytics)
+
+    expected_store = "postgres" if failure_at.endswith("sql-commit") else failure_at
+    assert result.errors == [expected_store]
+    assert analytics.call_count == int(expected_store != "postgres")
+    assert lookup.get().get("status") == "disconnected"
+    assert connection.get().get("status") == "disconnected"
+    assert _generation(client, subject) == owner.generation
+    with engine.connect() as observer:
+        assert (activity_id_for(observer, 55) is not None) == (
+            failure_at == "before-sql-commit"
         )
-        insert_mapped_activity(session, 55, 100)
-        session.commit()
 
-        assert hold_connection_for_cleanup(client, uid, subject, generation=generation)
-        assert session.execute(purge, binding).scalar_one() == 1
-        session.rollback()  # The worker stops before committing the SQL purge.
-        assert activity_id_for(session, 55) is not None
+    analytics.side_effect = purge_while_held
+    retry = DeletionResult(uid)
+    assert _delete_connection(retry, deps, owner, analytics)
+    assert not retry.has_errors
+    for doc in (
+        lookup,
+        connection,
+        client.document(f"users/{uid}/private/strava_tokens"),
+        client.document(f"users/{uid}/private/profile"),
+    ):
+        assert not doc.get().exists
+    assert client.document(f"users/{uid}/config/v1").get().exists
+    assert client.document(f"allowlist/{uid}").get().exists
+    assert client.document("provider_accounts/strava:111").get().to_dict() == other
 
-        assert hold_connection_for_cleanup(client, uid, subject, generation=generation)
-        assert session.execute(purge, binding).scalar_one() == 1
-        session.commit()  # The worker loses the commit response and retries.
-
-        assert hold_connection_for_cleanup(client, uid, subject, generation=generation)
-        assert session.execute(purge, binding).scalar_one() == 0
-        assert activity_id_for(session, 55) is None
-        assert _generation(client, subject) == generation
-        for path in (
-            f"provider_accounts/strava:{subject}",
-            f"users/{uid}/connections/strava",
-        ):
-            assert client.document(path).get().get("status") == "disconnected"
+    analytics.reset_mock()
+    assert not _delete_connection(DeletionResult(uid), deps, owner, analytics)
+    replacement = seed(client, uid, subject)
+    with pytest.raises(ConnectionConflictError, match="connection generation"):
+        _delete_connection(DeletionResult(uid), deps, owner, analytics)
+    analytics.assert_not_called()
+    assert lookup.get().to_dict() == replacement
+    assert client.document(f"users/{uid}/private/strava_tokens").get().exists
 
 
 def test_v2_retry_orchestration_converges_against_real_firestore(

@@ -34,9 +34,9 @@ grants before rollout, including the
 ## Consumer behavior
 
 The [deletion consumer](../../packages/stravapipe/src/stravapipe/cloudrun/deletion_service_app.py)
-checks ownership before cleanup and again in the Firestore purge transaction.
-PostgreSQL and Firestore use the UID. BigQuery uses the Strava subject. Every
-store gets a cleanup attempt. Conflicts, invalid bindings and store failures
+checks ownership before legacy cleanup and again in the Firestore purge
+transaction. PostgreSQL and Firestore use the UID and BigQuery uses the Strava
+subject. Every store gets a cleanup attempt. Conflicts, invalid bindings and store failures
 retry and can reach the DLQ.
 
 The [BigQuery purge](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py)
@@ -74,7 +74,7 @@ guarded tables.
 
 ### Generation-aware delivery
 
-V2 requires a complete registry pair with the captured generation or a matching
+On the legacy cleanup path, V2 requires the captured registry pair or a matching
 retry receipt. The [Firestore purge](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py)
 saves that receipt with registry removal if another store fails. Completion
 clears the receipt. A delivery with neither registry record nor a receipt is
@@ -83,21 +83,22 @@ preserves the captured binding.
 
 ### Disconnect hold preparation
 
-The [staged hold](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py)
-marks both registry records `disconnected` in place after confirmed revocation.
-Their generation and claim keys stay reserved through cleanup. The current
-consumer retries deliveries targeting a held pair. A legacy receipt must finish
-through the existing flow before hold-based cleanup can start.
+The [deletion service](../../packages/stravapipe/src/stravapipe/config/deletion.py)
+defaults `ENABLE_CONNECTION_SCOPED_CLEANUP` to off. Scoped cleanup accepts
+only V2 and requires the PostgreSQL writer fence. The consumer holds
+the exact [Firestore pair](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py),
+purges that generation in PostgreSQL and guarded BigQuery, then releases the
+hold and removes the Strava profile and tokens. App admission and preferences
+survive. Failed or uncertain store commits keep the hold for retry.
+The [cross-store tests](../../packages/stravapipe/tests/firestore/test_registry_deletion.py)
+cover both commit boundaries and late replay after reconnect.
 
-The staged finalizer deletes the held pair, Strava tokens and Strava profile
-in one Firestore transaction after downstream cleanup succeeds. The
-[emulator tests](../../packages/stravapipe/tests/firestore/test_registry_deletion.py)
-cover retry and preservation of account admission and preferences.
-
-Before activating hold-based cleanup, meet the
-[PostgreSQL rollout gates](activity-ownership-fences.md#connection-generation-preparation),
-verify scoped PostgreSQL and analytics purges together, and drain legacy receipts
-and V1 deliveries. Keep the V2 cleanup boundary on rollback.
+Before activation, meet the [PostgreSQL rollout gates](activity-ownership-fences.md#connection-generation-preparation),
+drain legacy cleanup requests, receipts and V1 deliveries, and keep the scoped
+consumer and writer fence on rollback. Verify guarded analytics routing, bindings and table grants.
+Resolve all Strava-derived data on legacy surfaces, including the native CDC
+archive and Firebase Auth profile mirror, before a live disconnect can release
+its hold. Use disposable owners for the hosted retry and reconnect checks.
 
 ## Deployment and rollback
 

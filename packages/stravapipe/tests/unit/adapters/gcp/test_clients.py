@@ -5,6 +5,7 @@ from google.cloud.bigquery import ScalarQueryParameter
 import pytest
 
 from stravapipe.adapters.gcp._clients import BigQueryClientWrapper
+from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.exceptions import BigQueryError, StreamingBufferDMLError
 
 
@@ -20,6 +21,28 @@ class TestBigQueryClientWrapper:
         assert wrapper.project_id == "test-project"
         assert wrapper._client == mock_client_instance
         mock_client_class.assert_called_once_with(project="test-project")
+
+    @patch("stravapipe.adapters.gcp._clients.BigQueryClient")
+    def test_guarded_purge_targets_the_bound_generation_and_waits_for_commit(
+        self, mock_client_class
+    ):
+        client = mock_client_class.return_value
+        client.project = "desirelines-dev"
+        wrapper = BigQueryClientWrapper(project_id=client.project)
+        owner = ActivityOwner("app-owner", "222", "2026-12-23T00:00:00Z")
+
+        job = wrapper.purge_guarded_connection(owner, environment="dev")
+
+        query, kwargs = client.query.call_args
+        assert "`desirelines-dev.desirelines.activities_guarded`" in query[0]
+        assert {
+            param.name: param.value for param in kwargs["job_config"].query_parameters
+        } == {
+            "subject": 222,
+            "uid": owner.uid,
+            "generation": owner.generation,
+        }
+        job.result.assert_called_once_with(timeout=65, job_retry=None)
 
     @patch("stravapipe.adapters.gcp._clients.BigQueryClient")
     def test_execute_dml_query_streaming_buffer_raises_typed_error(

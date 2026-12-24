@@ -33,7 +33,7 @@
     },
     "activity_connection_generations": {
       "status": "staged_gap",
-      "mechanism": "V0021 scoped purge staged with per-login grants; live deletion does not call it",
+      "mechanism": "Connection-scoped consumer calls the V0021 purge with PostgreSQL write enforcement; staged off",
       "reason": "V0020 stores the app UID and exact connection generation for fencing and scoped cleanup."
     },
     "activity_connection_write_policy": {
@@ -66,17 +66,17 @@
     "activities_guarded": {
       "status": "staged_gap",
       "mechanism": "none (deletion SA table grants exclude guarded tables)",
-      "reason": "Staged guarded analytics replacement table; purge and writer cutover unwired."
+      "reason": "Staged connection-scoped consumer purges this table; live analytics cutover and purge grants are pending."
     },
     "activities_guarded_connections": {
       "status": "staged_gap",
       "mechanism": "none (owned by guarded-analytics-writer SA)",
-      "reason": "Staged connection-generation binding table; disconnect deactivation unwired."
+      "reason": "Staged consumer closes the captured binding in the same transaction as the guarded row purge."
     },
     "activities_guarded_order": {
       "status": "staged_gap",
       "mechanism": "none (owned by guarded-analytics-writer SA)",
-      "reason": "Staged per-activity ordering state; disconnect cleanup unwired."
+      "reason": "Staged consumer removes ordering state in the guarded connection purge."
     }
   },
   "firestore_collections": {
@@ -94,11 +94,11 @@
     },
     "connections": {
       "status": "staged_gap",
-      "reason": "users/{uid}/connections/strava deleted in current V2 flow; V2 disconnected hold staged in hold_connection_for_cleanup, not yet wired live."
+      "reason": "Legacy cleanup deletes the UID-scoped connection. The staged scoped path holds it until downstream purges commit."
     },
     "provider_accounts": {
       "status": "staged_gap",
-      "reason": "provider_accounts/strava:{subject} reverse lookup deleted in current V2 flow; V2 disconnected hold not yet wired live."
+      "reason": "Legacy cleanup deletes the subject lookup. The staged scoped path holds it with the UID-scoped connection."
     },
     "allowlist": {
       "status": "covered",
