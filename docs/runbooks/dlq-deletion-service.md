@@ -27,10 +27,23 @@ registry on delivery. Confirm cleanup across PostgreSQL, BigQuery and Firestore
 after replay. See [Python readiness failures](python-readiness-failing.md) if
 the service is unhealthy.
 
+## Recover a disconnect hold
+
+In [scoped cleanup mode](../guides/deauthorization-cleanup.md#disconnect-hold-preparation),
+a failed purge leaves both Firestore claims `disconnected`. Resolve the store
+failure and replay the original V2 event with its captured generation. After a
+BigQuery timeout, use the job ID from the deletion log to check the outcome.
+A lost finalization
+response can leave both claims absent. Confirm the purges before closing the alert.
+
+Leave conflicting claims or missing replay evidence for owner review. Keep the
+hold in place until the consumer can verify successful cleanup.
+
 ## Recover a pending cleanup receipt
 
-In the affected environment, open the `desirelines-user-configs` Firestore
-database and inspect `deauthorization_cleanup_pending`. Each document records
+With the legacy consumer serving in the affected environment, open the
+`desirelines-user-configs` Firestore database and inspect
+`deauthorization_cleanup_pending`. Each document records
 cleanup the consumer already started. Use the document ID as the UID and copy
 its `subject` and `generation`. Review the deletion logs and resolve the store
 failure. If the original message is still on the DLQ, use the replay above.

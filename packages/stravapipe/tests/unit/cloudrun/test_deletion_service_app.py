@@ -654,19 +654,43 @@ def scoped_mode(mock_deletion_config):
     return config
 
 
-def test_scoped_mode_checks_guarded_table_readiness(scoped_mode, client):
+@pytest.mark.parametrize("missing_table", [None, "activities_guarded_connections"])
+def test_scoped_mode_checks_all_purge_tables(scoped_mode, client, missing_table):
     from stravapipe.cloudrun.deletion_service_app import app
 
-    response = client.get("/ready")
-    assert response.status_code == 200
-    app.state.bq_client.get_table.assert_called_once_with(
-        "desirelines.activities_guarded"
-    )
+    table_names = {
+        "activities_guarded",
+        "activities_guarded_connections",
+        "activities_guarded_order",
+    }
+
+    def get_table(table_id):
+        if table_id == f"desirelines.{missing_table}":
+            raise RuntimeError(f"{table_id} is unavailable")
+
+    probe = app.state.bq_client.get_table
+    probe.side_effect = get_table
+
+    with patch("stravapipe.shared.readiness.DEFAULT_READINESS_RETRY_BACKOFF", 0):
+        response = client.get("/ready")
+
+    assert {call.args[0] for call in probe.call_args_list} == {
+        f"desirelines.{name}" for name in table_names
+    }
+    assert response.status_code == (503 if missing_table else 200)
+    assert response.json()["components"] == {
+        "firestore": "healthy",
+        **{
+            name: "unhealthy" if name == missing_table else "healthy"
+            for name in table_names
+        },
+    }
 
 
-def test_scoped_mode_rejects_wrong_analytics_dataset(scoped_mode):
+@pytest.mark.parametrize("setting", ["project_id", "bq_dataset"])
+def test_scoped_mode_rejects_unreviewed_analytics_target(scoped_mode, setting):
     from stravapipe.cloudrun.deletion_service_app import _configure_guarded_cleanup
 
-    scoped_mode.bq_dataset = "wrong_dataset"
+    setattr(scoped_mode, setting, "wrong_target")
     with pytest.raises(ValueError, match="guarded analytics target"):
         _configure_guarded_cleanup(scoped_mode, MagicMock())

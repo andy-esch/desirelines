@@ -31,7 +31,9 @@ class TestBigQueryClientWrapper:
         wrapper = BigQueryClientWrapper(project_id=client.project)
         owner = ActivityOwner("app-owner", "222", "2026-12-23T00:00:00Z")
 
-        job = wrapper.purge_guarded_connection(owner, environment="dev")
+        job = client.query.return_value
+        job.job_id = "guarded-purge"
+        assert wrapper.purge_guarded_connection(owner, environment="dev") == job.job_id
 
         query, kwargs = client.query.call_args
         assert "`desirelines-dev.desirelines.activities_guarded`" in query[0]

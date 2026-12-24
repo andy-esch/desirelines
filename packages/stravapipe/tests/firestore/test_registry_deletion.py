@@ -389,8 +389,9 @@ def scoped_connection(client: Client):
         pytest.skip("disposable PostgreSQL required for cross-store recovery")
     assert make_url(db_url).host in {"localhost", "127.0.0.1"}
 
-    uid = subject = "999"  # The historical SQL activity fixture uses this owner.
+    uid, subject = "app-user", "999"
     seed(client, uid, subject)
+    client.document(f"users/{uid}/profile/v1").set({"canary": "app-profile"})
     generation = _generation(client, subject)
     with migrated_database(db_url, 22) as engine:
         with sessionmaker(engine).begin() as operator:
@@ -402,34 +403,54 @@ def scoped_connection(client: Client):
                 """),
                 {"uid": uid, "subject": subject, "generation": generation},
             )
-            insert_mapped_activity(operator, 55, 100)
+            insert_mapped_activity(operator, 55, 100, uid=uid, subject=subject)
+            insert_mapped_activity(operator, 56, 100, uid=subject, subject="111")
             operator.execute(
                 text("""
                 UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
             """)
             )
-        yield engine, ActivityOwner(uid, subject, generation)
+        deps = _DeletionDeps(sessionmaker(engine), MagicMock(), client, None, None)
+        yield engine, ActivityOwner(uid, subject, generation), deps
+
+
+def assert_scoped_cleanup_finalized(client: Client, owner: ActivityOwner) -> None:
+    user = f"users/{owner.uid}"
+    for path in (
+        f"provider_accounts/strava:{owner.subject}",
+        f"{user}/connections/strava",
+        f"{user}/private/strava_tokens",
+        f"{user}/private/profile",
+    ):
+        assert not client.document(path).get().exists
+    assert client.document(f"{user}/config/v1").get().get("canary") == "config"
+    assert client.document(f"allowlist/{owner.uid}").get().exists
+    assert client.document(f"{user}/profile/v1").get().get("canary") == "app-profile"
 
 
 @pytest.mark.parametrize(
-    "failure_at",
-    ["before-sql-commit", "after-sql-commit", "bigquery", "firestore_docs"],
+    ("failure_at", "failed_store"),
+    [
+        ("before-sql-commit", "postgres"),
+        ("after-sql-commit", "postgres"),
+        ("bigquery", "bigquery"),
+        ("before-firestore-commit", "firestore_docs"),
+    ],
 )
 def test_scoped_cleanup_holds_claims_through_partial_failure(
-    client: Client, scoped_connection, failure_at: str
+    client: Client, scoped_connection, failure_at: str, failed_store: str
 ) -> None:
-    engine, owner = scoped_connection
+    engine, owner, deps = scoped_connection
     uid, subject = owner.uid, owner.subject
-    other = seed(client, "other-owner", "111")
+    other = seed(client, subject, "111")  # An unrelated UID equals the Strava subject.
     lookup = client.document(f"provider_accounts/strava:{subject}")
     connection = client.document(f"users/{uid}/connections/strava")
-    deps = _DeletionDeps(sessionmaker(engine), MagicMock(), client, None, None)
 
-    def purge_while_held(captured: ActivityOwner):
+    def purge_while_held(captured: ActivityOwner) -> str:
         assert captured == owner
         assert lookup.get().get("status") == "disconnected"
         assert connection.get().get("status") == "disconnected"
-        return MagicMock(job_id="guarded-purge-fixture")
+        return "guarded-purge-fixture"
 
     analytics = MagicMock(side_effect=purge_while_held)
     commit = SqlAlchemyUnitOfWork.commit
@@ -441,15 +462,13 @@ def test_scoped_cleanup_holds_claims_through_partial_failure(
 
     result = DeletionResult(uid)
     with ExitStack() as attempt:
-        if failure_at == "bigquery":
+        if failed_store == "bigquery":
             analytics.side_effect = TimeoutError("guarded purge result unavailable")
-        elif failure_at == "firestore_docs":
+        elif failed_store == "firestore_docs":
             attempt.enter_context(
                 patch(
                     "stravapipe.cloudrun.deletion_service_app.finalize_connection_cleanup",
-                    side_effect=RuntimeError(
-                        "finalization interrupted after the analytics commit"
-                    ),
+                    side_effect=RuntimeError("interrupted Firestore finalization"),
                 )
             )
         else:
@@ -458,9 +477,8 @@ def test_scoped_cleanup_holds_claims_through_partial_failure(
             )
         assert _delete_connection(result, deps, owner, analytics)
 
-    expected_store = "postgres" if failure_at.endswith("sql-commit") else failure_at
-    assert result.errors == [expected_store]
-    assert analytics.call_count == int(expected_store != "postgres")
+    assert result.errors == [failed_store]
+    assert analytics.call_count == int(failed_store != "postgres")
     assert lookup.get().get("status") == "disconnected"
     assert connection.get().get("status") == "disconnected"
     assert _generation(client, subject) == owner.generation
@@ -469,19 +487,16 @@ def test_scoped_cleanup_holds_claims_through_partial_failure(
             failure_at == "before-sql-commit"
         )
 
+    analytics.reset_mock()
     analytics.side_effect = purge_while_held
     retry = DeletionResult(uid)
     assert _delete_connection(retry, deps, owner, analytics)
+    analytics.assert_called_once_with(owner)
     assert not retry.has_errors
-    for doc in (
-        lookup,
-        connection,
-        client.document(f"users/{uid}/private/strava_tokens"),
-        client.document(f"users/{uid}/private/profile"),
-    ):
-        assert not doc.get().exists
-    assert client.document(f"users/{uid}/config/v1").get().exists
-    assert client.document(f"allowlist/{uid}").get().exists
+    with engine.connect() as observer:
+        assert activity_id_for(observer, 55) is None
+        assert activity_id_for(observer, 56) is not None
+    assert_scoped_cleanup_finalized(client, owner)
     assert client.document("provider_accounts/strava:111").get().to_dict() == other
 
     analytics.reset_mock()
@@ -492,6 +507,33 @@ def test_scoped_cleanup_holds_claims_through_partial_failure(
     analytics.assert_not_called()
     assert lookup.get().to_dict() == replacement
     assert client.document(f"users/{uid}/private/strava_tokens").get().exists
+
+
+def test_scoped_retry_skips_after_finalization_commits_without_a_response(
+    client: Client, scoped_connection
+) -> None:
+    engine, owner, deps = scoped_connection
+    analytics = MagicMock(return_value="guarded-purge-fixture")
+
+    def lose_commit_response(
+        client: Client, uid: str, subject: str, *, generation: str
+    ):
+        assert finalize_connection_cleanup(client, uid, subject, generation=generation)
+        raise RuntimeError("lost Firestore commit response")
+
+    result = DeletionResult(owner.uid)
+    with patch(
+        "stravapipe.cloudrun.deletion_service_app.finalize_connection_cleanup",
+        side_effect=lose_commit_response,
+    ):
+        assert _delete_connection(result, deps, owner, analytics)
+    assert result.errors == ["firestore_docs"]
+    with engine.connect() as observer:
+        assert activity_id_for(observer, 55) is None
+    assert_scoped_cleanup_finalized(client, owner)
+
+    assert not _delete_connection(DeletionResult(owner.uid), deps, owner, analytics)
+    analytics.assert_called_once_with(owner)
 
 
 def test_v2_retry_orchestration_converges_against_real_firestore(

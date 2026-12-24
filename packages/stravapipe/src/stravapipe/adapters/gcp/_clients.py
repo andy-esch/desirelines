@@ -3,7 +3,7 @@ from typing import Any
 
 from google.api_core.exceptions import BadRequest
 from google.cloud.bigquery import Client as BigQueryClient
-from google.cloud.bigquery import QueryJob, QueryJobConfig, ScalarQueryParameter
+from google.cloud.bigquery import QueryJobConfig, ScalarQueryParameter
 
 from stravapipe.adapters.gcp.guarded_analytics import purge_guarded_connection
 from stravapipe.domain.ownership import ActivityOwner
@@ -30,9 +30,10 @@ class BigQueryClientWrapper:
 
     def purge_guarded_connection(
         self, owner: ActivityOwner, *, environment: str
-    ) -> QueryJob:
-        """Run the guarded purge against this client's reviewed project."""
-        return purge_guarded_connection(self._client, owner, environment=environment)
+    ) -> str:
+        """Return the guarded purge's BigQuery job ID after its commit."""
+        job = purge_guarded_connection(self._client, owner, environment=environment)
+        return str(job.job_id)
 
     def execute_dml_query(
         self,

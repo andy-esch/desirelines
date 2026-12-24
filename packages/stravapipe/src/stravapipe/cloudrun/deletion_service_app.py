@@ -3,14 +3,13 @@
 See docs/guides/deauthorization-cleanup.md for scope, retries and rollout.
 """
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from google.cloud.bigquery import QueryJob
 from google.cloud.firestore_v1 import Client as FirestoreClient
 from opentelemetry.metrics import Histogram
 from opentelemetry.trace import Tracer, get_current_span
@@ -28,7 +27,11 @@ from stravapipe.adapters.firestore.activity_connection import (
     verify_deletion_owner,
 )
 from stravapipe.adapters.gcp import BigQueryClientWrapper
-from stravapipe.adapters.gcp.guarded_analytics import ACTIVITY_TABLE, DATASET, PROJECTS
+from stravapipe.adapters.gcp.guarded_analytics import (
+    DATASET,
+    GUARDED_TABLE_NAMES,
+    PROJECTS,
+)
 from stravapipe.adapters.postgres import SqlAlchemyUnitOfWork
 from stravapipe.adapters.postgres._unit_of_work import create_session_factory
 from stravapipe.application.deletion import LIVE_ACTIVITIES_TABLE, BQUserDeletionService
@@ -164,7 +167,7 @@ def _delete_connection(
     result: DeletionResult,
     deps: _DeletionDeps,
     owner: ActivityOwner,
-    purge_guarded_analytics: Callable[[ActivityOwner], QueryJob],
+    purge_guarded_analytics: Callable[[ActivityOwner], str],
 ) -> bool:
     """Keep the exact registry claim held until the downstream purges commit."""
     generation = owner.generation
@@ -178,6 +181,8 @@ def _delete_connection(
     ):
         return False
 
+    get_current_span().set_attribute("desirelines.user_id", owner.uid)
+
     def purge_postgres() -> None:
         # This UoW uses the deletion login. It closes the binding via the
         # scoped SQL function rather than acquiring the ingestion write guard.
@@ -187,8 +192,8 @@ def _delete_connection(
         result.pg_deleted = deleted
 
     def purge_analytics() -> None:
-        job = purge_guarded_analytics(owner)
-        logger.info("Guarded analytics cleanup committed", extra={"job_id": job.job_id})
+        job_id = purge_guarded_analytics(owner)
+        logger.info("Guarded analytics cleanup committed", extra={"job_id": job_id})
 
     def finalize_hold() -> None:
         if finalize_connection_cleanup(
@@ -247,7 +252,7 @@ def _captured_owner(req: PubSubRequestContext) -> tuple[str, str, str | None]:
 
 def _configure_guarded_cleanup(
     config: DeletionServiceConfig, client: BigQueryClientWrapper
-) -> Callable[[ActivityOwner], QueryJob] | None:
+) -> Callable[[ActivityOwner], str] | None:
     if not config.enable_connection_scoped_cleanup:
         return None
     environment = next(
@@ -338,20 +343,17 @@ async def ready(request: Request) -> JSONResponse:
     bq_client = request.app.state.bq_client
     # A purged table rather than the dataset: the service's BigQuery grants may
     # be table-scoped (see check_bigquery).
-    table = (
-        ACTIVITY_TABLE
-        if request.app.state.purge_guarded_analytics is not None
-        else LIVE_ACTIVITIES_TABLE
-    )
-    table_id = f"{request.app.state.bq_dataset}.{table}"
-    firestore_client = request.app.state.firestore_client
-    checks = await run_checks(
-        {
-            "bigquery": lambda: check_bigquery(bq_client, table_id),
-            "firestore": lambda: check_firestore(firestore_client),
-        },
-        timeout=request.app.state.readiness_timeout,
-    )
+    dataset = request.app.state.bq_dataset
+    if request.app.state.purge_guarded_analytics is None:
+        bigquery_probes = {"bigquery": LIVE_ACTIVITIES_TABLE}
+    else:
+        bigquery_probes = {table: table for table in GUARDED_TABLE_NAMES}
+    probes: dict[str, Callable[[], Awaitable[None]]] = {
+        name: partial(check_bigquery, bq_client, f"{dataset}.{table}")
+        for name, table in bigquery_probes.items()
+    }
+    probes["firestore"] = partial(check_firestore, request.app.state.firestore_client)
+    checks = await run_checks(probes, timeout=request.app.state.readiness_timeout)
     return build_ready_response(checks)
 
 
@@ -409,6 +411,7 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                     deps.firestore_client, user_id, subject, generation=generation
                 )
                 if authorized:
+                    get_current_span().set_attribute("desirelines.user_id", user_id)
                     _delete_all_stores(
                         result,
                         deps,
@@ -418,7 +421,7 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                         generation,
                     )
             if not authorized:
-                logger.info("No registry pair or retry receipt for deauthorization")
+                logger.info("No matching ownership record for deauthorization")
                 return UserDeletionResponse(
                     status=ResponseStatus.SKIPPED,
                     correlation_id=correlation_id,
@@ -428,8 +431,6 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                     bq_staging_deleted=0,
                     bq_live_deleted=0,
                 )
-
-            get_current_span().set_attribute("desirelines.user_id", user_id)
 
             # Record metric
             if request.app.state.deletion_counter:
@@ -451,19 +452,22 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                     detail=f"Partial deletion failure: {result.errors}",
                 )
 
+            cleanup_details = {
+                "cleanup_scope": "connection",
+                "pg_deleted": result.pg_deleted,
+            }
+            if purge_guarded_analytics is None:
+                cleanup_details.update(
+                    cleanup_scope="legacy_account",
+                    bq_activities_deleted=result.bq_activities_deleted,
+                    bq_staging_deleted=result.bq_staging_deleted,
+                    bq_live_deleted=result.bq_live_deleted,
+                    firestore_docs_deleted=result.firestore_user_docs_deleted,
+                )
             logger.info(
                 "Deauthorization cleanup complete for user %s",
                 user_id,
-                extra={
-                    "cleanup_scope": "connection"
-                    if purge_guarded_analytics is not None
-                    else "legacy_account",
-                    "pg_deleted": result.pg_deleted,
-                    "bq_activities_deleted": result.bq_activities_deleted,
-                    "bq_staging_deleted": result.bq_staging_deleted,
-                    "bq_live_deleted": result.bq_live_deleted,
-                    "firestore_docs_deleted": result.firestore_user_docs_deleted,
-                },
+                extra=cleanup_details,
             )
 
             return UserDeletionResponse(
