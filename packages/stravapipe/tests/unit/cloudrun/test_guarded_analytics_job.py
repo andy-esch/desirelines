@@ -268,13 +268,13 @@ def test_holds_only_the_rejected_activity(queue: MagicMock) -> None:
     assert queue.acked == ["a", "c"]
 
 
-def test_stops_pulling_when_a_whole_batch_is_held(queue: MagicMock) -> None:
-    queue.batches = [[delivery(1, "a"), delivery(2, "b")], [delivery(3, "c")]]
-    queue.bad = {1, 2, 3}
-    with pytest.raises(RuntimeError, match="Held 2 guarded analytics deliveries"):
+def test_a_fully_held_batch_does_not_block_later_rows(queue: MagicMock) -> None:
+    """Pub/Sub may return one message per pull, so a batch can be one bad row."""
+    queue.batches = [[delivery(2, "bad")], [delivery(1, "good")]]
+    queue.bad = {2}
+    with pytest.raises(RuntimeError, match="Held 1 guarded analytics deliveries"):
         job.main([])
-    assert len(queue.batches) == 1
-    assert queue.acked == []
+    assert queue.acked == ["good"]
 
 
 def test_other_bigquery_errors_stop_the_run(

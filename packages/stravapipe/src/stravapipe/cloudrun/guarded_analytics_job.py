@@ -119,12 +119,7 @@ def _drain(session: AuthorizedSession, writer: GuardedWriter) -> None:
             logger.warning(
                 "Batch rejected; writing each activity separately: %s", error
             )
-            held_now = _write_separately(writer, messages, stop_at)
-            held += held_now
-            if held_now == len(messages):
-                # Nothing got through. Don't use up the rest of the queue's
-                # delivery attempts on what may be a fault in the writer.
-                break
+            held += _write_separately(writer, messages, stop_at)
         else:
             logger.info(
                 "Committed and acknowledged %d guarded analytics deliveries in BigQuery job %s",
