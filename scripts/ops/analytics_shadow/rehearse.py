@@ -1,5 +1,6 @@
 """Exercise the guarded dev writer with the dispatcher's real Protobuf publisher."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -290,9 +291,22 @@ def expect_purge_rejected(fixture: Fixture, owner: ActivityOwner) -> None:
         raise RuntimeError("Purge accepted an outdated or ambiguous binding")
 
 
+def verify_overlapping_purges(fixture: Fixture, owner: ActivityOwner) -> None:
+    """A retry can start while a timed-out purge is still running."""
+    with ThreadPoolExecutor() as pool:
+        purges = [pool.submit(fixture.purge, owner) for _ in range(2)]
+    errors = [error for purge in purges if (error := purge.exception())]
+    check(len(errors) < len(purges), "at least one overlapping purge commits")
+    check(
+        all(isinstance(error, BadRequest) for error in errors),
+        "BigQuery rejects an overlapping purge it cannot serialize",
+    )
+
+
 def verify_reconnect(fixture: Fixture, other: dict[str, Any]) -> None:
     worker = fixture.worker
     revoked = ActivityOwner(f"fixture-{A}", str(A), OLD)
+    verify_overlapping_purges(fixture, revoked)
     for label in ("generation purge", "same-generation purge retry"):
         purge = fixture.purge(revoked)
         print(f"{label}: {purge.job_id}", flush=True)

@@ -112,9 +112,10 @@ resource "google_pubsub_subscription" "deletion_service" {
     maximum_backoff = "600s"
   }
 
-  # Allow time for Cloud Run's 60s HTTP response deadline and network overhead.
-  # A timed-out request can still have cleanup work in flight.
-  ack_deadline_seconds = 120
+  # Cover a cold start, which can exceed two minutes, and then Cloud Run's 300s
+  # limit, so Pub/Sub doesn't redeliver while a request is still working. A failed
+  # request returns an error and is retried without waiting for this deadline.
+  ack_deadline_seconds = 600
 
   # Retain messages for 7 days (matches topic retention)
   message_retention_duration = "604800s"

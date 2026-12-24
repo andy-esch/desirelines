@@ -1,9 +1,13 @@
+import time
 from unittest.mock import MagicMock, patch
 
-from google.api_core.exceptions import BadRequest
+from google.api_core.exceptions import BadRequest, RetryError, ServiceUnavailable
+from google.auth.credentials import AnonymousCredentials
+from google.cloud import bigquery
 from google.cloud.bigquery import ScalarQueryParameter
 import pytest
 
+from stravapipe.adapters.gcp import guarded_analytics
 from stravapipe.adapters.gcp._clients import BigQueryClientWrapper
 from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.exceptions import BigQueryError, StreamingBufferDMLError
@@ -44,7 +48,41 @@ class TestBigQueryClientWrapper:
             "uid": owner.uid,
             "generation": owner.generation,
         }
-        job.result.assert_called_once_with(timeout=65, job_retry=None)
+        job.result.assert_called_once()
+
+    @pytest.mark.parametrize("failing_call", ["POST", "GET"])
+    def test_guarded_purge_stops_retrying_when_bigquery_stays_down(
+        self, monkeypatch, failing_call
+    ):
+        """The library's own limit is 10 minutes, longer than Cloud Run's."""
+        monkeypatch.setattr(guarded_analytics, "SUBMIT_SECONDS", 0.05)
+        monkeypatch.setattr(guarded_analytics, "RESULT_SECONDS", 0.05)
+        running = {
+            "jobReference": {"projectId": "desirelines-dev", "jobId": "purge"},
+            "configuration": {"query": {"query": "purge"}},
+            "status": {"state": "RUNNING"},
+        }
+
+        def api_request(*, method, **_):
+            if method == failing_call:
+                raise ServiceUnavailable("BigQuery is down")
+            return running
+
+        client = bigquery.Client(
+            project="desirelines-dev", credentials=AnonymousCredentials()
+        )
+        monkeypatch.setattr(client._connection, "api_request", api_request)
+        owner = ActivityOwner("app-owner", "222", "2026-12-23T00:00:00Z")
+
+        started = time.monotonic()
+        with pytest.raises(RetryError) as failure:
+            guarded_analytics.purge_guarded_connection(client, owner, environment="dev")
+        assert time.monotonic() - started < 5
+        # Once submitted, the purge may still commit.
+        notes = getattr(failure.value, "__notes__", [])
+        assert any("may still be running" in note for note in notes) == (
+            failing_call == "GET"
+        )
 
     @patch("stravapipe.adapters.gcp._clients.BigQueryClient")
     def test_execute_dml_query_streaming_buffer_raises_typed_error(

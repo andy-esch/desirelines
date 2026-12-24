@@ -1,5 +1,5 @@
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 from google.cloud import bigquery
 from ops.analytics_shadow.rehearse import (
@@ -71,7 +71,9 @@ def test_purge_binds_the_captured_generation_on_the_guarded_tables(
         bigquery.ScalarQueryParameter("uid", "STRING", "app-uid"),
         bigquery.ScalarQueryParameter("generation", "STRING", OLD),
     ]
-    db.query.return_value.result.assert_called_once_with(timeout=65, job_retry=None)
+    db.query.return_value.result.assert_called_once_with(
+        retry=ANY, timeout=65, job_retry=None
+    )
 
 
 @pytest.mark.parametrize(
