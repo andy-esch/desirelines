@@ -82,24 +82,49 @@ reports counts without ever displaying the capability.
 
 ### Known exception: the Cloud Run platform trace span
 
-Every request produces two spans. The application's own span is redacted
+Every sampled request produces two spans. The application's own span is redacted
 (`GET /webhook/[redacted]`, `url.path = /webhook/[redacted]`). Its parent is
-emitted by the Google Front End before the container is invoked, is named with
-the raw path, and carries the full URL — capability and `hub.verify_token` — in
-its `/http/url` label. Cloud Logging exclusions do not apply to Cloud Trace, and
-no application change can suppress a span that exists before the application
-runs.
+emitted by the Google Front End before the container is invoked (automatically
+sampled up to 0.1 req/s per instance), is named with the raw path, and carries
+the full URL — both the callback capability and `hub.verify_token` on
+verification GETs — in its `/http/url` label.
 
-This is accepted rather than fixed, and is tracked separately. Treat exactly one
-such parent span per request as expected. **Anything else** — the capability in
-the application's own span, in any log stream, or in a metric label — is a real
-regression and must stop the gate. The gate script encodes this distinction:
+Google Cloud Run v2 provides no knob to disable platform tracing or scrub
+`/http/url`, and Cloud Trace retains spans for a fixed 30 days with no
+exclusion filter or per-trace deletion API. Cloud Logging exclusions do not
+apply to Cloud Trace, and no application change can suppress a span that exists
+before the container runs.
+
+**Compensating controls and residual risk:**
+
+- Cloud Trace is readable only by authenticated GCP principals, so the external
+  probing threat that the callback capability and `hub.verify_token` defend
+  against remains closed.
+- The [GitHub Actions WIF module](../../terraform/modules/github-actions-wif/main.tf)
+  excludes primitive `roles/viewer` (`cloudtrace.traces.get`) from default
+  deploy roles and rejects primitive roles in `additional_project_roles`,
+  granting scoped service-specific viewer roles instead. Keep Cloud Trace read
+  permissions (`cloudtrace.traces.get` and `cloudtrace.traces.list`, which can
+  return `ROOTSPAN`/`COMPLETE` views) limited to principals already trusted with
+  secret access.
+- **Expiry condition:** This exception expires when Strava supports signed
+  webhooks (retiring URL-borne capability and `hub.verify_token` credentials)
+  or when Google Cloud adds platform-trace suppression or Cloud Trace exclusion
+  filters.
+- **Revisit trigger:** Re-evaluate immediately if any new non-admin principal
+  is granted `cloudtrace.traces.get` or `cloudtrace.traces.list`, if an
+  external Cloud Trace export is enabled, or on any suspected CI/IAM
+  compromise (which requires rotating both the callback capability and
+  `hub.verify_token`).
+
+Treat at most one such platform parent span per sampled request as expected.
+**Anything else** — the capability or verify token in the application's own
+span, in any log stream, or in a metric label — is a real regression and must
+stop the gate. The gate script encodes this distinction:
 `ACCEPT_PLATFORM_TRACE_RISK=1` downgrades the platform-span finding to a warning
 and leaves every other assertion hard-failing.
 
-Do not use the real callback capability until this gate passes. Application-side
-redaction cannot alter the request URL that the Cloud Run platform observed
-before handing the request to the container.
+Do not use the real callback capability until this gate passes.
 
 ## Development activation rehearsal
 

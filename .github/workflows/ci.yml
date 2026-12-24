@@ -818,8 +818,9 @@ jobs:
           done
 
       - name: Test module rollout contract without cloud credentials
-        working-directory: terraform/modules/desirelines
-        run: terraform test
+        run: |
+          terraform -chdir=terraform/modules/desirelines test
+          terraform -chdir=terraform/modules/github-actions-wif test
 
       - name: Test activity table lifecycle without cloud access
         run: python3 scripts/ci/activity_table_lifecycle.py

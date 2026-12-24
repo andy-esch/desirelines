@@ -23,6 +23,16 @@ locals {
 
   # Use created pool name or provided existing pool name
   pool_name = var.create_pool ? google_iam_workload_identity_pool.github_actions[0].name : var.workload_identity_pool_name
+
+  # Scoped read-only roles replacing primitive `roles/viewer` (which includes
+  # `cloudtrace.traces.get` and exposes Cloud Run platform trace spans carrying
+  # webhook URL credentials).
+  default_read_roles = toset([
+    "roles/datastore.viewer",
+    "roles/firebaserules.viewer",
+    "roles/iam.workloadIdentityPoolViewer",
+    "roles/serviceusage.serviceUsageViewer",
+  ])
 }
 
 # ==============================================================================
@@ -119,12 +129,13 @@ resource "google_project_iam_member" "service_account_user" {
   member  = "serviceAccount:${google_service_account.github_actions_deploy.email}"
 }
 
-# Viewer - Read-only access to verify deployments
-resource "google_project_iam_member" "viewer" {
-  count   = var.grant_default_roles ? 1 : 0
-  project = var.project_id
-  role    = "roles/viewer"
-  member  = "serviceAccount:${google_service_account.github_actions_deploy.email}"
+# Scoped read-only roles for deploy verification and Terraform refresh
+# (replaces primitive `roles/viewer`, which grants `cloudtrace.traces.get`).
+resource "google_project_iam_member" "default_read_roles" {
+  for_each = var.grant_default_roles ? local.default_read_roles : toset([])
+  project  = var.project_id
+  role     = each.value
+  member   = "serviceAccount:${google_service_account.github_actions_deploy.email}"
 }
 
 # Firebase Hosting Admin - Deploy web frontend to Firebase Hosting
