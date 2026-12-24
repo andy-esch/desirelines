@@ -16,6 +16,11 @@ from stravapipe.types.generated.bq_activity_rows_pb2 import ActivityRow
 PROJECTS = {"dev": "desirelines-dev", "prod": "desirelines-prod"}
 DATASET = "desirelines"
 ACTIVITY_TABLE = "activities_guarded"
+GUARDED_TABLE_NAMES = (
+    ACTIVITY_TABLE,
+    "activities_guarded_connections",
+    "activities_guarded_order",
+)
 SEQUENCE = re.compile(r"[0-9A-F]{16}/[0-9A-F]{16}")
 QueryParameters = tuple[
     bigquery.ArrayQueryParameter | bigquery.ScalarQueryParameter, ...
@@ -30,11 +35,7 @@ def _guarded_tables(
         raise ValueError("BigQuery project does not match the guarded analytics target")
     if scratch_suffix is None:
         dataset = f"{project}.{DATASET}"
-        activity, connections, order = (
-            ACTIVITY_TABLE,
-            "activities_guarded_connections",
-            "activities_guarded_order",
-        )
+        activity, connections, order = GUARDED_TABLE_NAMES
     else:
         if environment != "dev" or not re.fullmatch(r"[0-9a-f]{12}", scratch_suffix):
             raise ValueError("scratch mode requires a disposable dev suffix")

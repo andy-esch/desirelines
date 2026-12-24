@@ -1,7 +1,7 @@
 """PostgreSQL repository port for activity data.
 
 Defines the contract for PostgreSQL-backed activity repository.
-Only includes the methods the postgres writer service and the backfill job use.
+Used by the PostgreSQL writer, backfill job and deletion service.
 Activities are named by their Strava ID (``external_id``); implementations
 resolve it to the activity through the external-ID mapping.
 
@@ -19,6 +19,7 @@ from enum import StrEnum
 from typing import Any
 
 from stravapipe.domain import StandardActivity
+from stravapipe.domain.ownership import ActivityOwner
 
 
 class InsertResult(StrEnum):
@@ -326,8 +327,8 @@ class ActivityRepository(ABC):
 
         Legacy ``desirelines.deleted_activities`` tombstones (keyed only by
         ``(source, external_id)``, no ``user_id`` or PII) are not purged here,
-        and staged ``desirelines.activity_connection_generations`` is not yet
-        wired. See ``schemas/activities/deauthorization_store_inventory.json``.
+        and this legacy path does not close connection generation bindings.
+        See ``schemas/activities/deauthorization_store_inventory.json``.
 
         Args:
             user_id: trusted app UID (string)
@@ -335,4 +336,14 @@ class ActivityRepository(ABC):
         Returns:
             Count of deleted activity rows
         """
+        raise NotImplementedError
+
+    @abstractmethod
+    def require_connection_write_enforcement(self) -> None:
+        """Refuse connection cleanup until generation checks are enabled."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def purge_connection(self, owner: ActivityOwner) -> int:
+        """Close the captured connection and purge its owned activity rows."""
         raise NotImplementedError

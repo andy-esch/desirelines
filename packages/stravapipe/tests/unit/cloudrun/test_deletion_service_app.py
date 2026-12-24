@@ -10,6 +10,7 @@ import pytest
 
 from stravapipe.adapters.firestore.activity_connection import ConnectionConflictError
 from stravapipe.application.deletion.bq_user_deletion_service import BQDeletionResult
+from stravapipe.domain.ownership import ActivityOwner
 
 from .conftest import make_cloudevent_headers, make_pubsub_body
 
@@ -48,7 +49,7 @@ def mock_deletion_config():
     with patch(
         "stravapipe.cloudrun.deletion_service_app.load_deletion_service_config"
     ) as mock:
-        mock.return_value = MagicMock()
+        mock.return_value = MagicMock(enable_connection_scoped_cleanup=False)
         yield mock
 
 
@@ -537,7 +538,7 @@ class TestTryDeleteStep:
             work=boom,
         )
 
-        assert result.errors == ["postgres: connection refused"]
+        assert result.errors == ["postgres"]
         assert result.has_errors is True
 
     def test_success_path_leaves_errors_empty(self):
@@ -562,3 +563,134 @@ class TestTryDeleteStep:
 
         assert called == [True]
         assert result.errors == []
+
+
+def test_scoped_mode_refuses_v1_before_opening_a_store(client, mock_services):
+    from stravapipe.cloudrun.deletion_service_app import app
+
+    purge = MagicMock()
+    with patch.object(app.state, "purge_guarded_analytics", purge):
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(_make_deauth_payload(), attributes=_ownership()),
+        )
+
+    assert response.status_code == 409
+    mock_services["session_factory"].assert_not_called()
+    mock_services["verify_owner"].assert_not_called()
+    mock_services["purge"].assert_not_called()
+    purge.assert_not_called()
+
+
+def test_scoped_mode_checks_writer_enforcement_before_taking_hold(
+    client, mock_services
+):
+    from stravapipe.cloudrun.deletion_service_app import app
+
+    uow = MagicMock()
+    uow.__enter__.return_value = uow
+    uow.activities.require_connection_write_enforcement.side_effect = RuntimeError(
+        "writer enforcement disabled"
+    )
+    attributes = _ownership() | _contract_fixture()["v2_overrides"]
+    with (
+        patch.object(app.state, "purge_guarded_analytics", MagicMock()),
+        patch(
+            "stravapipe.cloudrun.deletion_service_app.SqlAlchemyUnitOfWork",
+            return_value=uow,
+        ),
+        patch(
+            "stravapipe.cloudrun.deletion_service_app.hold_connection_for_cleanup"
+        ) as hold,
+    ):
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(_make_deauth_payload(), attributes=attributes),
+        )
+
+    assert response.status_code == 500
+    hold.assert_not_called()
+    mock_services["purge"].assert_not_called()
+
+
+def test_scoped_mode_routes_only_to_connection_cleanup(client, mock_services):
+    from stravapipe.cloudrun.deletion_service_app import app
+
+    purge = MagicMock()
+    attributes = _ownership() | _contract_fixture()["v2_overrides"]
+    with (
+        patch.object(app.state, "purge_guarded_analytics", purge),
+        patch(
+            "stravapipe.cloudrun.deletion_service_app._delete_connection",
+            return_value=True,
+        ) as cleanup,
+    ):
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(_make_deauth_payload(), attributes=attributes),
+        )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "deleted"
+    cleanup.assert_called_once()
+    assert cleanup.call_args.args[2:] == (
+        ActivityOwner("app-user", "98765", attributes["deletion_owner_generation"]),
+        purge,
+    )
+    mock_services["verify_owner"].assert_not_called()
+    mock_services["bq_deletion_service"].run.assert_not_called()
+    mock_services["purge"].assert_not_called()
+
+
+@pytest.fixture
+def scoped_mode(mock_deletion_config):
+    config = mock_deletion_config.return_value
+    config.enable_connection_scoped_cleanup = True
+    config.project_id = "desirelines-dev"
+    config.bq_dataset = "desirelines"
+    return config
+
+
+@pytest.mark.parametrize("missing_table", [None, "activities_guarded_connections"])
+def test_scoped_mode_checks_all_purge_tables(scoped_mode, client, missing_table):
+    from stravapipe.cloudrun.deletion_service_app import app
+
+    table_names = {
+        "activities_guarded",
+        "activities_guarded_connections",
+        "activities_guarded_order",
+    }
+
+    def get_table(table_id):
+        if table_id == f"desirelines.{missing_table}":
+            raise RuntimeError(f"{table_id} is unavailable")
+
+    probe = app.state.bq_client.get_table
+    probe.side_effect = get_table
+
+    with patch("stravapipe.shared.readiness.DEFAULT_READINESS_RETRY_BACKOFF", 0):
+        response = client.get("/ready")
+
+    assert {call.args[0] for call in probe.call_args_list} == {
+        f"desirelines.{name}" for name in table_names
+    }
+    assert response.status_code == (503 if missing_table else 200)
+    assert response.json()["components"] == {
+        "firestore": "healthy",
+        **{
+            name: "unhealthy" if name == missing_table else "healthy"
+            for name in table_names
+        },
+    }
+
+
+@pytest.mark.parametrize("setting", ["project_id", "bq_dataset"])
+def test_scoped_mode_rejects_unreviewed_analytics_target(scoped_mode, setting):
+    from stravapipe.cloudrun.deletion_service_app import _configure_guarded_cleanup
+
+    setattr(scoped_mode, setting, "wrong_target")
+    with pytest.raises(ValueError, match="guarded analytics target"):
+        _configure_guarded_cleanup(scoped_mode, MagicMock())

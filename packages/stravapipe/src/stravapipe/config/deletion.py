@@ -21,6 +21,7 @@ class DeletionServiceConfig(PostgresServiceConfig):
 
     gcp_bigquery_dataset: str
     firestore_database: str
+    enable_connection_scoped_cleanup: bool = False
 
     @property
     def project_id(self) -> str:

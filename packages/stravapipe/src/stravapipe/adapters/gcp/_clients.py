@@ -5,6 +5,8 @@ from google.api_core.exceptions import BadRequest
 from google.cloud.bigquery import Client as BigQueryClient
 from google.cloud.bigquery import QueryJobConfig, ScalarQueryParameter
 
+from stravapipe.adapters.gcp.guarded_analytics import purge_guarded_connection
+from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.exceptions import BigQueryError, StreamingBufferDMLError
 from stravapipe.shared.logging import get_logger
 
@@ -25,6 +27,13 @@ class BigQueryClientWrapper:
     def get_table(self, table_id: str) -> Any:
         """Fetch table metadata. Used as a lightweight readiness probe."""
         return self._client.get_table(table_id)
+
+    def purge_guarded_connection(
+        self, owner: ActivityOwner, *, environment: str
+    ) -> str:
+        """Return the guarded purge's BigQuery job ID after its commit."""
+        job = purge_guarded_connection(self._client, owner, environment=environment)
+        return str(job.job_id)
 
     def execute_dml_query(
         self,

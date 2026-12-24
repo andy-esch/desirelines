@@ -16,7 +16,7 @@ from stravapipe.adapters.postgres import (
 )
 from stravapipe.domain import StandardActivity
 from stravapipe.domain.activity import MetaAthlete
-from stravapipe.domain.ownership import ActivityOwner
+from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 from stravapipe.ports.out.postgres import (
     BackfillUpsertResult,
     DeleteResult,
@@ -245,10 +245,23 @@ def test_deletion_keeps_its_purge_and_can_close(logins):
     SqlAlchemyActivityRepository(logins, owner=OWNER).insert(activity(75), 200)
 
     become(logins, "deletion")
+    repo = SqlAlchemyActivityRepository(logins)
     with logins.begin_nested() as savepoint:
-        assert SqlAlchemyActivityRepository(logins).delete_by_user(OWNER.uid) == 1
+        assert repo.delete_by_user(OWNER.uid) == 1
         savepoint.rollback()
-    assert logins.execute(CLOSE, BINDING).scalar_one() == 1
+
+    owner = ActivityOwner(OWNER.uid, OWNER.subject, BINDING["generation"])
+    with pytest.raises(
+        ActivityOwnershipError, match="requires PostgreSQL write enforcement"
+    ):
+        repo.purge_connection(owner)
+    assert activity_id_for(logins, 75) is not None
+
+    logins.execute(text("RESET ROLE"))
+    logins.execute(ENABLE_WRITE_GUARD)
+    become(logins, "deletion")
+    assert repo.purge_connection(owner) == 1
+    assert repo.purge_connection(owner) == 0
     assert activity_id_for(logins, 75) is None
 
 

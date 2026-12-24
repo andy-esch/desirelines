@@ -10,7 +10,7 @@ from typing import Any, Final, cast
 
 from sqlalchemy import text
 from sqlalchemy.engine import CursorResult, Result
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError, StatementError
 from sqlalchemy.orm import Session
 
 from stravapipe.domain import StandardActivity
@@ -1091,4 +1091,37 @@ class SqlAlchemyActivityRepository(ActivityRepository):
             ),
             {"user_id": user_id},
         )
+        return deleted
+
+    def require_connection_write_enforcement(self) -> None:
+        enabled = self._session.execute(
+            text("""
+                SELECT enforce_generation FROM desirelines.activity_connection_write_policy
+                WHERE singleton
+            """)
+        ).scalar_one_or_none()
+        if enabled is not True:
+            raise ActivityOwnershipError(
+                "connection cleanup requires PostgreSQL write enforcement"
+            )
+
+    def purge_connection(self, owner: ActivityOwner) -> int:
+        self.require_connection_write_enforcement()
+        try:
+            deleted: int = self._session.execute(
+                text("""
+                    SELECT desirelines.purge_activity_connection(
+                        :source, :subject, :uid, :generation
+                    )
+                """),
+                {
+                    "source": ACTIVITY_SOURCE,
+                    "subject": owner.subject,
+                    "uid": owner.uid,
+                    "generation": owner.generation,
+                },
+            ).scalar_one()
+        except StatementError as error:
+            error.hide_parameters = True
+            raise
         return deleted

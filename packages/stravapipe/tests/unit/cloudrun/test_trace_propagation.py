@@ -119,7 +119,10 @@ def deletion_client():
     """
     tracer, exporter = make_in_memory_tracer()
     with (
-        patch("stravapipe.cloudrun.deletion_service_app.load_deletion_service_config"),
+        patch(
+            "stravapipe.cloudrun.deletion_service_app.load_deletion_service_config",
+            return_value=MagicMock(enable_connection_scoped_cleanup=False),
+        ),
         patch(
             "stravapipe.cloudrun.deletion_service_app.create_session_factory"
         ) as mock_factory,

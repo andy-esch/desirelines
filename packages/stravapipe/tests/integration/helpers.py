@@ -122,7 +122,14 @@ def upsert_mapped_tombstone(
     )
 
 
-def insert_mapped_activity(session: Session, external_id: int, event_time: int) -> None:
+def insert_mapped_activity(
+    session: Session,
+    external_id: int,
+    event_time: int,
+    *,
+    uid: str = "999",
+    subject: str = "999",
+) -> None:
     """Minimal protocol-0 first claim: sequence allocation stays in the INSERT.
 
     Historical schema tests must not call a runtime writer that requires V0018.
@@ -133,7 +140,7 @@ def insert_mapped_activity(session: Session, external_id: int, event_time: int) 
         WITH mapping AS (
             INSERT INTO desirelines.activity_external_ids
                 (source, external_id, activity_id, external_owner_id)
-            SELECT 'strava', :external_id, nextval('desirelines.activities_id_seq'), '999'
+            SELECT 'strava', :external_id, nextval('desirelines.activities_id_seq'), :subject
             WHERE NOT EXISTS (
                 SELECT 1 FROM desirelines.deleted_activities
                 WHERE source = 'strava' AND external_id = :external_id
@@ -146,10 +153,15 @@ def insert_mapped_activity(session: Session, external_id: int, event_time: int) 
             (id, user_id, type, sport, start_date_local, year, distance,
              moving_time, elapsed_time, source, last_event_time)
         OVERRIDING SYSTEM VALUE
-        SELECT activity_id, '999', 'Run', 'Run', '2026-05-01', 2026,
+        SELECT activity_id, :uid, 'Run', 'Run', '2026-05-01', 2026,
                1000, 100, 100, 'strava', :event_time FROM mapping
     """),
-        {"external_id": str(external_id), "event_time": event_time},
+        {
+            "external_id": str(external_id),
+            "event_time": event_time,
+            "uid": uid,
+            "subject": subject,
+        },
     )
 
 
