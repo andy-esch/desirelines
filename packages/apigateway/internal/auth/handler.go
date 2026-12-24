@@ -14,7 +14,6 @@ import (
 	"time"
 	"unicode"
 
-	firebaseauth "firebase.google.com/go/v4/auth"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/allowlist"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
@@ -345,18 +344,14 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		ProfileURL:      tokenResp.Athlete.Profile,
 		CreatedAt:       now,
 	}
-	// WriteAuthData is atomic: token + profile commit together. The
-	// syncFirebaseProfile call below is intentionally best-effort —
-	// failing the OAuth callback because a Firebase backfill failed
-	// would orphan the user with a token they can't access.
+	// WriteAuthData is atomic: token + profile commit together. This Firestore
+	// profile is the only stored copy of the athlete's name and photo, and
+	// deauthorization deletes it. Don't copy them to the Firebase Auth user.
 	if writeErr := h.tokens.WriteAuthData(ctx, owner, tokenData, profile); writeErr != nil {
 		h.logger.Error("Failed to write auth data", "error", writeErr, "athlete_id", athleteID)
 		h.redirectOwnershipError(w, r, writeErr)
 		return
 	}
-
-	// Sync Strava profile to Firebase user record (non-fatal on failure).
-	h.syncFirebaseProfile(ctx, owner.UID, tokenResp.Athlete)
 
 	// Create Firebase custom token
 	customToken, err := h.firebase.CustomToken(ctx, owner.UID)
@@ -394,30 +389,6 @@ func (h *Handler) redirectOwnershipError(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	h.redirectError(w, r, "server_error")
-}
-
-// syncFirebaseProfile sets the display name and photo on the Firebase user record
-// so the frontend can show the athlete's name without a separate Firestore read.
-// Failures are logged but not propagated — profile sync is best-effort.
-func (h *Handler) syncFirebaseProfile(ctx context.Context, uid string, athlete StravaAthlete) {
-	userUpdate := &firebaseauth.UserToUpdate{}
-	hasUpdate := false
-
-	if displayName := strings.TrimSpace(athlete.FirstName + " " + athlete.LastName); displayName != "" {
-		userUpdate.DisplayName(displayName)
-		hasUpdate = true
-	}
-	if athlete.Profile != "" {
-		userUpdate.PhotoURL(athlete.Profile)
-		hasUpdate = true
-	}
-
-	if !hasUpdate {
-		return
-	}
-	if _, err := h.firebase.UpdateUser(ctx, uid, userUpdate); err != nil {
-		h.logger.Warn("Failed to update Firebase user profile", "error", err, "uid", uid)
-	}
 }
 
 // validateScope checks that the OAuth response includes the required activity:read_all scope.

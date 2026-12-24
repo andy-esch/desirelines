@@ -100,7 +100,7 @@ Before serving live disconnects with scoped cleanup:
 - Verify guarded analytics routing and bindings. Check grants for all three purge
   tables as the deletion identity. Scoped `/ready` checks table metadata.
 - Resolve Strava-derived data left on legacy surfaces, including the native CDC
-  archive and Firebase Auth profile mirror. See the [store inventory](#store-queue-and-cache-inventory).
+  archive. See the [store inventory](#store-queue-and-cache-inventory).
 - Align the [Cloud Run response timeout](../../terraform/modules/desirelines/cloud_run.tf)
   and [Pub/Sub ack deadline](../../terraform/modules/desirelines/pubsub_subscriptions.tf)
   with the full cleanup budget. The [BigQuery result wait](../../packages/stravapipe/src/stravapipe/adapters/gcp/guarded_analytics.py)
@@ -126,10 +126,14 @@ Independent enrollment and reconnect depend on the
 
 [`schemas/activities/deauthorization_store_inventory.json`](../../schemas/activities/deauthorization_store_inventory.json)
 is the single source of truth for every PostgreSQL table, BigQuery table,
-Firestore collection/rule path, Pub/Sub topic/subscription, and service cache
-TTL, including each item's deletion mechanism or known gap.
+Firestore collection/rule path, Firebase Auth profile field, Pub/Sub
+topic/subscription, and service cache TTL, including each item's deletion mechanism or known gap.
 [`test_deauthorization_inventory_drift.py`](../../packages/stravapipe/tests/unit/test_deauthorization_inventory_drift.py)
 enforces it in CI against migrations, Terraform, `firestore.rules`, and code.
+
+Strava names and photos are stored only in `users/{uid}/private/profile`. A name
+or photo on a Firebase Auth account comes from that account's own sign-in
+provider or an operator, so disconnect leaves it alone.
 
 ### Residual cache serving windows
 

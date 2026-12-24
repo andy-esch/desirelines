@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	firebaseauth "firebase.google.com/go/v4/auth"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/allowlist"
 	"github.com/andy-esch/desirelines/packages/shared/gcplog"
@@ -73,23 +72,11 @@ type mockFirebase struct {
 	err   error
 
 	calledWith string
-
-	updateUserCalled bool
-	updateUserUID    string
-	updateUserParams *firebaseauth.UserToUpdate
-	updateUserErr    error
 }
 
 func (m *mockFirebase) CustomToken(_ context.Context, uid string) (string, error) {
 	m.calledWith = uid
 	return m.token, m.err
-}
-
-func (m *mockFirebase) UpdateUser(_ context.Context, uid string, params *firebaseauth.UserToUpdate) (*firebaseauth.UserRecord, error) {
-	m.updateUserCalled = true
-	m.updateUserUID = uid
-	m.updateUserParams = params
-	return nil, m.updateUserErr
 }
 
 type mockConnectionResolver struct {
@@ -940,13 +927,5 @@ func TestHandleCallback_HappyPathVerifiesArguments(t *testing.T) {
 	}
 	if tokensMock.calledWith != wantAthleteID {
 		t.Errorf("WriteAuthData called with %q, want %q", tokensMock.calledWith, wantAthleteID)
-	}
-
-	// Verify UpdateUser was called to sync Strava profile to Firebase
-	if !firebaseMock.updateUserCalled {
-		t.Fatal("expected UpdateUser to be called")
-	}
-	if firebaseMock.updateUserUID != wantAthleteID {
-		t.Errorf("UpdateUser called with UID %q, want %q", firebaseMock.updateUserUID, wantAthleteID)
 	}
 }

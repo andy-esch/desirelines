@@ -49,8 +49,8 @@ func TestCallbackUsesResolvedUIDAcrossAllAccountOperations(t *testing.T) {
 			if connections.calledWith != "12345" || tokens.owner.Subject != "12345" {
 				t.Fatal("provider subject was replaced with an app UID")
 			}
-			if allow.calledWith != uid || tokens.calledWith != uid || firebase.calledWith != uid || firebase.updateUserUID != uid {
-				t.Fatalf("account operations used inconsistent UIDs: admission=%q storage=%q token=%q profile=%q", allow.calledWith, tokens.calledWith, firebase.calledWith, firebase.updateUserUID)
+			if allow.calledWith != uid || tokens.calledWith != uid || firebase.calledWith != uid {
+				t.Fatalf("account operations used inconsistent UIDs: admission=%q storage=%q token=%q", allow.calledWith, tokens.calledWith, firebase.calledWith)
 			}
 		})
 	}
@@ -89,7 +89,7 @@ func TestCallbackOwnershipFailuresDoNotMintFirebaseTokens(t *testing.T) {
 			if !strings.Contains(w.Header().Get("Location"), "/auth/error?error="+tc.want) {
 				t.Fatalf("callback location = %q", w.Header().Get("Location"))
 			}
-			if firebase.calledWith != "" || firebase.updateUserCalled {
+			if firebase.calledWith != "" {
 				t.Fatal("failed ownership check reached Firebase Auth")
 			}
 			if tc.writeErr == nil && (tokens.called || allow.calledWith != "") {

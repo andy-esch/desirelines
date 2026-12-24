@@ -1,8 +1,8 @@
 """Executable drift checks for the deauthorization store, queue, and cache inventory.
 
 Walks Flyway SQL migrations, Terraform BigQuery/Pub/Sub definitions,
-``firestore.rules``, Python/Go Firestore collection references, and cache TTL
-defaults against ``schemas/activities/deauthorization_store_inventory.json``.
+``firestore.rules``, Python/Go Firestore collection references, Firebase Auth
+profile writes, and cache TTL defaults against ``schemas/activities/deauthorization_store_inventory.json``.
 Adding an unlisted store, queue, or cache TTL fails normal CI.
 """
 
@@ -168,6 +168,15 @@ def extract_firestore_collections(
     return collections
 
 
+def extract_firebase_auth_fields(go_sources: Iterable[str]) -> set[str]:
+    """Return profile fields set on a Firebase Auth user by the Go services."""
+    fields: set[str] = set()
+    for src in go_sources:
+        if re.search(r"\.UserTo(?:Create|Update|Import)\b", src):
+            fields.update(re.findall(r"\.(DisplayName|PhotoURL)\(", src))
+    return fields
+
+
 def extract_pubsub_queues(tf_texts: Iterable[str]) -> dict[str, dict[str, int | None]]:
     """Extract every Pub/Sub topic and subscription resource from Terraform."""
     tf_all = "\n".join(tf_texts)
@@ -251,6 +260,7 @@ class TestDeauthorizationStoreInventoryDrift:
             "bigquery_tables",
             "firestore_collections",
             "firestore_rules_paths",
+            "firebase_auth_fields",
             "pubsub_queues",
         ):
             assert inventory[section], f"{section} must not be empty"
@@ -331,6 +341,23 @@ class TestDeauthorizationStoreInventoryDrift:
             surface="firestore_collections",
         )
 
+    def test_firebase_auth_profile_writes_have_a_deletion_step(self) -> None:
+        packages = _repo_root() / "packages"
+        sources = {
+            path.relative_to(packages).as_posix(): path.read_text(encoding="utf-8")
+            for service in ("apigateway", "dispatcher", "shared")
+            for path in (packages / service).rglob("*.go")
+            if not path.name.endswith("_test.go")
+        }
+        # A sandbox without the Go sources would otherwise pass vacuously.
+        assert "apigateway/internal/auth/handler.go" in sources
+        fields = _load_inventory()["firebase_auth_fields"]
+        assert set(fields) == {"DisplayName", "PhotoURL"}
+        for field in extract_firebase_auth_fields(sources.values()):
+            assert fields[field]["status"] == "covered", (
+                f"Firebase Auth {field} is written but has no deletion step"
+            )
+
     def test_pubsub_queues_match_inventory(self) -> None:
         root = _repo_root()
         inventory = _load_inventory()
@@ -407,6 +434,14 @@ class TestDriftCheckCatchesUnlistedDestinations:
                 _load_inventory()["firestore_rules_paths"],
                 surface="firestore_rules_paths",
             )
+
+    def test_firebase_auth_profile_write(self) -> None:
+        source = (
+            "update := &firebaseauth.UserToUpdate{}\n"
+            "update.DisplayName(name)\nupdate.PhotoURL(url)"
+        )
+        assert extract_firebase_auth_fields([source]) == {"DisplayName", "PhotoURL"}
+        assert extract_firebase_auth_fields(["sport.DisplayName()"]) == set()
 
     def test_unlisted_pubsub_topic(self) -> None:
         tf = 'resource "google_pubsub_topic" "exports" { message_retention_duration = "604800s" }'
