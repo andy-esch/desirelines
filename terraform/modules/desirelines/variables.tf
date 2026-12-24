@@ -136,7 +136,7 @@ variable "route_activity_rows_to_guarded" {
 }
 
 variable "stage_deletion_service_bigquery_table_grants" {
-  description = "Limit deletion service Data Editor access to the three existing purge tables. Stage the direct grants before revoking dataset access."
+  description = "Limit deletion service Data Editor access to the live analytics table. Stage the direct grants before revoking dataset access."
   type        = bool
   default     = false
   nullable    = false

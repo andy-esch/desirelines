@@ -24,28 +24,19 @@ def service(mock_client):
 
 
 class TestBQUserDeletionService:
-    def test_deletes_from_every_table_holding_the_user(self, service, mock_client):
-        """activities, its staging table, and the CDC table."""
-        mock_client.execute_dml_query.side_effect = [5, 2, 5]
+    def test_purges_only_the_live_table(self, service, mock_client):
+        """The retired tables are gone; a delete against one would fail cleanup."""
+        mock_client.execute_dml_query.return_value = 5
 
-        result = service.run("12345", "corr-123", 1704067200)
+        assert service.run("12345", "corr-123", 1704067200) == 5
 
-        assert mock_client.execute_dml_query.call_count == 3
-        assert result.activities_deleted == 5
-        assert result.staging_deleted == 2
-        assert result.live_deleted == 5
-
-    def test_purges_activities_live(self, service, mock_client):
-        """The CDC table must be covered — it is where activity data now lives."""
-        mock_client.execute_dml_query.side_effect = [0, 0, 0]
-        service.run("12345", "corr-123", 1704067200)
-
-        queries = [c.args[0] for c in mock_client.execute_dml_query.call_args_list]
-        assert any("activities_live" in q for q in queries)
+        (query, _), _ = mock_client.execute_dml_query.call_args
+        mock_client.execute_dml_query.assert_called_once()
+        assert "DELETE FROM `test-project.test_dataset.activities_live`" in query
 
     def test_retains_no_copy_of_the_deleted_data(self, service, mock_client):
         """No archive table: a copy of the rows would defeat the deletion."""
-        mock_client.execute_dml_query.side_effect = [1, 1, 1]
+        mock_client.execute_dml_query.return_value = 1
         service.run("12345", "corr-123", 1704067200)
 
         queries = [c.args[0] for c in mock_client.execute_dml_query.call_args_list]
@@ -53,17 +44,13 @@ class TestBQUserDeletionService:
         assert not any("deleted_activities" in q for q in queries)
 
     def test_handles_no_data_to_delete(self, service, mock_client):
-        mock_client.execute_dml_query.side_effect = [0, 0, 0]
+        mock_client.execute_dml_query.return_value = 0
 
-        result = service.run("99999", "corr-456", 1704067200)
-
-        assert result.activities_deleted == 0
-        assert result.staging_deleted == 0
-        assert result.live_deleted == 0
+        assert service.run("99999", "corr-456", 1704067200) == 0
 
     def test_uses_parameterized_queries(self, service, mock_client):
         """The athlete id reaches BigQuery as a bound parameter, never inlined."""
-        mock_client.execute_dml_query.side_effect = [0, 0, 0]
+        mock_client.execute_dml_query.return_value = 0
 
         service.run("12345", "corr-123", 1704067200)
 

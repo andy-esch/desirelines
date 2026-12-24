@@ -314,7 +314,7 @@ def identity_requirements(
         raise ValueError("Unsupported identity rollout declaration")
     if version == WRITER_PROTOCOL_SCHEMA_VERSION and (
         any(
-            type(data[key]) is not int or data[key] not in {0, 1}
+            type(data[key]) is not int or data[key] not in {0, 1, 2}
             for key in ("writer_protocol", "required_writer_protocol")
         )
         or data["required_writer_protocol"] > data["writer_protocol"]

@@ -322,12 +322,7 @@ class BackfillService:
     - progress_reporter: Reports progress to external system (optional)
     - tracer: Parents each year's Strava and PostgreSQL work under a bounded root span
 
-    Usage:
-        service = BackfillService(
-            strava_reader=strava_repo,
-            uow_factory=lambda: SqlAlchemyUnitOfWork(session_factory),
-        )
-        result = service.backfill_user("12345", years=[2023, 2024, 2025])
+    Bind validation and each PostgreSQL Unit of Work to the captured owner.
     """
 
     def __init__(

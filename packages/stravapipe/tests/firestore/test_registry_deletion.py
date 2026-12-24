@@ -22,7 +22,6 @@ from stravapipe.adapters.firestore.activity_connection import (
     verify_deletion_owner,
 )
 from stravapipe.adapters.postgres import SqlAlchemyUnitOfWork
-from stravapipe.application.deletion.bq_user_deletion_service import BQDeletionResult
 from stravapipe.cloudrun.deletion_service_app import (
     DeletionResult,
     _delete_all_stores,
@@ -557,8 +556,8 @@ def test_v2_retry_orchestration_converges_against_real_firestore(
     bq = MagicMock()
     bq.run.side_effect = [
         RuntimeError("bq cdc conflict"),
-        BQDeletionResult(activities_deleted=2, staging_deleted=0, live_deleted=2),
-        BQDeletionResult(activities_deleted=0, staging_deleted=0, live_deleted=0),
+        2,
+        0,
     ]
     deps = _DeletionDeps(MagicMock(), bq, client, tracer=None, deletion_hist=None)
 

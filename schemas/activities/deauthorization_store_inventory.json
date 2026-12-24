@@ -48,16 +48,6 @@
     }
   },
   "bigquery_tables": {
-    "activities": {
-      "status": "covered",
-      "mechanism": "BQUserDeletionService.run DML DELETE by athlete.id",
-      "reason": "Legacy BigQuery activity table purged by Strava subject."
-    },
-    "activities_staging": {
-      "status": "covered",
-      "mechanism": "BQUserDeletionService.run DML DELETE by athlete.id",
-      "reason": "Legacy BigQuery staging table purged by Strava subject."
-    },
     "activities_live": {
       "status": "runtime_gap",
       "mechanism": "BQUserDeletionService.run attempts DML DELETE by athlete.id",
@@ -129,6 +119,16 @@
     "users/{uid}/profile/{document=**}": {
       "status": "exempt",
       "reason": "Legacy read-only rule with no active code writer; blocked once allowlist/{uid} is deleted."
+    }
+  },
+  "firebase_auth_fields": {
+    "DisplayName": {
+      "status": "exempt",
+      "reason": "No code writes it. A value on an account comes from its own sign-in provider or an operator, so disconnect must not clear it."
+    },
+    "PhotoURL": {
+      "status": "exempt",
+      "reason": "No code writes it. A value on an account comes from its own sign-in provider or an operator, so disconnect must not clear it."
     }
   },
   "pubsub_queues": {

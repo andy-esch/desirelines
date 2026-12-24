@@ -40,9 +40,8 @@ subject. Every legacy store gets a cleanup attempt. Conflicts, invalid bindings
 and store failures retry and can reach the DLQ.
 
 The [BigQuery purge](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py)
-attempts subject-scoped deletes on `activities`, `activities_staging`, and
-`activities_live`. BigQuery blocks the delete on `activities_live` while CDC
-streams or unapplied changes remain. Reconnect also requires a fence against
+attempts a subject-scoped delete on `activities_live`. BigQuery blocks it while
+CDC streams or unapplied changes remain. Reconnect also requires a fence against
 delayed or replayed upserts.
 [BigQuery CDC limitations](https://docs.cloud.google.com/bigquery/docs/change-data-capture#limitations)
 
@@ -59,16 +58,16 @@ In an environment with an existing dataset grant, stage the table grants on
 [`tf-220`](https://github.com/andy-esch/desirelines/tree/tf-220) with
 `stage_deletion_service_bigquery_table_grants = true`. Use
 `bq get-iam-policy --table PROJECT:desirelines.TABLE` to confirm a direct
-`roles/bigquery.dataEditor` grant for the deletion service on each purge table.
+`roles/bigquery.dataEditor` grant for the deletion service on `activities_live`.
 
 Keep the flag enabled when upgrading to the module that revokes the dataset
 grant. The rollout plan should remove only that grant. Keep the scoped module
 pin and flag during application rollbacks. Pinning `tf-220` again restores
 dataset-wide access.
 
-After apply, confirm the dataset grant is gone and the direct grants remain.
+After apply, confirm the dataset grant is gone and the direct grant remains.
 Before loading the production copy, check as the deletion identity that
-`bigquery.tables.updateData` is granted on the purge tables and absent on the
+`bigquery.tables.updateData` is granted on `activities_live` and absent on the
 guarded tables.
 [BigQuery table permission check](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/tables/testIamPermissions)
 
@@ -101,7 +100,7 @@ Before serving live disconnects with scoped cleanup:
 - Verify guarded analytics routing and bindings. Check grants for all three purge
   tables as the deletion identity. Scoped `/ready` checks table metadata.
 - Resolve Strava-derived data left on legacy surfaces, including the native CDC
-  archive and Firebase Auth profile mirror. See the [store inventory](#store-queue-and-cache-inventory).
+  archive. See the [store inventory](#store-queue-and-cache-inventory).
 - Align the [Cloud Run response timeout](../../terraform/modules/desirelines/cloud_run.tf)
   and [Pub/Sub ack deadline](../../terraform/modules/desirelines/pubsub_subscriptions.tf)
   with the full cleanup budget. The [BigQuery result wait](../../packages/stravapipe/src/stravapipe/adapters/gcp/guarded_analytics.py)
@@ -127,10 +126,14 @@ Independent enrollment and reconnect depend on the
 
 [`schemas/activities/deauthorization_store_inventory.json`](../../schemas/activities/deauthorization_store_inventory.json)
 is the single source of truth for every PostgreSQL table, BigQuery table,
-Firestore collection/rule path, Pub/Sub topic/subscription, and service cache
-TTL, including each item's deletion mechanism or known gap.
+Firestore collection/rule path, Firebase Auth profile field, Pub/Sub
+topic/subscription, and service cache TTL, including each item's deletion mechanism or known gap.
 [`test_deauthorization_inventory_drift.py`](../../packages/stravapipe/tests/unit/test_deauthorization_inventory_drift.py)
 enforces it in CI against migrations, Terraform, `firestore.rules`, and code.
+
+Strava names and photos are stored only in `users/{uid}/private/profile`. A name
+or photo on a Firebase Auth account comes from that account's own sign-in
+provider or an operator, so disconnect leaves it alone.
 
 ### Residual cache serving windows
 

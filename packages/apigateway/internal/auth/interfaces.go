@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 
-	firebaseauth "firebase.google.com/go/v4/auth"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
 )
@@ -31,9 +30,9 @@ type TokenStore interface {
 	WriteAuthData(ctx context.Context, owner CredentialOwner, tokens *stravatoken.Data, profile *AthleteProfile) error
 }
 
-// FirebaseAuthClient creates Firebase Custom Auth tokens and manages user profiles.
+// FirebaseAuthClient creates Firebase Custom Auth tokens. It leaves out user
+// updates so that provider profile data cannot reach the Auth user record.
 // firebase.google.com/go/v4/auth.Client satisfies this interface directly.
 type FirebaseAuthClient interface {
 	CustomToken(ctx context.Context, uid string) (string, error)
-	UpdateUser(ctx context.Context, uid string, user *firebaseauth.UserToUpdate) (*firebaseauth.UserRecord, error)
 }
