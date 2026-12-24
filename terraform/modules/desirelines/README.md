@@ -173,8 +173,10 @@ service-identity or health evidence.
 | [google_project_iam_member.dispatcher_monitoring](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.dispatcher_tracing](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.guarded_analytics_jobs](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
-| [google_project_iam_member.infisical_secret_admin](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
-| [google_project_iam_member.infisical_service_usage_admin](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
+| [google_project_iam_member.infisical_secret_accessor](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
+| [google_project_iam_member.infisical_secret_version_manager](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
+| [google_project_iam_member.infisical_secret_viewer](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
+| [google_project_iam_member.infisical_service_usage_viewer](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.postgres_writer_monitoring](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.postgres_writer_registry](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.postgres_writer_tracing](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
@@ -248,7 +250,6 @@ service-identity or health evidence.
 | [google_service_account_iam_member.dispatcher_impersonation](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/service_account_iam_member) | resource |
 | [google_service_account_iam_member.guarded_analytics_impersonation](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/service_account_iam_member) | resource |
 | [google_service_account_iam_member.infisical_cloud_impersonation](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/service_account_iam_member) | resource |
-| [google_service_account_iam_member.infisical_token_creator](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/service_account_iam_member) | resource |
 | [google_service_account_iam_member.postgres_writer_impersonation](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/service_account_iam_member) | resource |
 | [terraform_data.image_validation](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 
@@ -260,7 +261,7 @@ service-identity or health evidence.
 | <a name="input_environment"></a> [environment](#input\_environment) | Environment name (dev, prod) | `string` | n/a | yes |
 | <a name="input_external_artifact_registry"></a> [external\_artifact\_registry](#input\_external\_artifact\_registry) | Artifact Registry URL for container images. Format: REGION-docker.pkg.dev/PROJECT\_ID/REPO\_NAME | `string` | n/a | yes |
 | <a name="input_gcp_project_id"></a> [gcp\_project\_id](#input\_gcp\_project\_id) | Google Cloud Project ID | `string` | n/a | yes |
-| <a name="input_gcp_project_number"></a> [gcp\_project\_number](#input\_gcp\_project\_number) | Google Cloud Project Number (needed for service account IAM) | `string` | n/a | yes |
+| <a name="input_gcp_project_number"></a> [gcp\_project\_number](#input\_gcp\_project\_number) | Google Cloud Project Number (needed for service account and Secret Manager IAM conditions) | `string` | n/a | yes |
 | <a name="input_infisical_project_id"></a> [infisical\_project\_id](#input\_infisical\_project\_id) | Infisical Project ID (used as suffix for integration Service Account) | `string` | n/a | yes |
 | <a name="input_api_gateway_allowed_origins"></a> [api\_gateway\_allowed\_origins](#input\_api\_gateway\_allowed\_origins) | Comma-separated list of allowed CORS origins for API Gateway | `string` | `""` | no |
 | <a name="input_app_config"></a> [app\_config](#input\_app\_config) | Application configuration values from Infisical | <pre>object({<br/>    log_level         = string<br/>    frontend_url      = optional(string, "")<br/>    auth_callback_url = optional(string, "")<br/>    # Positive-only API authorization cache. Short by design: this turns a map<br/>    # tile burst into one Firestore read while bounding allowlist revocation<br/>    # staleness. "0" disables it for incident diagnosis.<br/>    api_allowlist_cache_ttl = optional(string, "30s")<br/>    # Dispatcher Firestore-lookup cache TTLs (Go duration strings, e.g. "5m").<br/>    # "0" disables the respective cache — the incident kill switch for a suspected<br/>    # staleness bug, settable via GitOps with no code change.<br/>    dispatcher_allowlist_cache_ttl = optional(string, "5m")<br/>    dispatcher_token_cache_ttl     = optional(string, "5m")<br/>    # Enables best-effort activity-row publishing to the selected topic.<br/>    # The incident kill switch pauses analytics publishing while primary<br/>    # webhook delivery continues. See docs/runbooks/activity-row-publish-failing.md.<br/>    dispatcher_activity_row_publish_enabled = optional(bool, false)<br/>    # Wire format for activity rows. Native CDC uses this value for the<br/>    # producer, topic schema and subscription mapping. The guarded route<br/>    # requires "proto".<br/>    dispatcher_activity_row_encoding = optional(string, "json")<br/>  })</pre> | <pre>{<br/>  "log_level": "INFO"<br/>}</pre> | no |
@@ -304,6 +305,7 @@ service-identity or health evidence.
 | <a name="output_pubsub_subscription_names"></a> [pubsub\_subscription\_names](#output\_pubsub\_subscription\_names) | Names of Pub/Sub subscriptions for event processing |
 | <a name="output_pubsub_topic_name"></a> [pubsub\_topic\_name](#output\_pubsub\_topic\_name) | Name of the main PubSub topic for activity events |
 | <a name="output_resource_names"></a> [resource\_names](#output\_resource\_names) | Map of all resource names for easy reference |
+| <a name="output_runtime_service_account_names"></a> [runtime\_service\_account\_names](#output\_runtime\_service\_account\_names) | Static-key map of runtime service account resource names that deploy CI must actAs (excludes non-runtime accounts such as infisical\_sync) |
 | <a name="output_service_accounts"></a> [service\_accounts](#output\_service\_accounts) | Service account emails for each service |
 | <a name="output_service_names"></a> [service\_names](#output\_service\_names) | Names of deployed services and jobs (Cloud Run) |
 <!-- END_TF_DOCS -->

@@ -224,10 +224,13 @@ about its PostgreSQL login.
 
 ### Recover a secret the sync recreated
 
-The Infisical sync overwrites its destination: it deletes any secret whose key
-is missing or blank in Infisical, and it creates missing secrets without access
-grants. If it deletes and recreates one of these secrets, the workload fails with
-"permission denied" on the secret.
+The `infisical-sync` service account holds least-privilege permissions
+(`secretmanager.viewer` plus `INFISICAL_`-conditioned `secretVersionManager` and
+`secretAccessor`) and cannot create or delete secret containers — Terraform owns
+container lifecycle, and Infisical's sync should keep **Disable Secret Deletion**
+enabled. If a secret container was deleted and recreated manually (or by an older
+over-privileged sync configuration), the workload fails with "permission denied"
+on the secret:
 
 1. In Infisical, turn off auto-sync for this environment's Secret Manager sync,
    and check that the key has a value. No other secret change reaches this

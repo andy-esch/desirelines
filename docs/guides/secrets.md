@@ -63,14 +63,14 @@ Value formats for the `INFISICAL_POSTGRES_CONN_*` secrets: [database-setup.md](.
    - Add all required secrets to `/backend/secrets` folder for your environment (`dev` or `prod`)
    - Add config values to `/backend/config` folder
 
-2. **Configure GCP Secret Manager sync**
-   - In Infisical dashboard, set up sync to GCP Secret Manager
-   - Target project: `desirelines-dev` or `desirelines-prod`
-   - Sync path: `/backend/secrets`
+2. **Run Terraform** (from `desirelines-deploy` repo)
+   - Terraform creates the `infisical-sync` service account and all `INFISICAL_*` secret containers with IAM bindings
+   - `infisical-sync` holds least-privilege permissions (`secretmanager.viewer`, plus `INFISICAL_`-conditioned `secretVersionManager` and `secretAccessor`) and cannot create or delete secret containers
 
-3. **Run Terraform** (from `desirelines-deploy` repo)
-   - Terraform creates secret containers with proper IAM bindings
-   - Infisical populates the values via sync
+3. **Configure GCP Secret Manager sync**
+   - In Infisical dashboard, set up sync to GCP Secret Manager using the `infisical-sync` SA (enable **Disable Secret Deletion**)
+   - Target project: `desirelines-dev` or `desirelines-prod`
+   - Sync path: `/backend/secrets` — Infisical populates versions into the Terraform-managed containers
 
 ### Local Development
 
@@ -168,7 +168,7 @@ Three things that have actually gone wrong here, worth knowing before you start:
 
 1. Check Infisical sync status in dashboard
 2. Verify secret exists: `gcloud secrets list --project=desirelines-dev`
-3. Check IAM permissions on the secret. A sync that recreated the secret drops them:
+3. Check IAM permissions on the secret. If a secret container was deleted and recreated outside Terraform, restore its bindings:
    see [the recovery steps](./database-setup.md#recover-a-secret-the-sync-recreated)
 
 ### Local secrets not working

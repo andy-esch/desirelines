@@ -29,8 +29,13 @@ variable "gcp_project_id" {
 }
 
 variable "gcp_project_number" {
-  description = "Google Cloud Project Number (needed for service account IAM)"
+  description = "Google Cloud Project Number (needed for service account and Secret Manager IAM conditions)"
   type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.gcp_project_number))
+    error_message = "gcp_project_number must be a numeric Google Cloud project number."
+  }
 }
 
 variable "gcp_region" {

@@ -24,9 +24,13 @@ conditions, repository bindings and account roles. Build-only invocations set
 The deploy repository owns the environment module invocations and credential
 provisioning.
 
-The current module condition restricts the GitHub owner, and the account binding
-restricts the repository. Do not assume it also enforces branch or environment
-claims: inspect the actual condition and binding.
+The module supports immutable numeric GitHub IDs (`github_repository_owner_id`,
+`github_repository_id`) plus mutually exclusive ref (`allowed_refs`) or GitHub
+Environment (`allowed_environments`) scoping on the `workloadIdentityUser`
+binding. Note that `allowed_environments` delegates branch and PR gating to the
+GitHub Environment's protection rules: any workflow (including PR plan jobs)
+running in that environment can impersonate the bound SA. Inspect each
+environment's module call to verify which constraints are active.
 
 ## Setup and changes
 
