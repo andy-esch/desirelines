@@ -14,7 +14,7 @@ look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.
 - [DLQ: PostgreSQL Writer has messages](dlq-postgres-writer.md)
 - [DLQ: Deletion Service has messages](dlq-deletion-service.md)
 - [DLQ: Activity Rows (BigQuery CDC) has messages](dlq-activity-rows.md)
-- [Cloud Run 5xx errors on non-SLO services](service-5xx-server-errors.md)
+- [Cloud Run 5xx errors outside SLO coverage](service-5xx-server-errors.md)
 - [apigateway /api/health uptime failing](apigateway-uptime-failing.md)
 - [frontend root uptime failing](frontend-uptime-failing.md)
 - [No Strava webhook events received in 24h](webhook-events-absent.md)

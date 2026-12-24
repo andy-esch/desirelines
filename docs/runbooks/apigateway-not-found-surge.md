@@ -11,7 +11,7 @@ produce 404s.
 
   ```
   resource.type="cloud_run_revision"
-  resource.labels.service_name="desirelines-apigateway"
+  resource.labels.service_name="desirelines-api-gateway"
   httpRequest.status=404
   ```
 

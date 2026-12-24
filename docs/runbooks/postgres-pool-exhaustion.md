@@ -16,7 +16,7 @@ this alert exists to catch the moment that changes.
 
   ```
   resource.type="cloud_run_revision"
-  resource.labels.service_name="desirelines-apigateway"
+  resource.labels.service_name="desirelines-api-gateway"
   ```
 
 **Likely causes** (ranked):

@@ -63,7 +63,7 @@ postgres-writer is on the user-noticed critical path.
 | **Target** | 99% |
 | **Window** | Rolling 30 days |
 | **Error budget** | ~1.5-6 failed responses/month (150-600 webhooks/month at 1%) |
-| **Metric source** | Cloud Run `request_count` scoped to the dispatcher service via an explicit `resource.label."service_name"` filter, split by `response_code_class`. The parent `google_monitoring_service` binding is organizational only and does **not** restrict the SLI — the explicit `service_name` scope is load-bearing (without it the SLI aggregates every Cloud Run service and SLO 1 silently becomes a byte-identical copy of SLO 4, blind to dispatcher-only regressions). See `slos.tf`. Not path-filtered — `request_count` carries no URL label — but the dispatcher serves only `/webhook`, a `/health` probe, and a `HEAD /` liveness ping, so this is effectively webhook traffic. (The dispatcher has **no** `/ready` endpoint; readiness probes are an apigateway-only surface.) |
+| **Metric source** | Cloud Run `request_count` scoped to the dispatcher service via an explicit `resource.label."service_name"` filter, split by `response_code_class`. The parent `google_monitoring_service` binding is organizational only and does **not** restrict the SLI — the explicit `service_name` scope is load-bearing (without it the SLI aggregates every Cloud Run service and goes blind to dispatcher-only regressions). See `slos.tf`. Not path-filtered — `request_count` carries no URL label — but the dispatcher serves only `/webhook`, a `/health` probe, and a `HEAD /` liveness ping, so this is effectively webhook traffic. (The dispatcher has **no** `/ready` endpoint; readiness probes are an apigateway-only surface.) |
 | **What counts as "good"** | 2xx, 3xx, 4xx — Strava's retries handle transient blips; what we care about is sustained 5xx |
 | **What counts as "bad"** | 5xx (a 5xx that survives Strava's 3 retries = lost webhook) |
 | **Rationale** | Volume is low — 99% gives 1.5-6 fails/month budget, which fits the empirical rate of occasional Cloud Run cold-start blips. Tighten to 99.5% after a month of data. Note: a 5xx that Strava successfully retries is invisible to this SLO (good — those are recovered). |
@@ -102,9 +102,9 @@ postgres-writer is on the user-noticed critical path.
 | **SLI** | `% of /v1/* requests returning HTTP status < 500` |
 | **Target** | 99.5% |
 | **Window** | Rolling 30 days |
-| **Error budget** | ~37-150 5xx responses/month (7.5K-30K requests/month at 0.5%) |
-| **Metric source** | Cloud Run `request_count` scoped to the apigateway service via an explicit `resource.label."service_name"` filter, split by `response_code_class` (5xx = bad). The parent service binding is organizational only and does **not** restrict the SLI — see `slos.tf`. |
-| **Scope: all requests to the service** | `request_count` carries no URL/path label, so the SLI counts **every** request to apigateway, not just `/v1/*`. ⚠️ Consequence: apigateway's own `/ready` cold-start 5xx (rare: the handler retries once before returning 503) and any `/api/auth/*` 5xx burn this budget. **Planned scoping:** the apigateway also counts requests in `desirelines.io/http/requests`, with the same labels and `/health`+`/ready` exclusion as the histogram SLO 5 reads. A good/total ratio needs a counter like that (Cloud Monitoring rejects a histogram there), and an SLO can't be created on a metric the project has never written. So the SLI switches to it, filtered to `/v1` routes with `http.status_code` 5xx as bad, once the counter has data in dev and prod. |
+| **Error budget** | 0.5% of `/v1` requests: about 5 5xx responses a month at the ~1,100 `/v1` requests a month measured in December 2026 |
+| **Metric source** | The apigateway's OTel request counter, `prometheus.googleapis.com/desirelines.io/http/requests/counter` on resource `prometheus_target`, filtered to `job="desirelines-api-gateway"` and an `http.route` matching `/v1(/.*)?`; an `http.status_code` matching `5..` is bad. 4xx and 429 count as good: they aren't availability failures. The counter carries the same labels and `/health`+`/ready` exclusion as the histogram SLO 5 cuts; it exists because a good/total ratio needs a numeric metric and Cloud Monitoring rejects a histogram there. Requires `enable_application_metric_alerts`: without it (a new project whose apigateway has served no traffic yet, since an SLO can't be created on a metric the project has never written) the SLI reads Cloud Run's `request_count` for the whole service, probes and `/auth/*` included. |
+| **Blind spots** | The counter is recorded in-process after routing, so the SLI misses 5xx responses Cloud Run returns itself (an instance crashing mid-request, an OOM kill), 5xx from `/auth/*` or `/ready`, and a panic in the outer middleware (recorded as route `unknown`). A full outage still fails the `/api/health` uptime check, and the "Cloud Run: 5xx errors outside SLO coverage" alert reads the apigateway's `request_count`, so a burst the SLI misses (at least 5 5xx in 10 minutes, over 2% of requests) still pages. That alert can't tell `/v1` apart, so a `/v1` outage pages there and on SLO 4. The apigateway returned no 5xx in the 42 days to 2026-12-22, in dev or prod. |
 | **Rationale** | Higher volume than dispatcher → tighter target meaningful. 99.5% absorbs individual transient blips (Neon cold compute, Cloud Run cold start) without flapping; sustained issue still trips burn-rate alert quickly. |
 
 ### SLO 5 — Apigateway latency
@@ -116,7 +116,7 @@ postgres-writer is on the user-noticed critical path.
 | **Window** | Rolling 30 days |
 | **Error budget** | 5% of requests can be slow without burning |
 | **Metric source** | The apigateway's OTel request histogram, `prometheus.googleapis.com/desirelines.io/http/request.duration/histogram` on resource `prometheus_target`, filtered to `job="desirelines-api-gateway"`, an `http.route` matching `/v1(/.*)?`, and an `http.status_code` matching `[23]..`. The middleware already leaves out `/health` and `/ready`; the route filter also drops `/auth/*` and unmatched paths (route `unknown`). Only successful requests count, as the SRE Workbook recommends for latency: the per-user rate limiters and the auth middleware answer inside the `/v1` routes, so their instant 429s and 401s would otherwise count as fast successes, most of all during a flood. 1000ms is a bucket boundary of the histogram, so the cut is exact. Requires `enable_application_metric_alerts`: without it (a new project whose apigateway has served no traffic yet) the SLI reads Cloud Run's `request_latencies` for the whole service instead, still counting only 2xx/3xx. |
-| **Blind spots** | Neither metric includes container startup, so the first request after scale-to-zero is slower than the SLI shows: all 29 apigateway cold starts in the 30 days to 2026-12-20 took over 1s. And at `/v1` volumes (about 35 requests a day, median 1 in an hour that has any), one slow request alone in an hour puts the 1h burn rate at 20× and trips the fast-burn alert. Replaying those 30 days gives one such page; a minimum-request condition on the burn-rate alerts would stop it. |
+| **Blind spots** | Neither metric includes container startup, so the first request after scale-to-zero is slower than the SLI shows: all 29 apigateway cold starts in the 30 days to 2026-12-20 took over 1s. And at `/v1` volumes (about 35 requests a day, median 1 in an hour that has any), one slow request alone in an hour puts the 1h burn rate at 20×; the burn-rate alerts also require a minimum request count so that can't page (see [Volume guard](#volume-guard)). |
 | **Rationale** | Sub-second is the right "feels responsive" target for the dashboard. 95% is conservative — observed warm-path p95 from production traces was 21-118ms, so the 1000ms budget includes plenty of headroom for cold-start variance. Tighten if real p95 stabilizes well below 500ms. |
 
 ## Error budget policy
@@ -151,6 +151,38 @@ Routing:
 
 (Existing `local.notification_channels` in `monitoring.tf` is the
 target; SLO alerts reuse it.)
+
+### Volume guard
+
+SLO 4 and SLO 5 see little traffic: about 35 `/v1` requests a day,
+median 1 in an hour that has any. A burn rate over a handful of
+requests isn't a signal. One slow request alone in an hour is a 20×
+burn for SLO 5 and one 5xx alone is a 200× burn for SLO 4, both well
+past the fast-burn threshold. So each of their four burn-rate alerts
+also requires a minimum number of requests in the SLI's denominator
+over the same window, and pages only when both conditions hold:
+
+| Alert | Window | Needs at least |
+|---|---|---|
+| Fast-burn | 1 hour | 5 requests |
+| Slow-burn | 6 hours | 10 requests |
+
+The requests come from the `desirelines.io/http/requests` counter, filtered
+like the SLI: all `/v1` requests for SLO 4, the 2xx/3xx ones for SLO 5.
+A 30-day replay of prod (to 2026-12-21) shows the trade-off. Without the
+guard the fast-burn alert paged once, for one slow request alone in an
+hour. With it there are no pages. The guards open only around real use:
+the 1h guard about 7% of the time, the 6h guard about 25%.
+
+What it costs: a failure that hits fewer requests than the threshold
+burns budget without paging. A total outage writes no requests at all,
+so neither the SLI nor the guard sees it; the `/api/health` uptime
+check pages for that. Cloud Monitoring's delta aligner also misses some requests
+right after a cold start (about 15% of prod `/v1` traffic), so the
+guard reads a little low and errs toward silence.
+
+SLO 1 has no guard: Cloud Run's `request_count` includes probes and has
+no path label to filter them out.
 
 ## Decisions log
 
@@ -191,6 +223,25 @@ Resolved 2026-12-20:
   the switch measured every request to the service, probes and
   `/api/auth/*` included.
 
+Resolved 2026-12-21:
+
+- **SLO 4 path scope**: count `/v1` requests from the apigateway's
+  OTel request counter (5xx bad) instead of Cloud Run's
+  `request_count` for the whole service. Applies in place, like
+  SLO 5. Trade-off: 5xx that Cloud Run returns itself, and any
+  outside `/v1`, no longer spend the budget (see SLO 4 "Blind spots").
+- **Burn-alert volume guard** on SLOs 4 and 5 (see
+  [Volume guard](#volume-guard)): at `/v1` volume one bad request
+  alone was enough to page.
+
+Resolved 2026-12-22:
+
+- **apigateway 5xx backstop**: with SLO 4 on `/v1` only, the
+  "Cloud Run: 5xx errors outside SLO coverage" alert also watches the
+  apigateway's `request_count`, so 5xx from `/auth/*`, `/ready` or
+  Cloud Run itself still page. Trade-off: a `/v1` outage pages twice
+  (this alert and SLO 4 fast burn).
+
 ## Implementation status
 
 **Decisions:**
@@ -216,9 +267,10 @@ Resolved 2026-12-20:
       SLOs 1, 4, 5 — 6 alert policies, all in "OK" state.
 - [x] **SLO 5 scoped to `/v1` routes** via the OTel request
       histogram (Decisions log, 2026-12-20).
-- [ ] **SLO 4 scoped to `/v1` routes** via the
-      `desirelines.io/http/requests` counter, once it has data in dev
-      and prod.
+- [x] **SLO 4 scoped to `/v1` routes** via the
+      `desirelines.io/http/requests` counter (Decisions log,
+      2026-12-21).
+- [x] **Volume guard** on the SLO 4 and SLO 5 burn-rate alerts.
 - [x] `docs/architecture/observability.md` Metrics section updated
       with canonical metric names + operation labels (shipped
       alongside PR #598).

@@ -72,9 +72,71 @@ run "dev_application_alerts" {
     ])
     error_message = "With application metrics on, the latency SLO reads the apigateway's successful /v1 requests from its OTel histogram."
   }
+
+  assert {
+    condition = alltrue([
+      for term in [
+        "metric.type=\"prometheus.googleapis.com/desirelines.io/http/requests/counter\"",
+        "resource.type=\"prometheus_target\"",
+        "resource.label.\"job\"=\"desirelines-api-gateway\"",
+        "metric.label.\"http.route\"=monitoring.regex.full_match(\"/v1(/.*)?\")",
+      ] : strcontains(one(one(google_monitoring_slo.apigateway_availability.request_based_sli).good_total_ratio).total_service_filter, term)
+    ])
+    error_message = "With application metrics on, the availability SLO counts the apigateway's /v1 requests from its OTel counter."
+  }
+
+  assert {
+    condition = (
+      one(one(google_monitoring_slo.apigateway_availability.request_based_sli).good_total_ratio).bad_service_filter ==
+      "${one(one(google_monitoring_slo.apigateway_availability.request_based_sli).good_total_ratio).total_service_filter} metric.label.\"http.status_code\"=monitoring.regex.full_match(\"5..\")"
+    )
+    error_message = "The availability SLO's bad requests are its /v1 requests that returned 5xx; 4xx and 429 stay good."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [
+        google_monitoring_alert_policy.slo_4_apigateway_availability_fast_burn,
+        google_monitoring_alert_policy.slo_4_apigateway_availability_slow_burn,
+        google_monitoring_alert_policy.slo_5_apigateway_latency_fast_burn,
+        google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn,
+      ] : policy.combiner == "AND" && length(policy.conditions) == 2
+    ])
+    error_message = "With application metrics on, each apigateway burn alert also requires a minimum request volume (AND)."
+  }
+
+  assert {
+    condition = alltrue([
+      for g in [
+        { policy = google_monitoring_alert_policy.slo_4_apigateway_availability_fast_burn, window = "3600s", more_than = 4, status = "" },
+        { policy = google_monitoring_alert_policy.slo_4_apigateway_availability_slow_burn, window = "21600s", more_than = 9, status = "" },
+        { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_fast_burn, window = "3600s", more_than = 4, status = " metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")" },
+        { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn, window = "21600s", more_than = 9, status = " metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")" },
+        ] : (
+        one(g.policy.conditions[1].condition_threshold).filter == "${one(one(google_monitoring_slo.apigateway_availability.request_based_sli).good_total_ratio).total_service_filter}${g.status}" &&
+        one(g.policy.conditions[1].condition_threshold).comparison == "COMPARISON_GT" &&
+        one(g.policy.conditions[1].condition_threshold).threshold_value == g.more_than &&
+        one(one(g.policy.conditions[1].condition_threshold).aggregations).alignment_period == g.window &&
+        one(one(g.policy.conditions[1].condition_threshold).aggregations).per_series_aligner == "ALIGN_DELTA" &&
+        one(one(g.policy.conditions[1].condition_threshold).aggregations).cross_series_reducer == "REDUCE_SUM"
+      )
+    ])
+    error_message = "Each burn alert's volume guard counts its SLI's denominator over the burn window: more than 4 in 1h, more than 9 in 6h."
+  }
+
+  assert {
+    condition = alltrue([
+      for filter in [
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[0].condition_threshold).filter,
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[0].condition_threshold).denominator_filter,
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[1].condition_threshold).filter,
+      ] : strcontains(filter, "monitoring.regex.full_match(\"(desirelines-api-gateway|desirelines-deletion-service|desirelines-postgres-writer)\")")
+    ])
+    error_message = "With SLO 4 on the /v1 counter, the 5xx alert watches the apigateway's request_count too, so 5xx outside /v1 and ones Cloud Run returns still page."
+  }
 }
 
-run "latency_slo_without_application_metrics" {
+run "slos_without_application_metrics" {
   command = plan
   variables {
     enable_application_metric_alerts = false
@@ -83,6 +145,37 @@ run "latency_slo_without_application_metrics" {
   assert {
     condition     = strcontains(one(one(google_monitoring_slo.apigateway_latency.request_based_sli).distribution_cut).distribution_filter, "metric.type=\"run.googleapis.com/request_latencies\"")
     error_message = "Without application metrics, the latency SLO reads Cloud Run's request_latencies, which exists in a new project."
+  }
+
+  assert {
+    condition = (
+      strcontains(one(one(google_monitoring_slo.apigateway_availability.request_based_sli).good_total_ratio).total_service_filter, "metric.type=\"run.googleapis.com/request_count\"") &&
+      strcontains(one(one(google_monitoring_slo.apigateway_availability.request_based_sli).good_total_ratio).bad_service_filter, "metric.label.\"response_code_class\"=\"5xx\"")
+    )
+    error_message = "Without application metrics, the availability SLO reads Cloud Run's request_count, which exists in a new project."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [
+        google_monitoring_alert_policy.slo_4_apigateway_availability_fast_burn,
+        google_monitoring_alert_policy.slo_4_apigateway_availability_slow_burn,
+        google_monitoring_alert_policy.slo_5_apigateway_latency_fast_burn,
+        google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn,
+      ] : policy.combiner == "OR" && length(policy.conditions) == 1
+    ])
+    error_message = "Without application metrics there is no /v1 counter to guard on, so the burn alerts keep only their burn condition."
+  }
+
+  assert {
+    condition = alltrue([
+      for filter in [
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[0].condition_threshold).filter,
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[0].condition_threshold).denominator_filter,
+        one(google_monitoring_alert_policy.service_5xx_errors.conditions[1].condition_threshold).filter,
+      ] : strcontains(filter, "monitoring.regex.full_match(\"(desirelines-deletion-service|desirelines-postgres-writer)\")")
+    ])
+    error_message = "Without application metrics SLO 4 reads the apigateway's request_count itself, so the 5xx alert leaves the apigateway out rather than page twice."
   }
 }
 

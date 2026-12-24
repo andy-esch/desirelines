@@ -11,9 +11,10 @@
 # GCP-native SLOs (this file): SLO 1 (dispatcher availability),
 # SLO 4 (apigateway availability), SLO 5 (apigateway latency). All three
 # attach to Cloud Run services via `google_monitoring_service` with
-# `basic_service { service_type = "CLOUD_RUN" }`. SLO 1 and SLO 4 read Cloud
-# Run's request_count; SLO 5 reads the apigateway's OTel request histogram
-# (see its section).
+# `basic_service { service_type = "CLOUD_RUN" }`. SLO 1 reads Cloud Run's
+# request_count; SLO 4 and SLO 5 read the apigateway's OTel request metrics
+# on /v1 routes (see their sections), and their burn alerts also require a
+# minimum request volume.
 #
 # MQL-based SLOs (separate from this file): SLO 2 (Pub/Sub DLQ ratio) and
 # SLO 3 (custom freshness histogram). These target non-Cloud-Run signals
@@ -61,16 +62,65 @@ resource "google_monitoring_service" "dispatcher" {
 # ============================================================================
 # SLI definition (from docs/slo.md): "% of /v1/* requests returning HTTP < 500".
 #
-# Implementation note: this measures whole-apigateway availability, not
-# strictly /v1/*. Cloud Run's native `request_count` metric carries
-# `response_code_class` but no path label, so /ready, /health, and
-# /api/auth/* are included, and a probe's cold-start 5xx spends budget.
+# Reads the apigateway's request counter, desirelines.io/http/requests
+# (packages/shared/gcplog/middleware.go), on /v1 routes: 5xx is bad, anything
+# else (4xx and 429 included) is good. It carries the same labels and probe
+# exclusion as the histogram SLO 5 cuts, which a good/total ratio can't read:
+# it needs a numeric metric.
 #
-# Strict /v1 scoping reads the apigateway's `desirelines.io/http/requests`
-# counter, which carries the same labels as the histogram SLO 5 reads: a
-# good/total ratio needs a numeric counter and rejects a histogram. An SLO
-# can't be created on a metric the project has never written, so the switch
-# waits until the counter has data in every environment.
+# The counter is recorded in-process, after routing, so SLO 4 doesn't see a
+# 5xx that Cloud Run returns itself (an instance crashing mid-request, an OOM
+# kill), one from /auth/* or /ready, or a panic in the outer middleware
+# (recorded as route "unknown"). A full outage still fails the /api/health
+# uptime check (uptime_checks.tf).
+#
+# Without enable_application_metric_alerts the SLI reads Cloud Run's
+# request_count for the whole service instead (no path label: probes and
+# /auth/* count too). Creating an SLO fails while its metric has never been
+# written in the project, so a new project starts there and switches once
+# the apigateway has served /v1 traffic. Either way the SLO updates in place.
+
+locals {
+  # service.name the apigateway passes to otel.Setup
+  # (packages/apigateway/cmd/apigateway/main.go), exported as the `job` label.
+  apigateway_otel_job = "desirelines-api-gateway"
+
+  # /v1 requests from the apigateway's OTel counter. `/v1(/.*)?` also matches
+  # the bare /v1 route and the dev-only /v1/__synthetic_fault__ route.
+  apigateway_v1_requests_filter = join(" ", [
+    "metric.type=\"prometheus.googleapis.com/desirelines.io/http/requests/counter\"",
+    "resource.type=\"prometheus_target\"",
+    "resource.label.\"job\"=\"${local.apigateway_otel_job}\"",
+    "metric.label.\"http.route\"=monitoring.regex.full_match(\"/v1(/.*)?\")",
+  ])
+  apigateway_request_count_filter = join(" ", [
+    "metric.type=\"run.googleapis.com/request_count\"",
+    "resource.type=\"cloud_run_revision\"",
+    "resource.label.\"service_name\"=\"${google_cloud_run_v2_service.api_gateway.name}\"",
+  ])
+
+  apigateway_availability_total_filter = var.enable_application_metric_alerts ? local.apigateway_v1_requests_filter : local.apigateway_request_count_filter
+  apigateway_availability_bad_filter = (var.enable_application_metric_alerts
+    ? "${local.apigateway_v1_requests_filter} metric.label.\"http.status_code\"=monitoring.regex.full_match(\"5..\")"
+    : "${local.apigateway_request_count_filter} metric.label.\"response_code_class\"=\"5xx\""
+  )
+
+  # SLO 4 and SLO 5 burn alerts page only when their window held at least
+  # this many requests in the SLI's denominator. At /v1 volume (median 1
+  # request in an hour that has any) one bad request alone is a 20x (SLO 5)
+  # or 200x (SLO 4) burn: worth a look in the budget, not a page. Thresholds
+  # come from a 30-day replay of prod: they drop the one page a lone slow
+  # request caused, and the alerts stay armed in hours of real use.
+  #
+  # ALIGN_DELTA over these prometheus counters misses some requests right
+  # after a cold start (about 15% of prod /v1 traffic), so the guard reads
+  # low and errs toward silence. With application metrics off there is no
+  # /v1 counter and the burn alerts fire on burn rate alone.
+  apigateway_burn_guard = {
+    fast = { window = "3600s", min_requests = 5 }
+    slow = { window = "21600s", min_requests = 10 }
+  }
+}
 
 resource "google_monitoring_slo" "apigateway_availability" {
   # `service` takes the short service ID, NOT the full resource path.
@@ -87,12 +137,12 @@ resource "google_monitoring_slo" "apigateway_availability" {
 
   request_based_sli {
     good_total_ratio {
-      # Explicit service_name scope — the basic_service binding on the parent
-      # google_monitoring_service is organizational only and does NOT restrict
-      # the SLI filters (see the SLO 2 note below). Without this, the SLI would
-      # aggregate every Cloud Run service in the project. Matches alerts.tf.
-      bad_service_filter   = "metric.type=\"run.googleapis.com/request_count\" resource.type=\"cloud_run_revision\" resource.label.\"service_name\"=\"${google_cloud_run_v2_service.api_gateway.name}\" metric.label.\"response_code_class\"=\"5xx\""
-      total_service_filter = "metric.type=\"run.googleapis.com/request_count\" resource.type=\"cloud_run_revision\" resource.label.\"service_name\"=\"${google_cloud_run_v2_service.api_gateway.name}\""
+      # Scoped by its own labels (job or service_name): the basic_service
+      # binding on the parent google_monitoring_service is organizational only
+      # and does NOT restrict the SLI filters (see the SLO 2 note below).
+      # Without them the SLI would aggregate every service in the project.
+      bad_service_filter   = local.apigateway_availability_bad_filter
+      total_service_filter = local.apigateway_availability_total_filter
     }
   }
 }
@@ -106,7 +156,9 @@ resource "google_monitoring_slo" "apigateway_availability" {
 
 resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_fast_burn" {
   display_name = "SLO 4 (apigateway availability) — fast burn (1h)"
-  combiner     = "OR"
+  # AND with the volume condition (apigateway_burn_guard) when application
+  # metrics are on; OR leaves the burn condition alone.
+  combiner = var.enable_application_metric_alerts ? "AND" : "OR"
 
   conditions {
     display_name = "Fast burn: 14.4× rate over 1 hour"
@@ -122,6 +174,24 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_fast_bu
     }
   }
 
+  dynamic "conditions" {
+    for_each = var.enable_application_metric_alerts ? [local.apigateway_burn_guard.fast] : []
+    content {
+      display_name = "Volume: at least ${conditions.value.min_requests} /v1 requests in the window"
+      condition_threshold {
+        filter          = local.apigateway_v1_requests_filter
+        comparison      = "COMPARISON_GT"
+        threshold_value = conditions.value.min_requests - 1
+        duration        = "0s"
+        aggregations {
+          alignment_period     = conditions.value.window
+          per_series_aligner   = "ALIGN_DELTA"
+          cross_series_reducer = "REDUCE_SUM"
+        }
+      }
+    }
+  }
+
   notification_channels = local.notification_channels
 
   documentation {
@@ -132,7 +202,7 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_fast_bu
       the 30-day error budget will be exhausted in ~2 days.
 
       **Targets**: 99.5% of `/v1/*` requests return < 500 over rolling 30d.
-      **Error budget**: ~37-150 5xx responses/month at typical volume.
+      **Error budget**: 0.5% of `/v1` requests, a handful of 5xx a month.
 
       **Investigate**:
       - Recent deploys on apigateway
@@ -153,7 +223,9 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_fast_bu
 
 resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_slow_burn" {
   display_name = "SLO 4 (apigateway availability) — slow burn (6h)"
-  combiner     = "OR"
+  # AND with the volume condition (apigateway_burn_guard) when application
+  # metrics are on; OR leaves the burn condition alone.
+  combiner = var.enable_application_metric_alerts ? "AND" : "OR"
 
   conditions {
     display_name = "Slow burn: 6× rate over 6 hours"
@@ -165,6 +237,24 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_slow_bu
       aggregations {
         alignment_period   = "300s"
         per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
+  dynamic "conditions" {
+    for_each = var.enable_application_metric_alerts ? [local.apigateway_burn_guard.slow] : []
+    content {
+      display_name = "Volume: at least ${conditions.value.min_requests} /v1 requests in the window"
+      condition_threshold {
+        filter          = local.apigateway_v1_requests_filter
+        comparison      = "COMPARISON_GT"
+        threshold_value = conditions.value.min_requests - 1
+        duration        = "0s"
+        aggregations {
+          alignment_period     = conditions.value.window
+          per_series_aligner   = "ALIGN_DELTA"
+          cross_series_reducer = "REDUCE_SUM"
+        }
       }
     }
   }
@@ -214,9 +304,8 @@ resource "google_monitoring_slo" "dispatcher_availability" {
     good_total_ratio {
       # Explicit service_name scope — basic_service binding is organizational
       # only and does not restrict the SLI (see the SLO 2 note below). Without
-      # this the SLI aggregates every Cloud Run service, making SLO 1 a
-      # byte-identical copy of SLO 4 that is blind to dispatcher-only
-      # regressions. Matches alerts.tf.
+      # this the SLI aggregates every Cloud Run service and goes blind to
+      # dispatcher-only regressions. Matches alerts.tf.
       bad_service_filter   = "metric.type=\"run.googleapis.com/request_count\" resource.type=\"cloud_run_revision\" resource.label.\"service_name\"=\"${google_cloud_run_v2_service.dispatcher.name}\" metric.label.\"response_code_class\"=\"5xx\""
       total_service_filter = "metric.type=\"run.googleapis.com/request_count\" resource.type=\"cloud_run_revision\" resource.label.\"service_name\"=\"${google_cloud_run_v2_service.dispatcher.name}\""
     }
@@ -310,8 +399,7 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_bu
 # Reads the apigateway's request histogram, desirelines.io/http/request.duration
 # (packages/shared/gcplog/middleware.go). It labels each request with its chi
 # route and leaves out the /health and /ready probes; the route filter keeps
-# /auth/* and unmatched paths (route "unknown") out too. `/v1(/.*)?` also
-# matches the bare /v1 route and the dev-only /v1/__synthetic_fault__ route.
+# /auth/* and unmatched paths (route "unknown") out too, as in SLO 4.
 #
 # `distribution_cut` counts the requests whose duration falls within
 # `range.max`. 1000 is one of the histogram's bucket boundaries
@@ -333,9 +421,9 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_bu
 # has served /v1 traffic. Either way the SLO updates in place.
 
 locals {
-  # service.name the apigateway passes to otel.Setup
-  # (packages/apigateway/cmd/apigateway/main.go), exported as the `job` label.
-  apigateway_otel_job = "desirelines-api-gateway"
+  # The burn-alert volume guard counts the same requests: the counter and the
+  # histogram are recorded together, with the same labels.
+  apigateway_v1_successful_requests_filter = "${local.apigateway_v1_requests_filter} metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")"
 
   apigateway_latency_sli_filter = var.enable_application_metric_alerts ? join(" ", [
     "metric.type=\"prometheus.googleapis.com/desirelines.io/http/request.duration/histogram\"",
@@ -374,7 +462,9 @@ resource "google_monitoring_slo" "apigateway_latency" {
 
 resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_fast_burn" {
   display_name = "SLO 5 (apigateway latency) — fast burn (1h)"
-  combiner     = "OR"
+  # AND with the volume condition (apigateway_burn_guard) when application
+  # metrics are on; OR leaves the burn condition alone.
+  combiner = var.enable_application_metric_alerts ? "AND" : "OR"
 
   conditions {
     display_name = "Fast burn: 14.4× rate over 1 hour"
@@ -386,6 +476,24 @@ resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_fast_burn" {
       aggregations {
         alignment_period   = "300s"
         per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
+  dynamic "conditions" {
+    for_each = var.enable_application_metric_alerts ? [local.apigateway_burn_guard.fast] : []
+    content {
+      display_name = "Volume: at least ${conditions.value.min_requests} successful /v1 requests in the window"
+      condition_threshold {
+        filter          = local.apigateway_v1_successful_requests_filter
+        comparison      = "COMPARISON_GT"
+        threshold_value = conditions.value.min_requests - 1
+        duration        = "0s"
+        aggregations {
+          alignment_period     = conditions.value.window
+          per_series_aligner   = "ALIGN_DELTA"
+          cross_series_reducer = "REDUCE_SUM"
+        }
       }
     }
   }
@@ -421,7 +529,9 @@ resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_fast_burn" {
 
 resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_slow_burn" {
   display_name = "SLO 5 (apigateway latency) — slow burn (6h)"
-  combiner     = "OR"
+  # AND with the volume condition (apigateway_burn_guard) when application
+  # metrics are on; OR leaves the burn condition alone.
+  combiner = var.enable_application_metric_alerts ? "AND" : "OR"
 
   conditions {
     display_name = "Slow burn: 6× rate over 6 hours"
@@ -433,6 +543,24 @@ resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_slow_burn" {
       aggregations {
         alignment_period   = "300s"
         per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
+  dynamic "conditions" {
+    for_each = var.enable_application_metric_alerts ? [local.apigateway_burn_guard.slow] : []
+    content {
+      display_name = "Volume: at least ${conditions.value.min_requests} successful /v1 requests in the window"
+      condition_threshold {
+        filter          = local.apigateway_v1_successful_requests_filter
+        comparison      = "COMPARISON_GT"
+        threshold_value = conditions.value.min_requests - 1
+        duration        = "0s"
+        aggregations {
+          alignment_period     = conditions.value.window
+          per_series_aligner   = "ALIGN_DELTA"
+          cross_series_reducer = "REDUCE_SUM"
+        }
       }
     }
   }

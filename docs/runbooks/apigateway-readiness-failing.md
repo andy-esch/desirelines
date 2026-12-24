@@ -11,7 +11,7 @@ health) checks dependencies, so this usually means Postgres is unreachable.
 
   ```
   resource.type="cloud_run_revision"
-  resource.labels.service_name="desirelines-apigateway"
+  resource.labels.service_name="desirelines-api-gateway"
   jsonPayload.event="readiness_db_unhealthy"
   ```
 

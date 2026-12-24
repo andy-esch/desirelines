@@ -10,7 +10,7 @@ flood attempt or a misbehaving legitimate client looping a request.
 
   ```
   resource.type="cloud_run_revision"
-  resource.labels.service_name="desirelines-apigateway"
+  resource.labels.service_name="desirelines-api-gateway"
   httpRequest.status=429
   ```
 

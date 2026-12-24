@@ -8,8 +8,15 @@ share this runbook:
 - **Slow burn (6h)** — sustained mild degradation; budget depletes in ~5 days.
   Lower urgency; investigate in the next working session.
 
+Both also need real traffic in their window (at least 5 `/v1` requests in the
+hour, 10 in six hours), so a page means repeated failures, not one stray 5xx.
+See "Volume guard" in `docs/slo.md`.
+
 **Target**: 99.5% of `/v1/*` requests return < 500 over a rolling 30 days.
-**Error budget**: roughly 37–150 5xx responses per month at typical volume.
+**Error budget**: 0.5% of `/v1` requests, about 5 5xx responses a month at
+current volume. 5xx outside `/v1`, or ones Cloud Run returns itself, don't
+count (see SLO 4 "Blind spots" in `docs/slo.md`); a burst of those pages
+through `service-5xx-server-errors.md` instead.
 
 **First place to look**:
 
@@ -17,7 +24,7 @@ share this runbook:
 
   ```
   resource.type="cloud_run_revision"
-  resource.labels.service_name="desirelines-apigateway"
+  resource.labels.service_name="desirelines-api-gateway"
   httpRequest.status>=500
   ```
 
