@@ -188,7 +188,7 @@ def test_preparation_also_removes_inherited_public_write_grants(db_session):
     ).scalar_one()
 
 
-def test_latest_schema_cannot_enable_fences_without_release_requirement(db_url):
+def test_latest_schema_respects_release_writer_requirement(db_url):
     # Also rerun the real callback: a future blanket grant there must not bypass
     # the activation declaration when Flyway runs again on an existing schema.
     candidates = [
@@ -212,8 +212,14 @@ def test_latest_schema_cannot_enable_fences_without_release_requirement(db_url):
             ).scalar_one()
             for operation in ("INSERT", "UPDATE", "DELETE")
         ]
-        assert (
-            not any(permissions) or contract.get("required_writer_protocol", 0) == 1
-        ), (
-            "Fence DML activation must require writer protocol 1 in the release declaration"
-        )
+        required = contract.get("required_writer_protocol", 0)
+        if any(permissions):
+            assert required >= 1, "Fence DML requires writer protocol 1 or higher"
+        generation_enforced = connection.execute(
+            text("""
+                SELECT enforce_generation FROM desirelines.activity_connection_write_policy
+                WHERE singleton
+            """)
+        ).scalar_one()
+        if generation_enforced:
+            assert required >= 2, "Generation enforcement requires writer protocol 2"
