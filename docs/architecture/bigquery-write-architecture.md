@@ -130,8 +130,8 @@ implementation of the mapping and carries a standing drift risk.
 uses `activities` or `activities_staging`, and disconnect cleanup no longer
 deletes from them. In each environment, deploy the release that removed those
 steps, then drop both tables with `bq rm`. Until then, their rows survive a
-disconnect. A release from before that change fails disconnect cleanup once the
-tables are gone, so don't roll back past it.
+disconnect. Don't roll back to an earlier image: it still deletes from both
+tables, and disconnect cleanup fails without their grants.
 
 ## Guarded writer staging
 
