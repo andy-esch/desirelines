@@ -1057,6 +1057,73 @@ resource "google_monitoring_alert_policy" "webhook_owner_check_orphan" {
   }
 }
 
+# HIGH: Strava rejected an allowlisted athlete's credentials: a dead refresh
+# token, or a 401 that persists with a freshly refreshed access token. The
+# dispatcher acks these with 200, because every redelivery would fail the same
+# way, so this counter label is the only signal. Every activity event is dropped
+# until the athlete re-authorizes. Same single-event shape as the orphan alert.
+resource "google_monitoring_alert_policy" "webhook_owner_check_auth_failed" {
+  count = local.enable_webhook_metric_alerts ? 1 : 0
+
+  display_name = "🚨 Webhook for allowlisted athlete whose Strava credentials are rejected"
+  combiner     = "OR"
+
+  documentation {
+    content = <<-EOT
+      **Runbook**: docs/runbooks/webhook-owner-check-auth-failed.md
+
+      **HIGH**: Strava rejected an allowlisted athlete's credentials (a dead
+      refresh token, or still unauthorized with a fresh access token). The
+      event was acked (Strava will not retry) and dropped. Every activity
+      event for this athlete is dropped until they re-authorize.
+
+      **Action**:
+      1. Identify the athlete from the dispatcher log line:
+         `Strava rejected the athlete's credentials`.
+      2. Ask them to re-authorize through the app's Strava connection flow.
+      3. Re-run the backfill for the athlete and the affected years to recover
+         the activities dropped in the meantime.
+
+      **Alert shape**: fires on the first event, like the orphan alert; keep
+      `duration` at `0s`.
+    EOT
+  }
+
+  conditions {
+    display_name = "owner_check{result=auth_failed} > 0 (single event)"
+
+    condition_threshold {
+      filter          = "metric.type=\"prometheus.googleapis.com/desirelines.io/webhook/owner_check/counter\" AND resource.type=\"prometheus_target\" AND metric.labels.result=\"auth_failed\""
+      duration        = "0s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+
+      aggregations {
+        alignment_period     = "60s"
+        per_series_aligner   = "ALIGN_RATE"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  notification_channels = local.notification_channels
+
+  alert_strategy {
+    auto_close = "3600s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
+  }
+}
+
 # MEDIUM: Ownership or admission validation is failing. Dispatcher fail-closes with
 # 500 in this case so Strava retries up to 3× — bounded blast radius — but a
 # sustained outage means legitimate webhooks are dropped after Strava gives up.

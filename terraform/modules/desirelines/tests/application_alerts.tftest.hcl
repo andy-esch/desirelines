@@ -40,6 +40,7 @@ run "dev_application_alerts" {
     condition = (
       length(google_monitoring_alert_policy.webhook_events_absent) == 0 &&
       length(google_monitoring_alert_policy.webhook_owner_check_orphan) == 0 &&
+      length(google_monitoring_alert_policy.webhook_owner_check_auth_failed) == 0 &&
       length(google_monitoring_alert_policy.webhook_owner_check_error) == 0 &&
       length(google_monitoring_alert_policy.webhook_deauth_forged) == 0 &&
       length(google_monitoring_alert_policy.webhook_deauth_cleanup_failing) == 0 &&
@@ -190,6 +191,7 @@ run "prod_application_alerts" {
     condition = (
       length(google_monitoring_alert_policy.webhook_events_absent) == 1 &&
       length(google_monitoring_alert_policy.webhook_owner_check_orphan) == 1 &&
+      length(google_monitoring_alert_policy.webhook_owner_check_auth_failed) == 1 &&
       length(google_monitoring_alert_policy.webhook_owner_check_error) == 1 &&
       length(google_monitoring_alert_policy.webhook_deauth_forged) == 1 &&
       length(google_monitoring_alert_policy.webhook_deauth_cleanup_failing) == 1 &&
@@ -209,6 +211,17 @@ run "prod_application_alerts" {
       ] : one(one(alert.conditions).condition_prometheus_query_language).disable_metric_validation
     ])
     error_message = "Sparse zero-baseline deauth_cleanup alerts must disable metric validation so apply succeeds before the first deauth event."
+  }
+
+  assert {
+    condition = (
+      strcontains(
+        one(google_monitoring_alert_policy.webhook_owner_check_auth_failed[0].conditions[0].condition_threshold).filter,
+        "metric.labels.result=\"auth_failed\"",
+      ) &&
+      one(google_monitoring_alert_policy.webhook_owner_check_auth_failed[0].conditions[0].condition_threshold).duration == "0s"
+    )
+    error_message = "The auth_failed alert keys on the dispatcher's owner_check result label and fires on the first event: the dispatcher acks these, so the label is the only signal."
   }
 
   assert {

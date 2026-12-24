@@ -66,6 +66,9 @@ const (
 	ownerCheckStray   = "stray"
 	ownerCheckOrphan  = "orphan"
 	ownerCheckError   = "error"
+	// ownerCheckAuthFailed: allowlisted, tokens present, but Strava rejects
+	// them. The athlete has to re-authorize before any event can be fetched.
+	ownerCheckAuthFailed = "auth_failed"
 )
 
 // Event-time directions (label values for the event_age histogram). The
@@ -899,7 +902,8 @@ func (h *Handler) handleActivityEvent(ctx context.Context, w http.ResponseWriter
 
 	// Track the owner-check outcome locally; defer the metric so each
 	// request records exactly one result regardless of which branch returns.
-	// Invariant: allowed + stray + orphan + error == total activity events.
+	// Invariant: allowed + stray + orphan + auth_failed + error == total
+	// activity events.
 	result := ownerCheckAllowed
 	defer func() { h.recordOwnerCheck(ctx, webhook, result) }()
 
@@ -961,6 +965,24 @@ func (h *Handler) handleActivityEvent(ctx context.Context, w http.ResponseWriter
 				"correlation_id", correlationID,
 				"owner_id", webhook.OwnerId,
 				"object_id", webhook.ObjectId,
+			)
+			h.writeAcknowledged(w)
+			return
+		case errors.Is(fetchErr, ports.ErrStravaAuthFailed):
+			// Strava rejected this athlete's credentials: a dead refresh token,
+			// or a 401 that persists with a freshly refreshed access token.
+			// Every redelivery fails the same way until the athlete
+			// re-authorizes, so ack once instead of a 500 that Strava retries.
+			// The tokens stay: the grant outlives a dead refresh token, so
+			// deleting them would not stop webhooks and would turn later events
+			// into orphans. An ambiguous token-endpoint 4xx (possibly our own
+			// app credentials) is not this error and still returns 500.
+			result = ownerCheckAuthFailed
+			h.logger.Error("Strava rejected the athlete's credentials, dropping event until they re-authorize",
+				"correlation_id", correlationID,
+				"owner_id", webhook.OwnerId,
+				"object_id", webhook.ObjectId,
+				"error", fetchErr,
 			)
 			h.writeAcknowledged(w)
 			return

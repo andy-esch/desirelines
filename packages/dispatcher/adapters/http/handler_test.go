@@ -430,6 +430,31 @@ func TestHandler_HandleEvent(t *testing.T) {
 			expectedBody:   "acknowledged",
 		},
 		{
+			// A dead refresh token fails every redelivery the same way, so a
+			// 500 would only buy Strava's retries and burn the availability SLO.
+			// Wrapped the way the Strava client wraps it.
+			name:           "Allowlisted owner whose refresh token Strava rejects acknowledged",
+			method:         "POST",
+			contentType:    "application/json",
+			payload:        validPayload,
+			mockSubID:      testSubscriptionID,
+			mockAllowlist:  portstest.NewAllowAllMockAllowlist(),
+			stravaErr:      fmt.Errorf("%w: proactive token refresh failed: %w", ports.ErrStravaAuthFailed, errors.New("strava: refresh token rejected")),
+			expectedStatus: http.StatusOK,
+			expectedBody:   "acknowledged",
+		},
+		{
+			name:           "Allowlisted owner still unauthorized after a token refresh acknowledged",
+			method:         "POST",
+			contentType:    "application/json",
+			payload:        validPayload,
+			mockSubID:      testSubscriptionID,
+			mockAllowlist:  portstest.NewAllowAllMockAllowlist(),
+			stravaErr:      fmt.Errorf("%w: still unauthorized after token refresh", ports.ErrStravaAuthFailed),
+			expectedStatus: http.StatusOK,
+			expectedBody:   "acknowledged",
+		},
+		{
 			// Transient allowlist failure (Firestore unreachable, etc.) —
 			// fail-closed with 500 so Strava retries within its 3-attempt
 			// cap. Better than silently dropping a legitimate user's event
@@ -967,9 +992,9 @@ func TestHandler_OwnerCheck_DeauthBypassesAllowlist(t *testing.T) {
 }
 
 // TestHandler_OwnerCheck_CounterLabels asserts that recordOwnerCheck emits
-// the right `result` label for each of the four outcomes. Without this,
-// the labels could silently rename or typo and the orphan alert (which
-// keys on result="orphan") would stop firing — invisibly.
+// the right `result` label for each outcome. Without this, the labels could
+// silently rename or typo and the orphan and auth_failed alerts (which key on
+// the label value) would stop firing — invisibly.
 //
 // Uses an OTel manual reader so the test asserts what's actually flushed,
 // not just that recordOwnerCheck was reached.
@@ -1046,6 +1071,14 @@ func TestHandler_OwnerCheck_CounterLabels(t *testing.T) {
 			wantResult:   "error",
 			wantStatus:   http.StatusInternalServerError,
 			wantCode:     ErrCodeOwnershipCheckFailed,
+			payloadBytes: validBody,
+		},
+		{
+			name:         "credentials rejected by Strava",
+			allowlist:    portstest.NewAllowAllMockAllowlist(),
+			stravaErr:    fmt.Errorf("%w: token refresh failed: %w", ports.ErrStravaAuthFailed, errors.New("strava: refresh token rejected")),
+			wantResult:   "auth_failed",
+			wantStatus:   http.StatusOK,
 			payloadBytes: validBody,
 		},
 		{
