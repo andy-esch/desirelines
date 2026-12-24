@@ -24,12 +24,13 @@ activity and mapping deletions roll back together.
 | Preparation | 0 | 0 |
 | Compatible Python code; fence writes retry until activation | 1 | 0 |
 | Activation migration grants fence DML | 1 | 1 |
+| Connection generation checks staged with enforcement off | 2 | 1 |
+| Connection generation enforcement enabled by an activation release | 2 | 2 |
 
-The deployment guard reads capability from each authenticated Python image's
-build source and migration requirements from the candidate source. Older v1
-declarations mean protocol 0. The intermediate Python release declares `1/0`;
-V0019's release declares `1/1`. The SQL migration does not verify the live fleet;
-the deployment guard requires the reviewed floor and receipts before Flyway.
+The deployment guard reads capability from the authenticated Python build
+source and the migration requirement from the candidate source. Before
+Flyway, it checks that the reviewed live minimum covers the migration
+requirement and that the image meets that minimum.
 
 Deploy compatible writer, deletion service and backfill in **both environments**
 before activating dev, so production can promote the intermediate release.
@@ -48,16 +49,14 @@ executions and **all queued/running older backend releases**, including guarded
 jobs past their last check. Never rerun a pre-guard workflow.
 
 Before granting DML, publish the owner-reviewed writer floor and its GitOps receipt
-bound to the verified PostgreSQL target. Hosted preflight and every apply attempt
-reject incompatible Python images thereafter; retain both artifacts and use
-compatible protocol-1 rollback targets. After activation, retain fence DML
-grants and both floor artifacts when rolling back images; do not restore
-protocol-0 binaries. The guard checks metadata, not the live fleet.
-Independent enrollment remains separately gated; the bootstrap seal is unchanged.
+bound to the verified PostgreSQL target. Preflight and the check before Flyway
+reject images below the live minimum, including on apply-job reruns. Keep fence
+DML grants and both checkpoint artifacts during rollbacks, and select images
+that meet the minimum.
 
 [Migration tests](../../packages/stravapipe/tests/integration/test_owned_fence_preparation.py)
 cover preservation, real role privileges, independent owner tuples and the
-requirement that granting DML declares protocol 1.
+requirement that the release minimum covers enabled fences.
 [Activation tests](../../packages/stravapipe/tests/integration/test_owned_fence_activation.py)
 cover preservation, least-privilege grants and actual runtime DELETE/full-account
 cleanup under the writer role.
@@ -77,7 +76,9 @@ stages the writer and backfill check with enforcement off. Once enabled, each
 write transaction must match its captured registry binding before taking
 activity locks. Missing or replaced generations fail the transaction.
 
-Before activation, verify SQL bindings, publish the generation-aware writer
-floor, and drain older revisions, jobs, in-flight writes, and unbound deliveries.
-Use the [disconnect hold rollout](deauthorization-cleanup.md#disconnect-hold-preparation)
+Stage protocol-2 images in both environments with migration requirement 1.
+Before raising either environment's minimum to 2, verify the serving revisions,
+backfill job template and SQL bindings. Drain older revisions, job executions,
+in-flight writes and unbound deliveries. Use the
+[disconnect hold rollout](deauthorization-cleanup.md#disconnect-hold-preparation)
 for the cross-store cleanup and rollback gates.

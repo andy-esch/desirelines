@@ -5,6 +5,6 @@
     "apigateway": true,
     "stravapipe": true
   },
-  "writer_protocol": 1,
+  "writer_protocol": 2,
   "required_writer_protocol": 1
 }

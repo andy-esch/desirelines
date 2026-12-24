@@ -739,7 +739,9 @@ class TestWorkflow:
         assert python.dockerfile == "Dockerfile"
 
 
-@pytest.mark.parametrize(("writer", "required"), [(0, 0), (1, 0), (1, 1)])
+@pytest.mark.parametrize(
+    ("writer", "required"), [(0, 0), (1, 0), (1, 1), (2, 1), (2, 2)]
+)
 def test_writer_protocol_stages_are_validated(
     tmp_path: Path, writer: int, required: int
 ) -> None:
@@ -763,7 +765,7 @@ def test_writer_protocol_stages_are_validated(
 
 
 @pytest.mark.parametrize("field", ["writer_protocol", "required_writer_protocol"])
-@pytest.mark.parametrize("invalid", [None, True, "1", 0.5, -1, 2, [], {}])
+@pytest.mark.parametrize("invalid", [None, True, "1", 0.5, -1, 3, [], {}])
 def test_ambiguous_writer_protocol_is_rejected(
     tmp_path: Path, field: str, invalid: object
 ) -> None:
@@ -782,7 +784,7 @@ def test_ambiguous_writer_protocol_is_rejected(
 
 
 @pytest.mark.parametrize(
-    ("writer", "required", "bootstrap"), [(0, 1, True), (1, 0, False)]
+    ("writer", "required", "bootstrap"), [(0, 1, True), (1, 2, True), (2, 1, False)]
 )
 def test_writer_protocol_requires_compatible_code_and_bootstrap(
     tmp_path: Path, writer: int, required: int, bootstrap: bool
