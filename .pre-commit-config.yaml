@@ -41,7 +41,7 @@ repos:
 
 # Secret scanning (Renovate keeps this version in step with `just secrets-check`)
 - repo: https://github.com/betterleaks/betterleaks
-  rev: v1.10.1
+  rev: v2.0.3
   hooks:
   - id: betterleaks
     args: [--config, .betterleaks.toml, --legacy-print] # prints the fingerprint
