@@ -13,7 +13,7 @@ import os
 
 import pytest
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from stravapipe.adapters.postgres import (
     SqlAlchemyActivityRepository,
@@ -120,5 +120,7 @@ def uow(db_session) -> AbstractUnitOfWork:
 
 @pytest.fixture
 def session_factory(db_session):
-    """Session factory that returns the test session."""
-    return lambda: db_session
+    """Make fresh sessions with independent savepoints on the test transaction."""
+    return sessionmaker(
+        db_session.connection(), join_transaction_mode="create_savepoint"
+    )

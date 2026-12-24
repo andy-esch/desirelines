@@ -33,8 +33,13 @@
     },
     "activity_connection_generations": {
       "status": "staged_gap",
-      "mechanism": "V0021 purge_activity_connection staged (REVOKE ALL); unwired",
-      "reason": "Private V0020 binding table staged for connection-generation fencing; wire before V2 hold activation."
+      "mechanism": "V0021 scoped purge staged with per-login grants; live deletion does not call it",
+      "reason": "V0020 stores the app UID and exact connection generation for fencing and scoped cleanup."
+    },
+    "activity_connection_write_policy": {
+      "status": "exempt",
+      "mechanism": "none",
+      "reason": "Operator-owned V0022 singleton stores only an enforcement flag."
     },
     "regions": {
       "status": "exempt",

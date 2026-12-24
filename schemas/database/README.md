@@ -169,6 +169,8 @@ V0018 adds an empty fence table keyed by app UID and provider identity, leaving
 historical tombstones untouched. V0019 grants INSERT/UPDATE/DELETE to the writer
 role after the compatibility checkpoint. Follow the [fence rollout sequence](../../docs/guides/activity-ownership-fences.md)
 for the compatible writer, drainage checkpoint and supported rollback boundary.
+The [connection generation check](../../docs/guides/activity-ownership-fences.md#connection-generation-preparation)
+covers writes racing a scoped disconnect.
 
 ## Creating New Migrations
 

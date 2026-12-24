@@ -11,6 +11,7 @@ from typing import Literal, Self
 from opentelemetry.trace import Tracer
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session, SessionTransaction, sessionmaker
 from sqlalchemy.pool import NullPool, QueuePool
 
@@ -18,10 +19,17 @@ from stravapipe.adapters.postgres._connection import PoolConfig
 from stravapipe.adapters.postgres._repository import SqlAlchemyActivityRepository
 from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.ports.out.unit_of_work import AbstractUnitOfWork
+from stravapipe.shared.constants import ACTIVITY_SOURCE
 from stravapipe.shared.logging import get_logger, log_best_effort
 from stravapipe.shared.tracing import record_span
 
 logger = get_logger(__name__)
+
+_GUARD_CONNECTION_WRITE = text("""
+    SELECT desirelines.guard_activity_connection_write(
+        :source, :subject, :uid, :generation
+    )
+""")
 
 
 def _report_session_cleanup_failure(
@@ -220,12 +228,12 @@ class SqlAlchemyUnitOfWork(AbstractUnitOfWork):
         """Initialize Unit of Work with a session factory.
 
         Args:
-            session_factory: Callable that creates SQLAlchemy sessions.
+            session_factory: Callable that creates fresh SQLAlchemy sessions.
                 Can be a sessionmaker or a lambda for test fixtures.
             tracer: Optional OTel tracer. When set, ``__enter__`` and ``commit``
-                emit ``postgres.session.acquire`` and ``postgres.commit`` spans
-                so connection-checkout and commit latency are visible
-                independently in distributed traces.
+                trace session creation and commit separately.
+            owner: Captured ownership for activity writes. The database checks
+                it in the same transaction before any activity locks or writes.
         """
         self._owner = owner
         self._session_factory = session_factory
@@ -241,14 +249,37 @@ class SqlAlchemyUnitOfWork(AbstractUnitOfWork):
                 "Create a new instance or ensure previous context was exited."
             )
         self._commit_succeeded = False
-        # session_factory() may block on connection-pool checkout under
-        # contention; recording the span here exposes that wait separately
-        # from the actual SQL work that follows.
         with record_span(self._tracer, "postgres.session.acquire"):
-            self._session = self._session_factory()
-        # Initialize repository with the session
-        self.activities = SqlAlchemyActivityRepository(self._session, owner=self._owner)
+            session = self._session_factory()
+        if self._owner is not None:
+            if session.in_transaction():
+                raise RuntimeError("Owned activity writes require a fresh session")
+            event.listen(session, "after_begin", self._guard_activity_write)
+        self._session = session
+        self.activities = SqlAlchemyActivityRepository(session, owner=self._owner)
         return self
+
+    def _guard_activity_write(
+        self, _session: Session, transaction: SessionTransaction, connection: Connection
+    ) -> None:
+        # A savepoint inherits the connection lock. After a commit or rollback
+        # the next transaction must authorize again.
+        if transaction.nested or self._owner is None:
+            return
+        self._commit_succeeded = False
+        try:
+            connection.execute(
+                _GUARD_CONNECTION_WRITE,
+                {
+                    "source": ACTIVITY_SOURCE,
+                    "subject": self._owner.subject,
+                    "uid": self._owner.uid,
+                    "generation": self._owner.generation,
+                },
+            )
+        except StatementError as error:
+            error.hide_parameters = True
+            raise
 
     def __exit__(
         self,
@@ -266,19 +297,27 @@ class SqlAlchemyUnitOfWork(AbstractUnitOfWork):
 
         session = self._session
         commit_succeeded = self._commit_succeeded
+        cleanup: list[tuple[str, Callable[[], None]]] = []
+        if not commit_succeeded:
+            cleanup.append(("rollback", session.rollback))
+        if self._owner is not None:
+            cleanup.append(
+                (
+                    "remove activity write guard",
+                    partial(
+                        event.remove, session, "after_begin", self._guard_activity_write
+                    ),
+                )
+            )
+        cleanup.append(("close", session.close))
+
         cleanup_errors: list[tuple[str, Exception]] = []
-
         try:
-            if not commit_succeeded:
+            for operation, action in cleanup:
                 try:
-                    session.rollback()
-                except Exception as rollback_error:
-                    cleanup_errors.append(("rollback", rollback_error))
-
-            try:
-                session.close()
-            except Exception as close_error:
-                cleanup_errors.append(("close", close_error))
+                    action()
+                except Exception as error:
+                    cleanup_errors.append((operation, error))
         finally:
             # A failed/closed session must never leave the reusable UoW active.
             self._session = None
