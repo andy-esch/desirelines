@@ -439,20 +439,22 @@ func TestHandler_HandleEvent(t *testing.T) {
 			payload:        validPayload,
 			mockSubID:      testSubscriptionID,
 			mockAllowlist:  portstest.NewAllowAllMockAllowlist(),
-			stravaErr:      fmt.Errorf("%w: proactive token refresh failed: %w", ports.ErrStravaAuthFailed, errors.New("strava: refresh token rejected")),
+			stravaErr:      fmt.Errorf("%w: proactive token refresh failed: %w", ports.ErrStravaAuthFailed, ports.ErrRefreshTokenRejected),
 			expectedStatus: http.StatusOK,
 			expectedBody:   "acknowledged",
 		},
 		{
-			name:           "Allowlisted owner still unauthorized after a token refresh acknowledged",
+			// A refresh that succeeded proves the grant is alive, so a 401 that
+			// persists afterwards is not evidence the athlete must re-authorize.
+			name:           "Allowlisted owner still unauthorized after a token refresh returns 500",
 			method:         "POST",
 			contentType:    "application/json",
 			payload:        validPayload,
 			mockSubID:      testSubscriptionID,
 			mockAllowlist:  portstest.NewAllowAllMockAllowlist(),
 			stravaErr:      fmt.Errorf("%w: still unauthorized after token refresh", ports.ErrStravaAuthFailed),
-			expectedStatus: http.StatusOK,
-			expectedBody:   "acknowledged",
+			expectedStatus: http.StatusInternalServerError,
+			expectedCode:   ErrCodeStravaFetchFailed,
 		},
 		{
 			// Transient allowlist failure (Firestore unreachable, etc.) —
@@ -1074,11 +1076,20 @@ func TestHandler_OwnerCheck_CounterLabels(t *testing.T) {
 			payloadBytes: validBody,
 		},
 		{
-			name:         "credentials rejected by Strava",
+			name:         "refresh token rejected by Strava",
 			allowlist:    portstest.NewAllowAllMockAllowlist(),
-			stravaErr:    fmt.Errorf("%w: token refresh failed: %w", ports.ErrStravaAuthFailed, errors.New("strava: refresh token rejected")),
+			stravaErr:    fmt.Errorf("%w: token refresh failed: %w", ports.ErrStravaAuthFailed, ports.ErrRefreshTokenRejected),
 			wantResult:   "auth_failed",
 			wantStatus:   http.StatusOK,
+			payloadBytes: validBody,
+		},
+		{
+			name:         "unauthorized after a successful refresh stays a fetch failure",
+			allowlist:    portstest.NewAllowAllMockAllowlist(),
+			stravaErr:    fmt.Errorf("%w: still unauthorized after token refresh", ports.ErrStravaAuthFailed),
+			wantResult:   "allowed",
+			wantStatus:   http.StatusInternalServerError,
+			wantCode:     ErrCodeStravaFetchFailed,
 			payloadBytes: validBody,
 		},
 		{

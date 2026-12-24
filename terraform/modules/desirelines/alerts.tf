@@ -1057,29 +1057,29 @@ resource "google_monitoring_alert_policy" "webhook_owner_check_orphan" {
   }
 }
 
-# HIGH: Strava rejected an allowlisted athlete's credentials: a dead refresh
-# token, or a 401 that persists with a freshly refreshed access token. The
-# dispatcher acks these with 200, because every redelivery would fail the same
-# way, so this counter label is the only signal. Every activity event is dropped
-# until the athlete re-authorizes. Same single-event shape as the orphan alert.
+# HIGH: Strava refused an allowlisted athlete's refresh token, confirmed against
+# an uncached token-store read. The dispatcher acks these with 200, because
+# every redelivery would fail the same way, so this counter label is the only
+# signal. Activity events are dropped until the athlete re-authorizes. Same
+# single-event shape as the orphan alert.
 resource "google_monitoring_alert_policy" "webhook_owner_check_auth_failed" {
   count = local.enable_webhook_metric_alerts ? 1 : 0
 
-  display_name = "🚨 Webhook for allowlisted athlete whose Strava credentials are rejected"
+  display_name = "🚨 Webhook for allowlisted athlete whose Strava refresh token is rejected"
   combiner     = "OR"
 
   documentation {
     content = <<-EOT
       **Runbook**: docs/runbooks/webhook-owner-check-auth-failed.md
 
-      **HIGH**: Strava rejected an allowlisted athlete's credentials (a dead
-      refresh token, or still unauthorized with a fresh access token). The
-      event was acked (Strava will not retry) and dropped. Every activity
-      event for this athlete is dropped until they re-authorize.
+      **HIGH**: Strava refused an allowlisted athlete's refresh token, and
+      Firestore still holds that token (not a stale cache). The event was
+      acked (Strava will not retry) and dropped. Activity events for this
+      athlete are dropped until they re-authorize.
 
       **Action**:
       1. Identify the athlete from the dispatcher log line:
-         `Strava rejected the athlete's credentials`.
+         `Strava rejected the athlete's refresh token`.
       2. Ask them to re-authorize through the app's Strava connection flow.
       3. Re-run the backfill for the athlete and the affected years to recover
          the activities dropped in the meantime.

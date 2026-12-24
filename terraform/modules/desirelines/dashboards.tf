@@ -901,7 +901,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
         #   allowed     — happy path; matches the webhook/events rate
         #   stray       — not allowlisted; expected, ack'd silently
         #   orphan      — allowlisted but no Firestore tokens; alerts
-        #   auth_failed — Strava rejects the athlete's tokens; alerts
+        #   auth_failed — Strava refuses the refresh token; alerts
         #   error       — allowlist read failed; alerts at >1/min
         {
           yPos   = 70

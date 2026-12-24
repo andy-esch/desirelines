@@ -29,7 +29,7 @@ look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.
 - [apigateway 429 surge (rate-limit engagement)](apigateway-rate-limited-surge.md)
 - [dispatcher 400 surge (webhook tampering)](dispatcher-bad-request-surge.md)
 - [Webhook for allowlisted athlete with no tokens (orphan)](webhook-owner-check-orphan.md)
-- [Webhook for allowlisted athlete whose Strava credentials are rejected](webhook-owner-check-auth-failed.md)
+- [Webhook for allowlisted athlete whose Strava refresh token is rejected](webhook-owner-check-auth-failed.md)
 - [Dispatcher deauthorization confirmation, cleanup, or forgery](webhook-deauth-cleanup.md)
 - [Strava sport_type with no registry mapping](unknown-sport-type-detected.md)
 

@@ -66,8 +66,9 @@ const (
 	ownerCheckStray   = "stray"
 	ownerCheckOrphan  = "orphan"
 	ownerCheckError   = "error"
-	// ownerCheckAuthFailed: allowlisted, tokens present, but Strava rejects
-	// them. The athlete has to re-authorize before any event can be fetched.
+	// ownerCheckAuthFailed: allowlisted, tokens present, but Strava refuses the
+	// refresh token. The athlete has to re-authorize before any event can be
+	// fetched.
 	ownerCheckAuthFailed = "auth_failed"
 )
 
@@ -968,17 +969,17 @@ func (h *Handler) handleActivityEvent(ctx context.Context, w http.ResponseWriter
 			)
 			h.writeAcknowledged(w)
 			return
-		case errors.Is(fetchErr, ports.ErrStravaAuthFailed):
-			// Strava rejected this athlete's credentials: a dead refresh token,
-			// or a 401 that persists with a freshly refreshed access token.
-			// Every redelivery fails the same way until the athlete
-			// re-authorizes, so ack once instead of a 500 that Strava retries.
-			// The tokens stay: the grant outlives a dead refresh token, so
-			// deleting them would not stop webhooks and would turn later events
-			// into orphans. An ambiguous token-endpoint 4xx (possibly our own
-			// app credentials) is not this error and still returns 500.
+		case errors.Is(fetchErr, ports.ErrRefreshTokenRejected):
+			// Strava refused this athlete's refresh token, and the client
+			// confirmed the token store still holds it (not a stale cache). Every
+			// redelivery fails the same way until the athlete re-authorizes, so
+			// ack once instead of a 500 that Strava retries. The tokens stay: the
+			// grant outlives a dead refresh token, so deleting them would not stop
+			// webhooks and would turn later events into orphans. Not covered, and
+			// still 500: an ambiguous token-endpoint 4xx (possibly our own app
+			// credentials) and a 401 that persists after a successful refresh.
 			result = ownerCheckAuthFailed
-			h.logger.Error("Strava rejected the athlete's credentials, dropping event until they re-authorize",
+			h.logger.Error("Strava rejected the athlete's refresh token, dropping event until they re-authorize",
 				"correlation_id", correlationID,
 				"owner_id", webhook.OwnerId,
 				"object_id", webhook.ObjectId,

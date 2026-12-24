@@ -41,8 +41,9 @@ var (
 	// errRefreshTokenRejected marks a structured rejection that specifically
 	// identifies the athlete's refresh token as invalid. A bare 400/401 is not
 	// enough: Strava uses the same statuses for application-credential errors,
-	// which must never be interpreted as an athlete revoking access.
-	errRefreshTokenRejected = errors.New("strava: refresh token rejected")
+	// which must never be interpreted as an athlete revoking access. An alias
+	// of the port sentinel, which the webhook handler acks on.
+	errRefreshTokenRejected = ports.ErrRefreshTokenRejected
 
 	// errCallerContextEnded marks a request cut short by the *caller's*
 	// context — the shared per-request budget (handleEventDeadline) expiring
@@ -369,9 +370,35 @@ func (c *Client) FetchActivity(ctx context.Context, owner ports.CredentialOwner,
 		return nil, err
 	}
 
-	// Breaker wraps the retry loop (not vice versa): the breaker counts
-	// exhausted *operations* as failures, not individual HTTP attempts,
-	// which is what Microsoft's combined-pattern guidance prescribes.
+	body, err := c.fetchThroughBreaker(ctx, activityID, owner, tokens)
+	if !errors.Is(err, errRefreshTokenRejected) {
+		return body, err
+	}
+
+	// A rejected refresh token is final only if the token store still holds
+	// it, the same check VerifyGrant makes before trusting a rejection. The
+	// rejection dropped any cached entry, so this read is authoritative and
+	// sees tokens another process wrote within the cache TTL: a gateway
+	// re-authorization, or the backfill job's refresh rotating the token. The
+	// webhook handler acks a rejection instead of letting Strava redeliver, so
+	// this re-read is the only recovery for that case.
+	fresh, getErr := c.tokenStore.GetTokens(ctx, owner)
+	if getErr != nil {
+		err = fmt.Errorf("re-read tokens after rejected refresh for athlete %d: %w", ownerID, getErr)
+		return nil, err
+	}
+	if sameGrantCredentials(tokens, fresh) {
+		return nil, err
+	}
+	body, err = c.fetchThroughBreaker(ctx, activityID, owner, fresh)
+	return body, err
+}
+
+// fetchThroughBreaker runs one fetch operation inside the circuit breaker.
+// Breaker wraps the retry loop (not vice versa): the breaker counts
+// exhausted *operations* as failures, not individual HTTP attempts,
+// which is what Microsoft's combined-pattern guidance prescribes.
+func (c *Client) fetchThroughBreaker(ctx context.Context, activityID int64, owner ports.CredentialOwner, tokens *stravatoken.Data) ([]byte, error) {
 	body, err := c.breaker.Execute(func() ([]byte, error) {
 		return c.fetchActivityWithTokens(ctx, owner, activityID, tokens)
 	})
@@ -381,9 +408,9 @@ func (c *Client) FetchActivity(ctx context.Context, owner ports.CredentialOwner,
 		// retries), but stamp the span so the breaker-open case is
 		// filterable in Cloud Trace without log-mining.
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("desirelines.strava.breaker_open", true))
-		err = fmt.Errorf("%w: circuit breaker open: %w", ErrStravaAPI, err)
-		return nil, err
+		return nil, fmt.Errorf("%w: circuit breaker open: %w", ErrStravaAPI, err)
 	}
+	//nolint:wrapcheck // The breaker hands back fetchActivityWithTokens' own error verbatim.
 	return body, err
 }
 

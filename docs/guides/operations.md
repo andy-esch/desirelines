@@ -101,7 +101,7 @@ refresh command; missing or revoked grants require the athlete to reauthorize.
 See [`webhook-owner-check-orphan.md`](../runbooks/webhook-owner-check-orphan.md)
 (no tokens) and
 [`webhook-owner-check-auth-failed.md`](../runbooks/webhook-owner-check-auth-failed.md)
-(tokens Strava refuses).
+(a refresh token Strava refuses).
 
 1. Resolve the athlete through `provider_accounts/strava:{athleteID}`, then
    inspect `users/{uid}/private/strava_tokens`. See the

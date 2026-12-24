@@ -20,6 +20,12 @@ var (
 	// token. Deliberately distinct from a transient Strava failure: retrying
 	// cannot resolve it, only the athlete re-authorizing can.
 	ErrStravaAuthFailed = errors.New("strava authentication failed")
+	// ErrRefreshTokenRejected is returned, alongside ErrStravaAuthFailed, when
+	// Strava's token endpoint refused the owner's refresh token with its
+	// structured refresh-token error. FetchActivity returns it only after an
+	// authoritative token-store read still holds the refused credentials, so
+	// redelivery cannot help: the athlete has to re-authorize.
+	ErrRefreshTokenRejected = errors.New("strava: refresh token rejected")
 	// ErrTokenConflict is returned when a concurrent token refresh was detected.
 	// The caller should re-read the tokens and retry with the winner's values.
 	ErrTokenConflict = errors.New("token conflict: concurrent refresh detected")
