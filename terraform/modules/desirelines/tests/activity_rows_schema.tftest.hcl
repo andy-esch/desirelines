@@ -166,6 +166,81 @@ run "dev_preserves_deployed_schema" {
   }
 }
 
+run "guarded_rows_dead_letter_to_their_own_queue" {
+  command = plan
+  variables {
+    environment                      = "prod"
+    enable_guarded_analytics_staging = true
+  }
+
+  override_resource {
+    target          = google_pubsub_topic.activity_rows_guarded_dead_letter[0]
+    override_during = plan
+    values = {
+      id = "projects/desirelines-test/topics/guarded-dlq"
+    }
+  }
+
+  assert {
+    condition = (
+      google_pubsub_subscription.activity_rows_guarded[0].dead_letter_policy[0].dead_letter_topic == "projects/desirelines-test/topics/guarded-dlq" &&
+      google_pubsub_topic.activity_rows_guarded_dead_letter[0].name != google_pubsub_topic.activity_rows_dead_letter.name &&
+      google_pubsub_subscription.activity_rows_guarded_dlq_monitoring[0].topic == google_pubsub_topic.activity_rows_guarded_dead_letter[0].name &&
+      google_pubsub_subscription.activity_rows_guarded_dlq_monitoring[0].expiration_policy[0].ttl == "" &&
+      google_pubsub_topic_iam_member.activity_rows_guarded_dlq_publisher[0].topic == google_pubsub_topic.activity_rows_guarded_dead_letter[0].name &&
+      google_pubsub_topic_iam_member.activity_rows_guarded_dlq_publisher[0].member == "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com" &&
+      google_pubsub_subscription_iam_member.activity_rows_guarded_dlq_subscriber[0].subscription == google_pubsub_subscription.activity_rows_guarded[0].name &&
+      google_pubsub_subscription_iam_member.activity_rows_guarded_dlq_subscriber[0].member == "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com"
+    )
+    error_message = "Held guarded rows must reach a separate dead-letter queue that Pub/Sub can write to."
+  }
+
+  assert {
+    condition     = length(google_cloud_scheduler_job.guarded_analytics) == 0 && length(google_service_account.guarded_analytics_scheduler) == 0
+    error_message = "The guarded job must stay on demand until a schedule is set."
+  }
+}
+
+run "schedule_runs_only_the_guarded_job" {
+  command = plan
+  variables {
+    environment                       = "prod"
+    enable_guarded_analytics_staging  = true
+    enable_guarded_analytics_prod_job = true
+    guarded_analytics_schedule        = "20 * * * *"
+  }
+
+  override_resource {
+    target          = google_service_account.guarded_analytics_scheduler[0]
+    override_during = plan
+    values = {
+      email = "guarded-analytics-scheduler@desirelines-test.iam.gserviceaccount.com"
+    }
+  }
+
+  assert {
+    condition = (
+      google_cloud_scheduler_job.guarded_analytics[0].schedule == "20 * * * *" &&
+      google_cloud_scheduler_job.guarded_analytics[0].http_target[0].uri == "https://run.googleapis.com/v2/projects/desirelines-test/locations/${var.gcp_region}/jobs/desirelines-guarded-analytics:run" &&
+      google_cloud_scheduler_job.guarded_analytics[0].http_target[0].oauth_token[0].service_account_email == google_service_account.guarded_analytics_scheduler[0].email &&
+      google_cloud_run_v2_job_iam_member.guarded_analytics_scheduler[0].name == google_cloud_run_v2_job.guarded_analytics[0].name &&
+      google_cloud_run_v2_job_iam_member.guarded_analytics_scheduler[0].role == "roles/run.invoker" &&
+      google_cloud_run_v2_job_iam_member.guarded_analytics_scheduler[0].member == "serviceAccount:${google_service_account.guarded_analytics_scheduler[0].email}"
+    )
+    error_message = "The scheduler must run the guarded job with an identity that can do nothing else."
+  }
+}
+
+run "schedule_requires_the_prod_job" {
+  command = plan
+  variables {
+    environment                      = "prod"
+    enable_guarded_analytics_staging = true
+    guarded_analytics_schedule       = "20 * * * *"
+  }
+  expect_failures = [var.guarded_analytics_schedule]
+}
+
 run "dev_routes_activity_rows_to_the_guarded_queue" {
   command = plan
   variables {
@@ -386,7 +461,7 @@ run "prod_stages_idle_guarded_job" {
         "-m", "stravapipe.cloudrun.guarded_analytics_job", "--environment", "prod"
       ])
     )
-    error_message = "The prod job must run a single batch with the guarded identity and verified pipeline image."
+    error_message = "The prod job must run one task with the guarded identity and verified pipeline image."
   }
 
   assert {

@@ -42,6 +42,7 @@ def destinations(service: str, environment: str) -> tuple[str, str, str]:
         "postgres-writer": "desirelines_activity_events",
         "deletion-service": DEAUTH_TOPIC,
         "activity-rows": f"desirelines-activity-rows-{environment}",
+        "activity-rows-guarded": f"desirelines-activity-rows-guarded-{environment}",
     }
     if service not in topics:
         raise ReplayError("Unsupported service")
@@ -105,7 +106,7 @@ class PubSub:
             raise ReplayError("Invalid topic schema settings")
         encoding = settings.get("encoding")
         if encoding not in ("JSON", "BINARY") or (
-            encoding == "BINARY" and service != "activity-rows"
+            encoding == "BINARY" and not service.startswith("activity-rows")
         ):
             raise ReplayError("Unsupported topic encoding for this service")
         return str(encoding)
@@ -334,7 +335,13 @@ def confirm(environment: str, topic: str, subscription: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "service", choices=("postgres-writer", "deletion-service", "activity-rows")
+        "service",
+        choices=(
+            "postgres-writer",
+            "deletion-service",
+            "activity-rows",
+            "activity-rows-guarded",
+        ),
     )
     parser.add_argument("environment", choices=("dev", "prod"))
     parser.add_argument(

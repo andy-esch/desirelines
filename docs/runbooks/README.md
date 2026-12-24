@@ -14,6 +14,7 @@ look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.
 - [DLQ: PostgreSQL Writer has messages](dlq-postgres-writer.md)
 - [DLQ: Deletion Service has messages](dlq-deletion-service.md)
 - [DLQ: Activity Rows (BigQuery CDC) has messages](dlq-activity-rows.md)
+- [DLQ: Guarded activity rows has messages](guarded-activity-rows.md)
 - [Cloud Run 5xx errors outside SLO coverage](service-5xx-server-errors.md)
 - [apigateway /api/health uptime failing](apigateway-uptime-failing.md)
 - [frontend root uptime failing](frontend-uptime-failing.md)
@@ -22,6 +23,7 @@ look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.
 ## High
 
 - [Pub/Sub old unacked messages](pubsub-old-unacked-messages.md)
+- [Guarded activity rows waiting over 3 hours](guarded-activity-rows.md)
 - [apigateway /api/ready failing](apigateway-readiness-failing.md)
 - [Python service /ready failing](python-readiness-failing.md)
 - [Postgres connection pool near exhaustion](postgres-pool-exhaustion.md)
@@ -61,7 +63,7 @@ SLO specs live in [`docs/slo.md`](../slo.md).
 - [Reading traces](reading-traces.md) — trace inspection and the slow-pattern
   table. Not an alert; referenced by several runbooks above.
 - [Redriving a DLQ](dlq-redrive.md) — replaying dead-lettered messages onto
-  their source topic. Referenced by the three DLQ runbooks.
+  their source topic. Referenced by the DLQ runbooks.
 
 ## Operations
 

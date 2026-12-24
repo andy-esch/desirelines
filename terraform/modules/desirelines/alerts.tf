@@ -1254,6 +1254,99 @@ resource "google_monitoring_alert_policy" "dlq_activity_rows" {
   }
 }
 
+# HIGH: the guarded writer isn't clearing its queue. An hourly schedule leaves a
+# healthy row waiting for up to about an hour, so three hours means missed or
+# failing runs. It fires well before a held row is dead-lettered.
+resource "google_monitoring_alert_policy" "guarded_rows_waiting" {
+  count = local.stage_guarded_analytics ? 1 : 0
+
+  display_name = "⚠️ Guarded Activity Rows Waiting Over 3 Hours"
+  combiner     = "OR"
+
+  documentation {
+    content = <<-EOT
+      **Runbook**: docs/runbooks/guarded-activity-rows.md
+
+      **HIGH**: The guarded analytics job hasn't written one or more activity
+      rows. After about ten failed runs, a row moves to the dead-letter queue.
+
+      **Action**: Check that the job is scheduled and running, then read its
+      logs for `Holding guarded analytics deliveries`.
+    EOT
+  }
+
+  conditions {
+    display_name = "Oldest guarded row waiting > 3 hours"
+
+    condition_threshold {
+      filter          = "resource.type=\"pubsub_subscription\" AND resource.labels.subscription_id=\"${google_pubsub_subscription.activity_rows_guarded[0].name}\" AND metric.type=\"pubsub.googleapis.com/subscription/oldest_unacked_message_age\""
+      duration        = "300s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 10800 # 3 hours
+
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_MAX"
+      }
+    }
+  }
+
+  notification_channels = local.notification_channels
+
+  alert_strategy {
+    auto_close = "3600s"
+  }
+}
+
+# CRITICAL: the guarded writer gave up on activity rows.
+resource "google_monitoring_alert_policy" "dlq_activity_rows_guarded" {
+  count = local.stage_guarded_analytics ? 1 : 0
+
+  display_name = "🚨 DLQ: Guarded Activity Rows Has Messages"
+  combiner     = "OR"
+
+  documentation {
+    content = <<-EOT
+      **Runbook**: docs/runbooks/guarded-activity-rows.md
+
+      **CRITICAL**: One or more activity rows failed about ten guarded writer
+      runs. They stay in the dead-letter queue for 14 days, then are lost.
+
+      **Action**: Find the reason in the job's logs, fix it, then replay with
+      `just dlq-replay activity-rows-guarded <env>`.
+    EOT
+  }
+
+  conditions {
+    display_name = "Guarded activity rows DLQ has messages"
+
+    condition_threshold {
+      filter          = "resource.type=\"pubsub_subscription\" AND resource.labels.subscription_id=\"${google_pubsub_subscription.activity_rows_guarded_dlq_monitoring[0].name}\" AND metric.type=\"pubsub.googleapis.com/subscription/num_undelivered_messages\""
+      duration        = "60s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
+  notification_channels = local.notification_channels
+
+  alert_strategy {
+    auto_close = "1800s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
+  }
+}
+
 # MEDIUM: the dispatcher cannot publish activity rows at all.
 # Distinct from the DLQ alert above, which catches rows BigQuery received and
 # refused; this catches rows that never left the dispatcher — a marshal failure,

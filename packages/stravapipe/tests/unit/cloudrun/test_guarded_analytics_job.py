@@ -2,6 +2,7 @@ import base64
 import json
 from unittest.mock import ANY, MagicMock, Mock, call
 
+from google.api_core.exceptions import BadRequest, Forbidden
 from google.cloud import bigquery
 import pytest
 
@@ -26,14 +27,16 @@ def clients(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return clients
 
 
-def delivery() -> dict[str, object]:
+def delivery(
+    activity_id: int = 9007199254741001, lease: str = "lease"
+) -> dict[str, object]:
     row = ActivityRow(
-        id=9007199254741001,
+        id=activity_id,
         _CHANGE_TYPE="DELETE",
         _CHANGE_SEQUENCE_NUMBER="0000000000000064/0000000000000001",
     )
     return {
-        "ackId": "lease",
+        "ackId": lease,
         "message": {
             "messageId": "delivery",
             "data": base64.b64encode(row.SerializeToString()).decode(),
@@ -64,7 +67,7 @@ def test_acknowledges_only_after_bigquery_commit(
 
     response = clients.pubsub.post.return_value
     response.status_code = 200
-    response.json.return_value = {"receivedMessages": [delivery()]}
+    response.json.side_effect = [{"receivedMessages": [delivery()]}, {}]
     clients.db.query.return_value.job_id = "write-job"
     if commit_times_out:
         clients.db.query.return_value.result.side_effect = TimeoutError(
@@ -109,14 +112,15 @@ def test_acknowledges_only_after_bigquery_commit(
         call.db.query().result(timeout=65, job_retry=None),
     ]
     if not commit_times_out:
-        expected.append(
+        expected += [
             call.pubsub.post(
                 f"{subscription}:acknowledge",
                 json={"ackIds": ["lease"]},
                 allow_redirects=False,
                 timeout=15,
-            )
-        )
+            ),
+            expected[0],
+        ]
     assert observed == expected
 
 
@@ -213,3 +217,83 @@ def test_schema_ahead_of_decoder_stops_before_pull(
         job.main([])
     clients.db.query.assert_not_called()
     clients.pubsub.post.assert_not_called()
+
+
+@pytest.fixture
+def queue(clients: MagicMock) -> MagicMock:
+    """Serve pulls from ``batches`` and reject writes that include a ``bad`` ID."""
+    queue = MagicMock(batches=[], bad=set(), acked=[], writes=[])
+
+    def post(url: str, *, json: dict[str, object], **_: object) -> Mock:
+        response = Mock(status_code=200, content=b"{}")
+        if url.endswith(":acknowledge"):
+            queue.acked += json["ackIds"]
+        else:
+            batch = queue.batches.pop(0) if queue.batches else []
+            response.json.return_value = {"receivedMessages": batch}
+        return response
+
+    def query(_sql: str, *, job_config: bigquery.QueryJobConfig, **_: object) -> Mock:
+        rows = job_config.query_parameters[0].values
+        ids = {int(json.loads(row)["id"]) for row in rows}
+        queue.writes.append(ids)
+        result = Mock(job_id="write-job")
+        if ids & queue.bad:
+            result.result.side_effect = BadRequest("each delivery needs a connection")
+        return result
+
+    clients.pubsub.post.side_effect = post
+    clients.db.query.side_effect = query
+    return queue
+
+
+def test_drains_every_batch(queue: MagicMock) -> None:
+    queue.batches = [[delivery(1, "a")], [delivery(2, "b")]]
+    job.main([])
+    assert queue.writes == [{1}, {2}]
+    assert queue.acked == ["a", "b"]
+
+
+def test_holds_only_the_rejected_activity(queue: MagicMock) -> None:
+    undecodable = {"ackId": "junk", "message": {"messageId": "junk"}}
+    queue.batches = [
+        [delivery(1, "a"), delivery(2, "b"), delivery(2, "b2"), undecodable],
+        [delivery(3, "c")],
+    ]
+    queue.bad = {2}
+    with pytest.raises(RuntimeError, match="Held 3 guarded analytics deliveries"):
+        job.main([])
+    # The undecodable row stops the first batch before it reaches BigQuery.
+    assert queue.writes == [{1}, {2}, {3}]
+    assert queue.acked == ["a", "c"]
+
+
+def test_a_fully_held_batch_does_not_block_later_rows(queue: MagicMock) -> None:
+    """Pub/Sub may return one message per pull, so a batch can be one bad row."""
+    queue.batches = [[delivery(2, "bad")], [delivery(1, "good")]]
+    queue.bad = {2}
+    with pytest.raises(RuntimeError, match="Held 1 guarded analytics deliveries"):
+        job.main([])
+    assert queue.acked == ["good"]
+
+
+def test_other_bigquery_errors_stop_the_run(
+    clients: MagicMock, queue: MagicMock
+) -> None:
+    queue.batches = [[delivery(1, "a"), delivery(2, "b")]]
+    clients.db.query.side_effect = Forbidden("missing grant")
+    with pytest.raises(Forbidden):
+        job.main([])
+    clients.db.query.assert_called_once()
+    assert queue.acked == []
+
+
+def test_stops_starting_work_when_time_runs_out(
+    queue: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = iter([0, 0, job.WORK_SECONDS])
+    monkeypatch.setattr(job.time, "monotonic", lambda: next(clock))
+    queue.batches = [[delivery(1, "a")], [delivery(2, "b")]]
+    job.main([])
+    assert queue.acked == ["a"]
+    assert len(queue.batches) == 1

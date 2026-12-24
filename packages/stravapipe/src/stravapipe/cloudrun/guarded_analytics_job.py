@@ -1,27 +1,37 @@
-"""Pull and commit one batch from the staged guarded analytics subscription."""
+"""Drain the guarded analytics subscription into BigQuery."""
 
 import argparse
 from collections.abc import Sequence
 from functools import partial
 from http import HTTPStatus
+import time
 from typing import Any
 
-# BigQuery supplies google-auth transitively.
+# BigQuery supplies google-api-core and google-auth transitively.
+from google.api_core.exceptions import BadRequest  # pants: no-infer-dep
 import google.auth  # pants: no-infer-dep
 from google.auth.transport.requests import AuthorizedSession  # pants: no-infer-dep
 from google.cloud import bigquery
+from google.protobuf.message import DecodeError
 
 from stravapipe.adapters.gcp.guarded_analytics import (
     ACTIVITY_TABLE,
     DATASET,
     PROJECTS,
     GuardedWriter,
+    decode,
 )
 from stravapipe.shared.logging import setup_logging
 
 logger = setup_logging(__name__)
 PUBSUB_API = "https://pubsub.googleapis.com/v1"
 MAX_MESSAGES = 50
+# Stop starting work here. The last write needs up to 145 seconds more, and the
+# Cloud Run job times out at 600.
+WORK_SECONDS = 400
+# A delivery that can't be decoded, or one BigQuery refuses. Anything else, such
+# as an outage or a missing grant, stops the run.
+REJECTED = (ValueError, KeyError, DecodeError, BadRequest)
 
 
 def _pull(session: AuthorizedSession, subscription: str) -> list[dict[str, Any]]:
@@ -55,6 +65,71 @@ def _acknowledge(
         raise RuntimeError(f"Pub/Sub acknowledge returned HTTP {response.status_code}")
 
 
+def _write_separately(
+    writer: GuardedWriter, messages: list[dict[str, Any]], stop_at: float
+) -> int:
+    """Commit each activity on its own and return how many deliveries are held.
+
+    Held deliveries stay unacknowledged. Pub/Sub redelivers them to later runs,
+    then dead-letters them.
+    """
+    held = 0
+    activities: dict[str, list[dict[str, Any]]] = {}
+    for item in messages:
+        try:
+            activity_id = decode(item["message"])["id"]
+        except REJECTED as error:
+            held += 1
+            _log_held([item], error)
+        else:
+            # Keep one activity's deliveries together so that rows claiming it for
+            # different owners are held, instead of the first one winning.
+            activities.setdefault(activity_id, []).append(item)
+    for items in activities.values():
+        if time.monotonic() >= stop_at:
+            logger.warning("Out of time; the remaining deliveries will be redelivered")
+            break
+        try:
+            writer.run_batch(items)
+        except REJECTED as error:
+            held += len(items)
+            _log_held(items, error)
+    return held
+
+
+def _log_held(items: list[dict[str, Any]], error: Exception) -> None:
+    logger.error(
+        "Holding guarded analytics deliveries %s: %s",
+        [item.get("message", {}).get("messageId") for item in items],
+        error,
+    )
+
+
+def _drain(session: AuthorizedSession, writer: GuardedWriter) -> None:
+    stop_at = time.monotonic() + WORK_SECONDS
+    held = 0
+    while time.monotonic() < stop_at:
+        messages = _pull(session, writer.subscription)
+        if not messages:
+            logger.info("No more guarded analytics deliveries")
+            break
+        try:
+            job = writer.run_batch(messages)
+        except REJECTED as error:
+            logger.warning(
+                "Batch rejected; writing each activity separately: %s", error
+            )
+            held += _write_separately(writer, messages, stop_at)
+        else:
+            logger.info(
+                "Committed and acknowledged %d guarded analytics deliveries in BigQuery job %s",
+                len(messages),
+                job.job_id if job else None,
+            )
+    if held:
+        raise RuntimeError(f"Held {held} guarded analytics deliveries")
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment", choices=PROJECTS, default="dev")
@@ -80,16 +155,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         writer = GuardedWriter(
             db, partial(_acknowledge, session), table.schema, environment=environment
         )
-        messages = _pull(session, writer.subscription)
-        job = writer.run_batch(messages)
-        if job is None:
-            logger.info("No guarded analytics deliveries received")
-        else:
-            logger.info(
-                "Committed and acknowledged %d guarded analytics deliveries in BigQuery job %s",
-                len(messages),
-                job.job_id,
-            )
+        _drain(session, writer)
 
 
 if __name__ == "__main__":

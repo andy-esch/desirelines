@@ -204,6 +204,16 @@
       "retention_seconds": 604800,
       "status": "staged_gap",
       "reason": "7d staged pull sub for guarded analytics job; not yet live-routed."
+    },
+    "google_pubsub_topic.activity_rows_guarded_dead_letter": {
+      "retention_seconds": 1209600,
+      "status": "staged_gap",
+      "reason": "14d retention of rows the guarded writer held; the connection fence drops a purged owner's rows on replay."
+    },
+    "google_pubsub_subscription.activity_rows_guarded_dlq_monitoring": {
+      "retention_seconds": 1209600,
+      "status": "staged_gap",
+      "reason": "14d DLQ monitoring sub for held guarded analytics rows."
     }
   },
   "caches": {
