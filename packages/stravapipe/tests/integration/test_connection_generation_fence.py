@@ -1,6 +1,7 @@
 """Test the staged PostgreSQL connection fence against real transactions."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import UTC, datetime
 
 import pytest
@@ -8,7 +9,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from stravapipe.adapters.postgres import SqlAlchemyActivityRepository
+from stravapipe.adapters.postgres import (
+    SqlAlchemyActivityRepository,
+    SqlAlchemyUnitOfWork,
+)
 from stravapipe.domain import StandardActivity
 from stravapipe.domain.activity import MetaAthlete
 from stravapipe.domain.ownership import ActivityOwner
@@ -47,7 +51,7 @@ INSERT_FENCE = text(f"""
 
 @pytest.fixture(scope="module")
 def engine(db_url):
-    with migrated_database(db_url, 21) as isolated:
+    with migrated_database(db_url, 22) as isolated:
         yield isolated
 
 
@@ -258,34 +262,46 @@ def test_fence_rejects_transaction_snapshots_that_can_go_stale(engine):
 )
 def test_writer_and_purge_serialize_through_commit(engine, purge_first):
     binding = BINDING | {"subject": "444" if purge_first else "555"}
-    owner = ActivityOwner(binding["uid"], binding["subject"])
+    owner = ActivityOwner(binding["uid"], binding["subject"], binding["generation"])
     external_id = int(owner.subject)
-    with Session(engine) as first, Session(engine) as second:
+    with Session(engine) as first, Session(engine) as second, ExitStack() as stack:
         first.execute(INSERT_BINDING, binding)
+        first.execute(
+            text("""
+            UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
+        """)
+        )
         first.commit()
 
-        def write(session):
-            session.execute(REQUIRE_BINDING, binding)
-            insert_activity(session, external_id, owner)
+        def write():
+            with SqlAlchemyUnitOfWork(lambda: second, owner=owner) as uow:
+                insert_activity(second, external_id, owner)
+                uow.commit()
 
         def purge(session):
             return session.execute(PURGE, binding).scalar_one()
 
+        writer = None
         if purge_first:
             assert purge(first) == 0
         else:
-            write(first)
+            writer = stack.enter_context(
+                SqlAlchemyUnitOfWork(lambda: first, owner=owner)
+            )
+            insert_activity(first, external_id, owner)
 
         second.execute(text("SET LOCAL statement_timeout = '12s'"))
         pid = second.execute(text("SELECT pg_backend_pid()")).scalar_one()
         with ThreadPoolExecutor(max_workers=1) as pool:
-            waiting = pool.submit(write if purge_first else purge, second)
+            waiting = pool.submit(write) if purge_first else pool.submit(purge, second)
             wait_until_waiting_on_a_lock(engine, pid)
-            first.commit()
+            if writer is None:
+                first.commit()
+            else:
+                writer.commit()
             if purge_first:
                 with pytest.raises(DBAPIError, match="generation does not match"):
                     waiting.result(timeout=15)
-                second.rollback()
             else:
                 assert waiting.result(timeout=15) == 1
                 second.commit()

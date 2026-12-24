@@ -13,6 +13,7 @@ from stravapipe.adapters.postgres._unit_of_work import (
     SqlAlchemyUnitOfWork,
     create_session_factory,
 )
+from stravapipe.domain.ownership import ActivityOwner
 
 
 def _tracer_with_span(
@@ -455,3 +456,31 @@ class TestCreateSessionFactoryTimeouts:
         connection = _begin_transaction(sessionmaker(bind=MagicMock()))
 
         connection.execute.assert_not_called()
+
+
+def test_failed_generation_check_releases_session_and_preserves_original_error():
+    session = MagicMock(spec=Session)
+    second = MagicMock(spec=Session)
+    guard_error = OperationalError(
+        "SELECT guard_activity_connection_write(...)",
+        {"uid": "app-alpha"},
+        RuntimeError("generation check failed"),
+    )
+    session.execute.side_effect = guard_error
+    session.close.side_effect = RuntimeError("cleanup failed")
+    factory = MagicMock(side_effect=[session, second])
+    uow = SqlAlchemyUnitOfWork(
+        factory, owner=ActivityOwner("app-alpha", "222", "generation")
+    )
+
+    with pytest.raises(OperationalError) as failure, uow:
+        pytest.fail("a failed generation check must not enter the context")
+    assert failure.value is guard_error
+    assert "app-alpha" not in str(failure.value)
+    session.rollback.assert_called_once_with()
+    session.close.assert_called_once_with()
+
+    with uow:
+        uow.commit()
+    second.execute.assert_called_once()
+    second.commit.assert_called_once_with()

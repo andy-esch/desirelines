@@ -8,8 +8,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
+from sqlalchemy.orm import sessionmaker
 
-from stravapipe.adapters.postgres import SqlAlchemyActivityRepository
+from stravapipe.adapters.postgres import (
+    SqlAlchemyActivityRepository,
+    SqlAlchemyUnitOfWork,
+)
 from stravapipe.domain import StandardActivity
 from stravapipe.domain.activity import MetaAthlete
 from stravapipe.domain.ownership import ActivityOwner
@@ -58,7 +62,7 @@ RUNTIME_LOGINS = ("writer", "backfill", "deletion", "apigateway", "reader")
 
 @pytest.fixture(scope="module")
 def engine(db_url):
-    with migrated_database(db_url, 21) as isolated:
+    with migrated_database(db_url, 22) as isolated:
         yield isolated
 
 
@@ -147,6 +151,71 @@ def activity(external_id, name="Login check"):
         elapsed_time=100,
         total_elevation_gain=0,
     )
+
+
+def test_staged_writer_accepts_legacy_event_with_no_sql_binding(logins):
+    logins.execute(text("DELETE FROM desirelines.activity_connection_generations"))
+    become(logins, "writer")
+    factory = sessionmaker(
+        logins.connection(), join_transaction_mode="create_savepoint"
+    )
+
+    with SqlAlchemyUnitOfWork(factory, owner=OWNER) as uow:
+        assert uow.activities.insert(activity(751), 200) is InsertResult.INSERTED
+        uow.commit()
+
+
+@pytest.mark.parametrize("login", ["writer", "backfill"])
+def test_ingestion_checks_generation_before_entering_write_transaction(logins, login):
+    logins.execute(
+        text("""
+        UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
+    """)
+    )
+    become(logins, login)
+    denied(
+        logins,
+        text(
+            "UPDATE desirelines.activity_connection_write_policy SET enforce_generation = FALSE"
+        ),
+    )
+    factory = sessionmaker(
+        logins.connection(), join_transaction_mode="create_savepoint"
+    )
+
+    for generation, error in [
+        (None, "requires a complete binding"),
+        ("2026-12-11T00:00:00.123456782Z", "generation does not match"),
+    ]:
+        owner = ActivityOwner(OWNER.uid, OWNER.subject, generation)
+        with (
+            pytest.raises(DBAPIError, match=error),
+            SqlAlchemyUnitOfWork(factory, owner=owner),
+        ):
+            pytest.fail("a rejected generation must never enter the write context")
+
+    owner = ActivityOwner(OWNER.uid, OWNER.subject, BINDING["generation"])
+    with SqlAlchemyUnitOfWork(factory, owner=owner) as uow:
+        assert uow.activities.insert(activity(752), 200) is InsertResult.INSERTED
+        uow.commit()
+
+
+def test_deletion_cannot_use_guard_to_check_a_binding(logins):
+    logins.execute(
+        text("""
+        UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
+    """)
+    )
+    become(logins, "deletion")
+    owner = ActivityOwner(OWNER.uid, OWNER.subject, BINDING["generation"])
+    factory = sessionmaker(
+        logins.connection(), join_transaction_mode="create_savepoint"
+    )
+    with (
+        pytest.raises(ProgrammingError, match="permission denied"),
+        SqlAlchemyUnitOfWork(factory, owner=owner),
+    ):
+        pytest.fail("the write guard must preserve the generation-check grant")
 
 
 def test_postgres_writer_keeps_its_operations(logins):

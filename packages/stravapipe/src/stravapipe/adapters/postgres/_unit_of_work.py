@@ -11,6 +11,7 @@ from typing import Literal, Self
 from opentelemetry.trace import Tracer
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session, SessionTransaction, sessionmaker
 from sqlalchemy.pool import NullPool, QueuePool
 
@@ -18,10 +19,17 @@ from stravapipe.adapters.postgres._connection import PoolConfig
 from stravapipe.adapters.postgres._repository import SqlAlchemyActivityRepository
 from stravapipe.domain.ownership import ActivityOwner
 from stravapipe.ports.out.unit_of_work import AbstractUnitOfWork
+from stravapipe.shared.constants import ACTIVITY_SOURCE
 from stravapipe.shared.logging import get_logger, log_best_effort
 from stravapipe.shared.tracing import record_span
 
 logger = get_logger(__name__)
+
+_GUARD_CONNECTION_WRITE = text("""
+    SELECT desirelines.guard_activity_connection_write(
+        :source, :subject, :uid, :generation
+    )
+""")
 
 
 def _report_session_cleanup_failure(
@@ -226,6 +234,8 @@ class SqlAlchemyUnitOfWork(AbstractUnitOfWork):
                 emit ``postgres.session.acquire`` and ``postgres.commit`` spans
                 so connection-checkout and commit latency are visible
                 independently in distributed traces.
+            owner: Captured ownership for activity writes. The database checks
+                it in the same transaction before any activity locks or writes.
         """
         self._owner = owner
         self._session_factory = session_factory
@@ -246,7 +256,24 @@ class SqlAlchemyUnitOfWork(AbstractUnitOfWork):
         # from the actual SQL work that follows.
         with record_span(self._tracer, "postgres.session.acquire"):
             self._session = self._session_factory()
-        # Initialize repository with the session
+        try:
+            if self._owner is not None:
+                self._session.execute(
+                    _GUARD_CONNECTION_WRITE,
+                    {
+                        "source": ACTIVITY_SOURCE,
+                        "subject": self._owner.subject,
+                        "uid": self._owner.uid,
+                        "generation": self._owner.generation,
+                    },
+                )
+        except BaseException as error:
+            if isinstance(error, StatementError):
+                error.hide_parameters = True
+            # Python won't call __exit__ when __enter__ fails.
+            self.__exit__(type(error), error, error.__traceback__)
+            raise
+
         self.activities = SqlAlchemyActivityRepository(self._session, owner=self._owner)
         return self
 

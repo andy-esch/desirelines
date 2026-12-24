@@ -62,7 +62,7 @@ requirement that granting DML declares protocol 1.
 cover preservation, least-privilege grants and actual runtime DELETE/full-account
 cleanup under the writer role.
 
-## Connection generation preparation
+## Connection generation checks
 
 [V0020](../../schemas/database/migrations/V0020__prepare_activity_connection_generations.sql)
 prepares an empty, private table keyed by source and provider subject. It stores
@@ -74,4 +74,17 @@ the binding and removes its activities and owned fences atomically. Ambiguous
 mappings require reconciliation. [The grant script](../../schemas/database/scripts/grant-activity-connection-access.sql)
 lets ingestion check a generation and deletion close one; follow the
 [activity login procedure](database-setup.md#activity-logins) in each
-environment. Binding provisioning and enforcement follow in later releases.
+environment.
+
+[V0022](../../schemas/database/migrations/V0022__stage_activity_connection_write_guard.sql)
+adds the operator-owned write policy with enforcement off. The writer checks it
+before CREATE, both UPDATE paths and DELETE. Backfill does the same at the start
+of each batch attempt. When enabled, the check takes the shared connection lock
+in the same transaction as the activity changes and rejects missing or replaced
+bindings, including legacy events without a captured generation. Full-account
+cleanup uses its existing path.
+
+Activation is a later rollout. Verify bindings, stage a deployment guard for
+the new writer protocol, drain older revisions, executions, in-flight writes
+and unbound deliveries, and verify the scoped PostgreSQL and analytics cleanup
+before turning enforcement on. This release retains the current writer floor.
