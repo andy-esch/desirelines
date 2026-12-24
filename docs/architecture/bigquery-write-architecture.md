@@ -9,8 +9,7 @@ archival mirror) see
 **Status:** accepted and implemented. The CDC subscription is the only path by
 which live activity rows reach BigQuery in dev and prod; the `bq-inserter`
 service, its subscription, service account and DLQ wiring are deleted. The
-legacy `activities` and `activities_staging` tables still exist, holding their
-history, but nothing writes them and Terraform no longer manages them. See "What
+`activities` and `activities_staging` tables it wrote are retired. See "What
 actually shipped" below.
 
 ## Context — the write path this replaced
@@ -122,19 +121,17 @@ consumer ever appears. Note the cost of waiting: topic retention is 7 days, so
 events not captured into a log now are not recoverable into one later.
 
 **History was not seeded.** `activities_live` starts from the cutover, not from
-the beginning of time; the legacy `activities` table is frozen at the rows it
-had. The backfill job writes only PostgreSQL. Seeding from it would mean
-publishing rows to the topic, but the Strava-activity-to-CDC-row mapping exists
+the beginning of time. The backfill job writes only PostgreSQL. Seeding from it
+would mean publishing rows to the topic, but the Strava-activity-to-CDC-row mapping exists
 only in Go (in the dispatcher) and the job is Python, so that needs a second
 implementation of the mapping and carries a standing drift risk.
 
-**The legacy tables were orphaned, not dropped.** `activities` and
-`activities_staging` still exist in both projects with their data, but are no
-longer Terraform-managed (dropped from state with `removed { … destroy = false }`
-so their history survived). Deauthorization still purges both, because they hold
-athlete data. They come out by hand with `bq rm` when the history is no longer
-wanted, along with those purge steps. Do not re-add them as Terraform resources:
-a create would be planned against tables that already exist and fail.
+**The old tables are retired without a copy.** Nothing in the code or Terraform
+uses `activities` or `activities_staging`, and disconnect cleanup no longer
+deletes from them. In each environment, deploy the release that removed those
+steps, then drop both tables with `bq rm`. Until then, their rows survive a
+disconnect. Don't roll back to an earlier image: it still deletes from both
+tables, and disconnect cleanup fails without their grants.
 
 ## Guarded writer staging
 

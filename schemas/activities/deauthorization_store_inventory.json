@@ -48,16 +48,6 @@
     }
   },
   "bigquery_tables": {
-    "activities": {
-      "status": "covered",
-      "mechanism": "BQUserDeletionService.run DML DELETE by athlete.id",
-      "reason": "Legacy BigQuery activity table purged by Strava subject."
-    },
-    "activities_staging": {
-      "status": "covered",
-      "mechanism": "BQUserDeletionService.run DML DELETE by athlete.id",
-      "reason": "Legacy BigQuery staging table purged by Strava subject."
-    },
     "activities_live": {
       "status": "runtime_gap",
       "mechanism": "BQUserDeletionService.run attempts DML DELETE by athlete.id",

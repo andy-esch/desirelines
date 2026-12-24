@@ -43,6 +43,4 @@ class UserDeletionResponse(BaseModel):
     correlation_id: str
     user_id: str
     pg_deleted: int
-    bq_activities_deleted: int
-    bq_staging_deleted: int
     bq_live_deleted: int
