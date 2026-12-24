@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	firebaseauth "firebase.google.com/go/v4/auth"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/allowlist"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
@@ -73,10 +72,6 @@ type uidEchoFirebase struct{}
 
 func (uidEchoFirebase) CustomToken(_ context.Context, uid string) (string, error) {
 	return "custom-tok-for-" + uid, nil
-}
-
-func (uidEchoFirebase) UpdateUser(_ context.Context, _ string, _ *firebaseauth.UserToUpdate) (*firebaseauth.UserRecord, error) {
-	return nil, nil
 }
 
 func newLifecycleHandler(t *testing.T, strava StravaOAuthClient, resolver ConnectionResolver, tokens TokenStore, allow allowlist.Checker, logger *slog.Logger) *Handler {

@@ -18,8 +18,11 @@ python_tests(
         "test_deauthorization_inventory_drift.py": {
             "dependencies": [
                 "//:deauth_inventory_sources",
+                "packages/apigateway:sources",
                 "packages/apigateway/config:config_source",
+                "packages/dispatcher:sources",
                 "packages/dispatcher/config:config_source",
+                "packages/shared:sources",
                 "packages/shared/activityconnection:types_source",
                 "packages/shared/stravatoken:types_source",
                 "packages/stravapipe/src/stravapipe/cloudrun",
