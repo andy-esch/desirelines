@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 import pytest
 
 from stravapipe.adapters.firestore.activity_connection import ConnectionConflictError
-from stravapipe.application.deletion.bq_user_deletion_service import BQDeletionResult
 from stravapipe.domain.ownership import ActivityOwner
 
 from .conftest import make_cloudevent_headers, make_pubsub_body
@@ -228,11 +227,7 @@ class TestDeauthEndpoint:
     def test_successful_deletion(self, client, mock_services, uid, aspect_type):
         """Full deletion across all stores returns 200."""
         # Mock BQ deletion
-        mock_services["bq_deletion_service"].run.return_value = BQDeletionResult(
-            activities_deleted=3,
-            staging_deleted=1,
-            live_deleted=2,
-        )
+        mock_services["bq_deletion_service"].run.return_value = 2
 
         # Mock UoW context manager
         mock_uow = MagicMock()
@@ -260,8 +255,7 @@ class TestDeauthEndpoint:
         assert data["status"] == "deleted"
         assert data["user_id"] == uid
         assert data["pg_deleted"] == 3
-        assert data["bq_activities_deleted"] == 3
-        assert data["bq_staging_deleted"] == 1
+        assert data["bq_live_deleted"] == 2
         mock_uow.activities.delete_by_user.assert_called_once_with(uid)
         mock_services["bq_deletion_service"].run.assert_called_once_with(
             "98765", data["correlation_id"], payload["event_time"]
@@ -390,7 +384,7 @@ class TestDeauthEndpoint:
         mock_uow.__exit__ = MagicMock(return_value=False)
         mock_uow.activities.delete_by_user.return_value = 0
         bq = mock_services["bq_deletion_service"].run
-        bq.return_value = BQDeletionResult(0, 0, 0)
+        bq.return_value = 0
         failed = {
             "postgres": mock_uow.activities.delete_by_user,
             "bigquery": bq,
@@ -447,10 +441,7 @@ class TestIdempotency:
         a no-op on missing documents.
         """
         # First call: data exists; second call: nothing left.
-        mock_services["bq_deletion_service"].run.side_effect = [
-            BQDeletionResult(activities_deleted=3, staging_deleted=1, live_deleted=2),
-            BQDeletionResult(activities_deleted=0, staging_deleted=0, live_deleted=0),
-        ]
+        mock_services["bq_deletion_service"].run.side_effect = [2, 0]
 
         mock_uow = MagicMock()
         mock_uow.__enter__ = MagicMock(return_value=mock_uow)
@@ -470,13 +461,12 @@ class TestIdempotency:
         assert r1.status_code == 200
         assert r1.json()["status"] == "deleted"
         assert r1.json()["pg_deleted"] == 3
-        assert r1.json()["bq_activities_deleted"] == 3
+        assert r1.json()["bq_live_deleted"] == 2
 
         assert r2.status_code == 200
         assert r2.json()["status"] == "deleted"
         assert r2.json()["pg_deleted"] == 0
-        assert r2.json()["bq_activities_deleted"] == 0
-        assert r2.json()["bq_staging_deleted"] == 0
+        assert r2.json()["bq_live_deleted"] == 0
 
 
 class TestLifespanCleanup:

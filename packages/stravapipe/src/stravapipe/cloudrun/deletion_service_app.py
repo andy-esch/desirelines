@@ -70,8 +70,6 @@ class DeletionResult:
 
     user_id: str
     pg_deleted: int = 0
-    bq_activities_deleted: int = 0
-    bq_staging_deleted: int = 0
     bq_live_deleted: int = 0
     firestore_user_docs_deleted: int = 0
     errors: list[str] = field(default_factory=list)
@@ -138,10 +136,9 @@ def _delete_all_stores(
         )
 
     def _do_bigquery() -> None:
-        bq_result = deps.bq_service.run(subject, correlation_id, event_time)
-        result.bq_activities_deleted = bq_result.activities_deleted
-        result.bq_staging_deleted = bq_result.staging_deleted
-        result.bq_live_deleted = bq_result.live_deleted
+        result.bq_live_deleted = deps.bq_service.run(
+            subject, correlation_id, event_time
+        )
 
     def _do_firestore_docs() -> None:
         result.firestore_user_docs_deleted = delete_user_documents(
@@ -427,8 +424,6 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                     correlation_id=correlation_id,
                     user_id=user_id,
                     pg_deleted=0,
-                    bq_activities_deleted=0,
-                    bq_staging_deleted=0,
                     bq_live_deleted=0,
                 )
 
@@ -459,8 +454,6 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
             if purge_guarded_analytics is None:
                 cleanup_details.update(
                     cleanup_scope="legacy_account",
-                    bq_activities_deleted=result.bq_activities_deleted,
-                    bq_staging_deleted=result.bq_staging_deleted,
                     bq_live_deleted=result.bq_live_deleted,
                     firestore_docs_deleted=result.firestore_user_docs_deleted,
                 )
@@ -475,8 +468,6 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                 correlation_id=correlation_id,
                 user_id=user_id,
                 pg_deleted=result.pg_deleted,
-                bq_activities_deleted=result.bq_activities_deleted,
-                bq_staging_deleted=result.bq_staging_deleted,
                 bq_live_deleted=result.bq_live_deleted,
             )
 

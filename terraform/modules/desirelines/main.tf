@@ -85,14 +85,6 @@ resource "google_bigquery_dataset" "activities_dataset" {
   depends_on = [google_project_service.required_apis]
 }
 
-# NOTE: the `activities` and `activities_staging` BigQuery tables still exist in
-# both projects but are deliberately NOT managed here — they hold history from
-# the retired writer path and are dropped by hand (`bq rm`) when no longer
-# wanted. Do not re-add them as resources: Terraform would plan a create against
-# tables that already exist and fail. Activity rows now reach BigQuery through
-# the CDC subscription in bigquery_subscription.tf, which writes
-# `activities_live`.
-
 # ==============================================================================
 # FIRESTORE DATABASE
 # ==============================================================================
@@ -715,12 +707,10 @@ moved {
   to   = google_bigquery_dataset_iam_member.deletion_service_data_editor[0]
 }
 
-# Scope subject deletes to the three tables used by the legacy purge.
+# Scope subject deletes to the live analytics table.
 resource "google_bigquery_table_iam_member" "deletion_service_data_editor" {
   for_each = var.stage_deletion_service_bigquery_table_grants ? {
-    activities         = "activities"
-    activities_staging = "activities_staging"
-    activities_live    = google_bigquery_table.activities_live.table_id
+    activities_live = google_bigquery_table.activities_live.table_id
   } : {}
 
   dataset_id = google_bigquery_dataset.activities_dataset.dataset_id

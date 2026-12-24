@@ -112,9 +112,10 @@ def extract_bigquery_tables(
             f"Unresolvable google_bigquery_table.{m.group(1)} table_id expression"
         )
 
-    purged: set[str] = set(re.findall(r'purge\("([^"]+)"\)', bq_deletion_source))
+    # Literal names, so that a hardcoded table still reaches the inventory check.
+    purged: set[str] = set(re.findall(r'_table\("([^"]+)"\)', bq_deletion_source))
     live_const = re.search(r'LIVE_ACTIVITIES_TABLE\s*=\s*"([^"]+)"', bq_deletion_source)
-    if live_const and "purge(LIVE_ACTIVITIES_TABLE)" in bq_deletion_source:
+    if live_const and "_table(LIVE_ACTIVITIES_TABLE)" in bq_deletion_source:
         purged.add(live_const.group(1))
     tables.update(purged)
     return tables, purged

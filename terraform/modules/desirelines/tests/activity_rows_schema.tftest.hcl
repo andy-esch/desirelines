@@ -431,13 +431,13 @@ run "scope_deletion_service_to_purge_tables" {
       length(google_bigquery_dataset_iam_member.deletion_service_data_editor) == 0 &&
       google_project_iam_member.deletion_service_bigquery_job_user.role == "roles/bigquery.jobUser" &&
       toset([for grant in google_bigquery_table_iam_member.deletion_service_data_editor : grant.table_id]) == toset([
-        "activities", "activities_staging", "activities_live"
+        "activities_live"
       ]) &&
       alltrue([for grant in google_bigquery_table_iam_member.deletion_service_data_editor :
         grant.dataset_id == "desirelines" && grant.role == "roles/bigquery.dataEditor" &&
         grant.member == "serviceAccount:${google_service_account.deletion_service.email}"
       ])
     )
-    error_message = "Keep job submission and direct grants on exactly the three purge tables."
+    error_message = "Keep job submission and a direct grant on only the live analytics table."
   }
 }
