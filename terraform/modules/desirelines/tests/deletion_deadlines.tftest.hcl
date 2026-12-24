@@ -40,7 +40,7 @@ run "deadlines_fit_a_cold_start_and_the_full_cleanup" {
   assert {
     condition = (
       google_pubsub_subscription.deletion_service.ack_deadline_seconds >=
-      120 + tonumber(trimsuffix(google_cloud_run_v2_service.deletion_service.template[0].timeout, "s"))
+      150 + tonumber(trimsuffix(google_cloud_run_v2_service.deletion_service.template[0].timeout, "s"))
     )
     error_message = "Pub/Sub must wait for a cold start and then Cloud Run's full timeout."
   }

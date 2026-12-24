@@ -123,9 +123,17 @@ Measured in December 2026:
 - With BigQuery failing or hanging, a submit gave up within 20 seconds and a result
   wait within 70. Each can run somewhat longer, because an attempt that has already
   started is allowed to finish.
+- PostgreSQL connections that got no answer gave up after 130 seconds, and
+  Firestore after 60. A store that fails ends the delivery, so these waits don't
+  add up.
 - Requests to the deployed service that hit a cold start took up to 126 seconds
   and still succeeded. Cloud Run's request timeout didn't cut them off, but
-  Pub/Sub's deadline includes that time.
+  Pub/Sub's deadline includes that time. Some cold starts failed with a 503 after
+  135 to 145 seconds, which uses up one delivery attempt.
+
+Two rare cases have no short limit: a PostgreSQL connection that goes silent after
+connecting, and BigQuery accepting a submit whose reply is lost. Cloud Run ends the
+request at 300 seconds and Pub/Sub retries it.
 
 Check both live values before activation:
 
