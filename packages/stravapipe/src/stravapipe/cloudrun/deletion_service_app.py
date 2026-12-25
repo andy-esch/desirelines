@@ -10,6 +10,10 @@ from functools import partial
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+
+# The BigQuery client supplies google-auth transitively.
+import google.auth  # pants: no-infer-dep
+from google.auth.transport.requests import AuthorizedSession  # pants: no-infer-dep
 from google.cloud.firestore_v1 import Client as FirestoreClient
 from opentelemetry.metrics import Histogram
 from opentelemetry.trace import Tracer, get_current_span
@@ -27,6 +31,7 @@ from stravapipe.adapters.firestore.activity_connection import (
     verify_deletion_owner,
 )
 from stravapipe.adapters.gcp import BigQueryClientWrapper
+from stravapipe.adapters.gcp.firebase_auth import delete_login
 from stravapipe.adapters.gcp.guarded_analytics import (
     DATASET,
     GUARDED_TABLE_NAMES,
@@ -114,6 +119,7 @@ class _DeletionDeps:
     firestore_client: FirestoreClient
     tracer: Tracer | None
     deletion_hist: Histogram | None
+    delete_login: Callable[[str], bool] | None = None
 
 
 def _delete_all_stores(
@@ -123,7 +129,11 @@ def _delete_all_stores(
     correlation_id: str,
     event_time: int,
 ) -> None:
-    """Run each idempotent deletion step and collect failures for retry."""
+    """Delete the whole account, collecting failures for retry.
+
+    Firestore goes last: its transaction removes the registry pair that authorizes
+    this cleanup, or replaces it with a retry receipt if an earlier step failed.
+    """
 
     def _do_postgres() -> None:
         with SqlAlchemyUnitOfWork(deps.session_factory) as uow:
@@ -142,6 +152,10 @@ def _delete_all_stores(
             owner.subject, correlation_id, event_time
         )
 
+    def _do_login(delete: Callable[[str], bool]) -> None:
+        outcome = "deleted" if delete(owner.uid) else "was already gone"
+        logger.info("Firebase Auth login %s", outcome)
+
     def _do_firestore_docs() -> None:
         result.firestore_user_docs_deleted = delete_user_documents(
             deps.firestore_client,
@@ -153,6 +167,14 @@ def _delete_all_stores(
 
     _try_delete_step(result, deps.tracer, deps.deletion_hist, "postgres", _do_postgres)
     _try_delete_step(result, deps.tracer, deps.deletion_hist, "bigquery", _do_bigquery)
+    if deps.delete_login is not None:
+        _try_delete_step(
+            result,
+            deps.tracer,
+            deps.deletion_hist,
+            "firebase_auth",
+            partial(_do_login, deps.delete_login),
+        )
     _try_delete_step(
         result,
         deps.tracer,
@@ -262,6 +284,18 @@ def _configure_guarded_cleanup(
     return partial(client.purge_guarded_connection, environment=environment)
 
 
+def _configure_login_deletion(
+    config: DeletionServiceConfig,
+) -> Callable[[str], bool] | None:
+    if not config.enable_legacy_login_deletion:
+        return None
+    credentials, _ = google.auth.default(
+        scopes=["https://www.googleapis.com/auth/cloud-platform"]
+    )
+    session = AuthorizedSession(credentials)  # type: ignore[no-untyped-call]
+    return partial(delete_login, session, config.project_id)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize shared resources on startup and ensure clean shutdown."""
@@ -286,6 +320,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             config, bq_client
         )
         logger.info("BigQuery deletion service initialized")
+
+        app.state.delete_login = _configure_login_deletion(config)
 
         # Firestore
         firestore_client = FirestoreClient(
@@ -397,6 +433,7 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                 firestore_client=request.app.state.firestore_client,
                 tracer=tracer,
                 deletion_hist=request.app.state.deletion_histogram,
+                delete_login=request.app.state.delete_login,
             )
             purge_guarded_analytics = request.app.state.purge_guarded_analytics
             if purge_guarded_analytics is not None:

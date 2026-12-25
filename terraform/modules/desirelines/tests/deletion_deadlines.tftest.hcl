@@ -1,4 +1,4 @@
-# Deadlines for disconnect cleanup: docs/guides/deauthorization-cleanup.md#cleanup-deadlines
+# Disconnect cleanup: docs/guides/deauthorization-cleanup.md
 mock_provider "google" {}
 mock_provider "google-beta" {}
 mock_provider "external" {
@@ -43,5 +43,20 @@ run "deadlines_fit_a_cold_start_and_the_full_cleanup" {
       150 + tonumber(trimsuffix(google_cloud_run_v2_service.deletion_service.template[0].timeout, "s"))
     )
     error_message = "Pub/Sub must wait for a cold start and then Cloud Run's full timeout."
+  }
+}
+
+run "login_deletion_is_enabled_with_its_grant" {
+  command = plan
+
+  assert {
+    condition = (
+      google_project_iam_member.deletion_service_firebase_auth.role == "roles/firebaseauth.admin" &&
+      one([
+        for env in google_cloud_run_v2_service.deletion_service.template[0].containers[0].env :
+        env.value if env.name == "ENABLE_LEGACY_LOGIN_DELETION"
+      ]) == "true"
+    )
+    error_message = "Login deletion needs both its flag and its Firebase Auth role."
   }
 }

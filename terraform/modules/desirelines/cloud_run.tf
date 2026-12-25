@@ -655,7 +655,7 @@ resource "google_cloud_run_v2_job" "backfill" {
 # Deletion Service - Cloud Run Service (Python/FastAPI)
 # ==============================================================================
 # Receives deauth events from deauth_events Pub/Sub topic and deletes all user
-# data from PostgreSQL, BigQuery, and Firestore.
+# data from PostgreSQL, BigQuery, Firebase Auth and Firestore.
 
 resource "google_cloud_run_v2_service" "deletion_service" {
   name     = "${var.project_name}-deletion-service"
@@ -707,6 +707,12 @@ resource "google_cloud_run_v2_service" "deletion_service" {
       env {
         name  = "LOG_LEVEL"
         value = var.app_config.log_level
+      }
+
+      # Until people can sign in without Strava, disconnecting deletes the account.
+      env {
+        name  = "ENABLE_LEGACY_LOGIN_DELETION"
+        value = "true"
       }
 
       # Match postgres-writer: without this, setup_logging falls back
@@ -776,6 +782,7 @@ resource "google_cloud_run_v2_service" "deletion_service" {
   depends_on = [
     google_secret_manager_secret_iam_member.deletion_service_postgres_login_access,
     google_project_iam_member.deletion_service_firestore,
+    google_project_iam_member.deletion_service_firebase_auth,
   ]
 }
 
