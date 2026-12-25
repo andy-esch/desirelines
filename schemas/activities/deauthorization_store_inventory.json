@@ -80,7 +80,7 @@
     },
     "config": {
       "status": "runtime_gap",
-      "reason": "delete_user_documents hard-codes config/v1 while web UserConfigService parameterizes version; disconnect vs account deletion split is tracked under lifecycle work."
+      "reason": "Legacy cleanup deletes config/v1, the only version the web app uses. Scoped cleanup keeps it as app preferences, including any annotation links to Strava activities (stravaActivityId, activityId). No page saves annotations yet."
     },
     "connections": {
       "status": "staged_gap",
@@ -114,7 +114,7 @@
     },
     "users/{uid}/config/{version}": {
       "status": "runtime_gap",
-      "reason": "Web UserConfigService parameterizes version while delete_user_documents hard-codes config/v1."
+      "reason": "The rules allow any version, but cleanup and the web app use only v1. A drift test fails if the web default changes."
     },
     "users/{uid}/profile/{document=**}": {
       "status": "exempt",
