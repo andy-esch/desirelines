@@ -10,7 +10,7 @@ The ownership binding uses Pub/Sub attributes.
 
 | Pub/Sub attribute | Value |
 |---|---|
-| `deletion_owner_version` | `2` for new deliveries, `1` accepted during rollout |
+| `deletion_owner_version` | `2` for new deliveries, `1` for legacy cleanup of unbound accounts |
 | `deletion_owner_uid` | Captured app UID; opaque, even when numeric |
 | `deletion_owner_provider` | `strava` |
 | `deletion_owner_subject` | Captured canonical Strava athlete ID |
@@ -36,8 +36,8 @@ grants before rollout, including the
 The [deletion consumer](../../packages/stravapipe/src/stravapipe/cloudrun/deletion_service_app.py)
 checks ownership before legacy cleanup and again in the Firestore purge
 transaction. PostgreSQL and Firestore use the UID and BigQuery uses the Strava
-subject. Store failures retry and can reach the DLQ. A known ownership conflict
-stops cleanup before the remaining stores.
+subject. Legacy cleanup attempts the remaining stores after a store failure.
+Ownership conflicts stop the attempt. Both can lead to DLQ delivery.
 
 The [BigQuery purge](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py)
 attempts a subject-scoped delete on `activities_live`. BigQuery blocks it while

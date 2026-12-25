@@ -308,6 +308,9 @@ def test_legacy_cleanup_closes_only_the_captured_binding_and_retries(logins):
         assert repo.delete_by_user(OWNER.uid, connection=captured) == 1
         savepoint.rollback()
     assert activity_id_for(logins, 76) is not None
+    become(logins, "writer")
+    logins.execute(CHECK, BINDING)
+    become(logins, "deletion")
     assert repo.delete_by_user(OWNER.uid, connection=captured) == 1
     assert repo.delete_by_user(OWNER.uid, connection=captured) == 0
     assert activity_id_for(logins, 76) is None
@@ -340,13 +343,15 @@ def test_legacy_cleanup_rejects_unproven_binding(logins, captured):
     logins.execute(CHECK, BINDING)
 
 
-def test_legacy_cleanup_still_purges_unseeded_accounts(logins):
+@pytest.mark.parametrize("generation", [None, BINDING["generation"]], ids=["v1", "v2"])
+def test_legacy_cleanup_still_purges_unseeded_accounts(logins, generation):
     logins.execute(text("DELETE FROM desirelines.activity_connection_generations"))
     become(logins, "writer")
     SqlAlchemyActivityRepository(logins, owner=OWNER).insert(activity(78), 200)
     become(logins, "deletion")
     repo = SqlAlchemyActivityRepository(logins)
-    assert repo.delete_by_user(OWNER.uid, connection=OWNER) == 1
+    captured = ActivityOwner(OWNER.uid, OWNER.subject, generation)
+    assert repo.delete_by_user(OWNER.uid, connection=captured) == 1
 
 
 @pytest.mark.parametrize("login", ["writer", "backfill"])
