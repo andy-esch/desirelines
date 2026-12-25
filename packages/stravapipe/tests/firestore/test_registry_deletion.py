@@ -342,15 +342,18 @@ APP_CONFIG = {
 def test_cleanup_leaves_only_app_owned_documents(client: Client, scoped: bool) -> None:
     seed(client, "app-user", "111")
     seed(client, "111", "222")  # An unrelated UID equals the Strava subject.
-    client.document("users/app-user/config/v1").set(APP_CONFIG)
+    config = client.document("users/app-user/config/v1")
+    config.set(APP_CONFIG)
     unrelated = ("allowlist/111", "provider_accounts/strava:222", "users/111")
     before = _stored(client, *unrelated)
     assert len(before) == 6
     generation = _generation(client, "111")
 
     if scoped:
+        before_update = config.get().update_time
         hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
         finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+        assert config.get().update_time == before_update
     else:
         delete_user_documents(client, "app-user", "111", generation=generation)
 
@@ -369,24 +372,52 @@ def test_cleanup_leaves_only_app_owned_documents(client: Client, scoped: bool) -
     assert _stored(client, *unrelated) == before
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Scoped cleanup doesn't remove activity links from annotations"
-)
 def test_scoped_cleanup_removes_strava_links_from_annotations(client: Client) -> None:
-    """No page saves annotations yet. Fix this before one does."""
     seed(client, "app-user", "111")
     config = client.document("users/app-user/config/v1")
-    note = {"id": "a", "label": "Trip to Rome", "description": "my own words"}
-    linked = note | {"stravaActivityId": "20540972440", "activityId": "1002601"}
-    config.set({"annotations": {"2026": {"annotations": [linked]}}})
+    legacy = {"id": "a", "label": "Trip to Rome", "description": "my own words"}
+    internal = {"id": "b", "label": "Race", "custom": {"color": "blue"}}
+    unlinked = {"id": "c", "label": "Rest day"}
+    both = {"id": "d", "label": "Ride"}
+    config.set(
+        APP_CONFIG
+        | {
+            "annotations": {
+                "2025": {"annotations": [legacy | {"stravaActivityId": "123"}]},
+                "2026": {
+                    "annotations": [
+                        internal | {"activityId": "456"},
+                        unlinked,
+                        None,
+                        both | {"stravaActivityId": "789", "activityId": "1234"},
+                    ],
+                    "extra": "keep",
+                },
+                "2027": {},
+            }
+        }
+    )
     generation = _generation(client, "111")
-    hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
-    finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+    assert hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    assert finalize_connection_cleanup(client, "app-user", "111", generation=generation)
 
-    [kept] = config.get().get("annotations")["2026"]["annotations"]
-    assert kept | note == kept, "the athlete's own text must survive"
-    assert not kept.get("stravaActivityId")
-    assert not kept.get("activityId")
+    assert config.get().to_dict() == APP_CONFIG | {
+        "annotations": {
+            "2025": {"annotations": [legacy]},
+            "2026": {"annotations": [internal, unlinked, None, both], "extra": "keep"},
+            "2027": {},
+        }
+    }
+
+
+def test_scoped_cleanup_does_not_create_missing_config(client: Client) -> None:
+    seed(client, "app-user", "111")
+    config = client.document("users/app-user/config/v1")
+    config.delete()
+    generation = _generation(client, "111")
+    assert hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    assert finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+    assert not config.get().exists
 
 
 def test_finalization_requires_a_hold(client: Client) -> None:
@@ -443,9 +474,15 @@ def test_old_finalization_cannot_touch_a_replacement(client: Client) -> None:
 
     replacement = seed(client, "app-user", "111")
     assert _generation(client, "111") != generation
+    config = client.document("users/app-user/config/v1")
+    replacement_config = {
+        "annotations": {"2026": {"annotations": [{"activityId": "1"}]}}
+    }
+    config.set(replacement_config)
     with pytest.raises(ConnectionConflictError, match="connection generation"):
         finalize_connection_cleanup(client, "app-user", "111", generation=generation)
 
+    assert config.get().to_dict() == replacement_config
     assert (
         client.document("provider_accounts/strava:111").get().to_dict() == replacement
     )
