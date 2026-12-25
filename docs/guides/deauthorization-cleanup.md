@@ -98,10 +98,11 @@ preserves the captured binding.
 The [deletion service](../../packages/stravapipe/src/stravapipe/config/deletion.py)
 defaults `ENABLE_CONNECTION_SCOPED_CLEANUP` to off. Scoped cleanup accepts
 only V2 and requires the PostgreSQL writer fence. The consumer holds
-the exact [Firestore pair](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py),
-purges that generation in PostgreSQL and guarded BigQuery, then releases the
-hold and removes the Strava profile and tokens. App admission and preferences
-survive. A failed or uncertain downstream purge keeps the hold for retry.
+the exact [Firestore pair](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py)
+while it purges that generation in PostgreSQL and guarded BigQuery. One transaction
+then releases the hold, deletes the Strava profile and tokens, and clears
+activity links from annotations. App admission, notes and preferences survive.
+A failed or uncertain downstream purge keeps the hold for retry.
 If finalization commits and its response is lost, replay skips a missing claim
 or rejects a replacement generation. See the [deletion DLQ runbook](../runbooks/dlq-deletion-service.md#recover-a-disconnect-hold).
 
@@ -211,4 +212,4 @@ leaves it alone.
 
 When adding a table, Firestore collection/rule, queue, or cache TTL, update
 `deauthorization_store_inventory.json` and run
-`just py-test tests/unit/test_deauthorization_inventory_drift.py`.
+`just py-test -k deauthorization_inventory_drift`.

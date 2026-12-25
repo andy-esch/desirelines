@@ -79,8 +79,8 @@
       "reason": "Holds users/{uid}/private/strava_tokens and private/profile; deleted by dispatcher and delete_user_documents."
     },
     "config": {
-      "status": "runtime_gap",
-      "reason": "Legacy cleanup deletes config/v1, the only version the web app uses. Scoped cleanup keeps it as app preferences, including any annotation links to Strava activities (stravaActivityId, activityId). No page saves annotations yet."
+      "status": "covered",
+      "reason": "Legacy cleanup deletes config/v1. Scoped finalization removes stravaActivityId and activityId from annotations and preserves app data."
     },
     "connections": {
       "status": "staged_gap",

@@ -251,10 +251,41 @@ def _strava_private_refs(user: DocumentReference) -> tuple[DocumentReference, ..
     return private.document("profile"), private.document("strava_tokens")
 
 
+def _user_config_ref(user: DocumentReference) -> DocumentReference:
+    config: DocumentReference = user.collection("config").document("v1")
+    return config
+
+
+def _remove_annotation_links(
+    transaction: Transaction, config: DocumentReference
+) -> None:
+    """Unlink both ID formats while Strava is the only activity source."""
+    snapshot = config.get(field_paths=["annotations"], transaction=transaction)
+    years = (snapshot.to_dict() or {}).get("annotations")
+    if not isinstance(years, dict):
+        return
+
+    link_fields = {"stravaActivityId", "activityId"}
+    changed = False
+    for section in years.values():
+        notes = section.get("annotations") if isinstance(section, dict) else None
+        if not isinstance(notes, list):
+            continue
+        for note in notes:
+            if not isinstance(note, dict):
+                continue
+            for field in link_fields.intersection(note):
+                del note[field]
+                changed = True
+    if changed:
+        # Firestore can't update individual elements of an array.
+        transaction.update(config, {"annotations": years})
+
+
 def finalize_connection_cleanup(
     client: Client, uid: str, subject: str, *, generation: str
 ) -> bool:
-    """Release the exact hold and remove its Strava private documents.
+    """Release the exact hold, remove Strava documents and unlink annotations.
 
     The caller must complete every downstream cleanup step first. A retry
     after the pair has been removed returns false without deleting anything.
@@ -272,6 +303,7 @@ def finalize_connection_cleanup(
             return False
         if record.status != DISCONNECTED:
             raise ConnectionConflictError("finalization requires a disconnect hold")
+        _remove_annotation_links(transaction, _user_config_ref(user))
         for ref in (*refs, *_strava_private_refs(user)):
             transaction.delete(ref)
         return True
@@ -345,7 +377,7 @@ def delete_user_documents(
 
         refs = [
             *_strava_private_refs(user),
-            user.collection("config").document("v1"),
+            _user_config_ref(user),
             client.collection("allowlist").document(uid),
             *registry_refs,
         ]

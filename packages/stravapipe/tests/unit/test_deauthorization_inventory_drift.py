@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 from google.auth.credentials import AnonymousCredentials  # pants: no-infer-dep
 from google.cloud.firestore_v1 import Client
+from google.cloud.firestore_v1.document import DocumentReference
 import pytest
 
 from stravapipe.adapters.firestore import activity_connection
@@ -212,9 +213,12 @@ def deleted_documents(cleanup: str) -> set[str]:
     client = Client(project="demo", credentials=AnonymousCredentials())
     transaction = Mock()
     held = Mock(status=activity_connection.DISCONNECTED)
+    config = Mock()
+    config.to_dict.return_value = None
     with (
         patch.object(activity_connection, "transactional", lambda function: function),
         patch.object(client, "transaction", return_value=transaction),
+        patch.object(DocumentReference, "get", return_value=config),
         patch.object(
             activity_connection, "_disconnect_cleanup_targets", return_value=([], held)
         ),
