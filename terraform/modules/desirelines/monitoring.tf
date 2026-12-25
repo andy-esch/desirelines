@@ -74,7 +74,8 @@ locals {
     : []
   )
 
-  # Reminder cadence for open incidents on the critical (🚨) policies. A policy
+  # Reminder cadence for open incidents on the critical (🚨) policies, and on
+  # guarded_rows_waiting, where a missed notification loses rows. A policy
   # otherwise notifies once when an incident opens and then stays quiet for as
   # long as it remains open. Give any new 🚨 policy the same
   # notification_channel_strategy block in its alert_strategy.
