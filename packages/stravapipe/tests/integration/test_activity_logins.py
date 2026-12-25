@@ -46,6 +46,9 @@ CHECK = text("""
 CLOSE = text("""
     SELECT desirelines.purge_activity_connection(:source, :subject, :uid, :generation)
 """)
+LEGACY_CLOSE = text("""
+    SELECT desirelines.close_legacy_activity_connection(:source, :subject, :uid, :generation)
+""")
 GRANTS = "scripts/grant-activity-connection-access.sql"
 ROUTE = '{"type":"LineString","coordinates":[[-73.99,40.73],[-73.98,40.74]]}'
 # As written in docs/guides/database-setup.md, run from the repository root.
@@ -65,7 +68,7 @@ RUNTIME_LOGINS = ("writer", "backfill", "deletion", "apigateway", "reader")
 
 @pytest.fixture(scope="module")
 def engine(db_url):
-    with migrated_database(db_url, 22) as isolated:
+    with migrated_database(db_url, 23) as isolated:
         yield isolated
 
 
@@ -265,10 +268,92 @@ def test_deletion_keeps_its_purge_and_can_close(logins):
     assert activity_id_for(logins, 75) is None
 
 
+@pytest.mark.parametrize("granted", [False, True])
+def test_legacy_close_upgrade_preserves_deletion_privilege(db_url, granted):
+    with migrated_database(db_url, 22) as old, old.connect() as connection:
+        connection.execute(text(database_resource("local/init-roles.sql").read_text()))
+        if granted:
+            connection.execute(
+                text("""
+                GRANT EXECUTE ON FUNCTION
+                    desirelines.purge_activity_connection(TEXT, TEXT, TEXT, TEXT)
+                    TO deletion
+            """)
+            )
+        migration = database_resource(
+            "migrations/V0023__close_legacy_activity_connection.sql"
+        )
+        connection.execute(text(migration.read_text()))
+        assert (
+            connection.execute(
+                text("""
+            SELECT has_function_privilege('deletion',
+                'desirelines.close_legacy_activity_connection(text,text,text,text)', 'EXECUTE')
+        """)
+            ).scalar_one()
+            is granted
+        )
+
+
+def test_legacy_cleanup_closes_only_the_captured_binding_and_retries(logins):
+    other = BINDING | {"uid": "other", "subject": "333"}
+    logins.execute(OPEN, other)
+    become(logins, "writer")
+    SqlAlchemyActivityRepository(logins, owner=OWNER).insert(activity(76), 200)
+    become(logins, "deletion")
+    repo = SqlAlchemyActivityRepository(logins)
+    captured = ActivityOwner(OWNER.uid, OWNER.subject, BINDING["generation"])
+
+    with logins.begin_nested() as savepoint:
+        assert repo.delete_by_user(OWNER.uid, connection=captured) == 1
+        savepoint.rollback()
+    assert activity_id_for(logins, 76) is not None
+    assert repo.delete_by_user(OWNER.uid, connection=captured) == 1
+    assert repo.delete_by_user(OWNER.uid, connection=captured) == 0
+    assert activity_id_for(logins, 76) is None
+    become(logins, "writer")
+    logins.execute(CHECK, other)
+    with pytest.raises(DBAPIError, match="generation does not match"):
+        logins.execute(CHECK, BINDING)
+
+
+@pytest.mark.parametrize(
+    "captured",
+    [
+        OWNER,
+        ActivityOwner(OWNER.uid, OWNER.subject, "2026-12-11T00:00:00.123456782Z"),
+        ActivityOwner(OWNER.uid, "333", BINDING["generation"]),
+        ActivityOwner("other", OWNER.subject, BINDING["generation"]),
+    ],
+    ids=["v1", "stale-generation", "different-subject", "different-uid"],
+)
+def test_legacy_cleanup_rejects_unproven_binding(logins, captured):
+    become(logins, "writer")
+    SqlAlchemyActivityRepository(logins, owner=OWNER).insert(activity(77), 200)
+    become(logins, "deletion")
+    with pytest.raises(ActivityOwnershipError, match="conflicting SQL"):
+        SqlAlchemyActivityRepository(logins).delete_by_user(
+            captured.uid, connection=captured
+        )
+    assert activity_id_for(logins, 77) is not None
+    become(logins, "writer")
+    logins.execute(CHECK, BINDING)
+
+
+def test_legacy_cleanup_still_purges_unseeded_accounts(logins):
+    logins.execute(text("DELETE FROM desirelines.activity_connection_generations"))
+    become(logins, "writer")
+    SqlAlchemyActivityRepository(logins, owner=OWNER).insert(activity(78), 200)
+    become(logins, "deletion")
+    repo = SqlAlchemyActivityRepository(logins)
+    assert repo.delete_by_user(OWNER.uid, connection=OWNER) == 1
+
+
 @pytest.mark.parametrize("login", ["writer", "backfill"])
 def test_ingestion_cannot_close_a_connection(logins, login):
     become(logins, login)
     denied(logins, CLOSE)
+    denied(logins, LEGACY_CLOSE)
     logins.execute(CHECK, BINDING)
 
 
@@ -285,6 +370,7 @@ def test_read_only_logins_stay_read_only(logins, login):
     for statement in (
         CHECK,
         CLOSE,
+        LEGACY_CLOSE,
         text("UPDATE desirelines.activities SET name = name"),
         text("DELETE FROM desirelines.activity_external_ids"),
     ):

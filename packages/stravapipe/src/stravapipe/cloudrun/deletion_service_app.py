@@ -42,7 +42,7 @@ from stravapipe.cloudrun._request_context import (
 )
 from stravapipe.config import load_deletion_service_config
 from stravapipe.config.deletion import DeletionServiceConfig
-from stravapipe.domain.ownership import ActivityOwner
+from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 from stravapipe.shared.constants import ResponseStatus
 from stravapipe.shared.logging import setup_logging
 from stravapipe.shared.metrics import record_duration, setup_metrics
@@ -97,6 +97,9 @@ def _try_delete_step(
             record_duration(deletion_hist, {"store": store_name}),
         ):
             work()
+    except ActivityOwnershipError:
+        # An ownership conflict must stop the remaining stores, unlike a retryable failure.
+        raise
     except Exception:
         result.errors.append(store_name)
         logger.exception("%s deletion failed for user %s", store_name, result.user_id)
@@ -127,7 +130,9 @@ def _delete_all_stores(
     def _do_postgres() -> None:
         uow = SqlAlchemyUnitOfWork(deps.session_factory)
         with uow:
-            result.pg_deleted = uow.activities.delete_by_user(user_id)
+            result.pg_deleted = uow.activities.delete_by_user(
+                user_id, connection=ActivityOwner(user_id, subject, generation)
+            )
             uow.commit()
         logger.info(
             "Deleted %d activities from PostgreSQL for user %s",
@@ -473,7 +478,7 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
 
     except HTTPException:
         raise
-    except ConnectionConflictError as err:
+    except (ConnectionConflictError, ActivityOwnershipError) as err:
         logger.warning("Deauthorization ownership conflict (%s)", err)
         raise HTTPException(409, "Deauthorization ownership conflict") from err
     except Exception as err:

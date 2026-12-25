@@ -72,13 +72,23 @@ def extract_postgres_tables(sql_texts: Iterable[str]) -> tuple[set[str], set[str
     return tables, cascading
 
 
-def extract_pg_deleted_tables(repo_source: str) -> set[str]:
-    """Extract tables directly DELETEd inside delete_by_user."""
+def extract_pg_deleted_tables(repo_source: str, sql_texts: Iterable[str]) -> set[str]:
+    """Follow direct deletes and the SQL functions called by delete_by_user."""
     m = re.search(r"def delete_by_user\(.*?\n(?=\n    def |\Z)", repo_source, re.DOTALL)
     if m is None:
         return set()
+    purge = m.group(0)
+    bodies = [purge]
+    for sql in sql_texts:
+        for name, body in re.findall(
+            r"CREATE FUNCTION desirelines\.(\w+)\(.*?AS \$\$(.*?)\$\$;",
+            sql,
+            re.DOTALL,
+        ):
+            if f"desirelines.{name}(" in purge:
+                bodies.append(body)
     return set(
-        re.findall(r"DELETE\s+FROM\s+(?:\w+\.)?(\w+)", m.group(0), re.IGNORECASE)
+        re.findall(r"DELETE\s+FROM\s+(?:\w+\.)?(\w+)", "\n".join(bodies), re.IGNORECASE)
     )
 
 
@@ -284,7 +294,7 @@ class TestDeauthorizationStoreInventoryDrift:
         repo_src = (
             root / "packages/stravapipe/src/stravapipe/adapters/postgres/_repository.py"
         ).read_text(encoding="utf-8")
-        deleted = extract_pg_deleted_tables(repo_src)
+        deleted = extract_pg_deleted_tables(repo_src, sql_texts)
         for name, meta in inventory["postgres_tables"].items():
             if meta["status"] == "covered":
                 assert name in deleted or name in cascading, (

@@ -32,9 +32,9 @@
       "reason": "Legacy protocol-1 tombstones retaining (source, external_id) without user_id or activity payload (V0008/V0015); kept as historical fence until protocol-1 retirement."
     },
     "activity_connection_generations": {
-      "status": "staged_gap",
-      "mechanism": "Connection-scoped consumer calls the V0021 purge with PostgreSQL write enforcement; staged off",
-      "reason": "V0020 stores the app UID and exact connection generation for fencing and scoped cleanup."
+      "status": "covered",
+      "mechanism": "V0023 close_legacy_activity_connection or V0021 purge_activity_connection during scoped cleanup",
+      "reason": "Both paths remove only the captured generation. A conflicting binding stops cleanup for review."
     },
     "activity_connection_write_policy": {
       "status": "exempt",

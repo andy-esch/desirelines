@@ -317,7 +317,9 @@ class ActivityRepository(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def delete_by_user(self, user_id: str) -> int:
+    def delete_by_user(
+        self, user_id: str, *, connection: ActivityOwner | None = None
+    ) -> int:
         """Delete all PostgreSQL activity data owned by ``user_id``.
 
         Hard-deletes rows from ``desirelines.activities`` (cascading
@@ -326,12 +328,13 @@ class ActivityRepository(ABC):
         clears ``desirelines.activity_deletion_fences`` by ``user_id``.
 
         Legacy ``desirelines.deleted_activities`` tombstones (keyed only by
-        ``(source, external_id)``, no ``user_id`` or PII) are not purged here,
-        and this legacy path does not close connection generation bindings.
+        ``(source, external_id)``, no ``user_id`` or PII) are not purged here.
         See ``schemas/activities/deauthorization_store_inventory.json``.
 
         Args:
             user_id: trusted app UID (string)
+            connection: Captured legacy deauthorization. Close its exact SQL
+                binding before the UID purge and reject conflicting ownership.
 
         Returns:
             Count of deleted activity rows

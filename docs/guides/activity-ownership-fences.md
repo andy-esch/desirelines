@@ -76,6 +76,11 @@ stages the writer and backfill check with enforcement off. Once enabled, each
 write transaction must match its captured registry binding before taking
 activity locks. Missing or replaced generations fail the transaction.
 
+[V0023](../../schemas/database/migrations/V0023__close_legacy_activity_connection.sql)
+closes seeded bindings during [legacy cleanup](deauthorization-cleanup.md#generation-aware-delivery).
+It preserves the existing deletion login boundary. Verify that the serving
+consumer includes this change before relying on cleanup during rollout.
+
 Stage protocol-2 images in both environments with migration requirement 1.
 Before raising either environment's minimum to 2, verify the serving revisions,
 backfill job template and SQL bindings. Drain older revisions, job executions,

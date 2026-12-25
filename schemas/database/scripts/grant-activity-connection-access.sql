@@ -16,7 +16,8 @@ GRANT EXECUTE ON FUNCTION
     desirelines.require_activity_connection_generation(TEXT, TEXT, TEXT, TEXT)
     TO writer, backfill;
 GRANT EXECUTE ON FUNCTION
-    desirelines.purge_activity_connection(TEXT, TEXT, TEXT, TEXT)
+    desirelines.purge_activity_connection(TEXT, TEXT, TEXT, TEXT),
+    desirelines.close_legacy_activity_connection(TEXT, TEXT, TEXT, TEXT)
     TO deletion;
 
 RESET ROLE;
@@ -50,6 +51,9 @@ BEGIN
                <> checked.can_check
            OR has_function_privilege(checked.login,
                'desirelines.purge_activity_connection(text,text,text,text)', 'EXECUTE')
+               <> checked.can_close
+           OR has_function_privilege(checked.login,
+               'desirelines.close_legacy_activity_connection(text,text,text,text)', 'EXECUTE')
                <> checked.can_close
            OR has_function_privilege(checked.login,
                'desirelines.lock_activity_connection(text,text,boolean)', 'EXECUTE')
