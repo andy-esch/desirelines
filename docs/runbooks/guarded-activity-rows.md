@@ -2,7 +2,8 @@
 
 **Symptom**: The guarded analytics job isn't writing some activity rows to
 BigQuery. The waiting alert (HIGH) fires once a row has waited three hours. The
-DLQ alert (CRITICAL) fires after a row has failed about ten runs.
+DLQ alert (CRITICAL) fires after a row has failed about ten runs. Both repeat
+daily while they're open.
 
 Product reads use PostgreSQL and aren't affected. Rows are lost if they stay in
 the queue for 7 days or in the DLQ for 14.
@@ -26,9 +27,12 @@ gcloud logging read 'resource.type="cloud_run_job"
    [connection registry](../guides/activity-connection-registry.md).
 2. `activity ID belongs to another owner`: two athletes claim one activity. Find
    out why before changing either row.
-3. No recent runs: `guarded_analytics_schedule` is unset, or the Cloud Scheduler
+3. `activity payload differs from trusted ownership/event`: the row's athlete isn't
+   the athlete it was published for. Replaying it fails the same way, so find the
+   publisher fault first.
+4. No recent runs: `guarded_analytics_schedule` is unset, or the Cloud Scheduler
    job is paused or failing.
-4. Every run fails before writing: a BigQuery outage, a missing grant or a table
+5. Every run fails before writing: a BigQuery outage, a missing grant or a table
    schema the image doesn't know. The last traceback says which.
 
 **Quick mitigations**: After fixing the cause, run the job once by hand. Rows

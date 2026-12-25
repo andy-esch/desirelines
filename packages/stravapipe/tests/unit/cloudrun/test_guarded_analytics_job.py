@@ -1,5 +1,6 @@
 import base64
 import json
+from typing import Any
 from unittest.mock import ANY, MagicMock, Mock, call
 
 from google.api_core.exceptions import BadRequest, Forbidden
@@ -29,7 +30,7 @@ def clients(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 def delivery(
     activity_id: int = 9007199254741001, lease: str = "lease"
-) -> dict[str, object]:
+) -> dict[str, Any]:
     row = ActivityRow(
         id=activity_id,
         _CHANGE_TYPE="DELETE",
@@ -275,6 +276,34 @@ def test_a_fully_held_batch_does_not_block_later_rows(queue: MagicMock) -> None:
     with pytest.raises(RuntimeError, match="Held 1 guarded analytics deliveries"):
         job.main([])
     assert queue.acked == ["good"]
+
+
+@pytest.mark.parametrize(
+    "conflict", ["row belongs to another athlete", "invalid owner"]
+)
+def test_conflicting_ownership_does_not_block_other_owners(
+    queue: MagicMock, conflict: str
+) -> None:
+    held = delivery(2, "conflict")
+    if conflict == "invalid owner":
+        held["message"]["attributes"]["activity_owner_uid"] = ""
+    else:
+        row = ActivityRow(
+            id=2,
+            athlete={"id": 999},
+            _CHANGE_TYPE="UPSERT",
+            _CHANGE_SEQUENCE_NUMBER="0000000000000064/0000000000000001",
+        )
+        held["message"]["data"] = base64.b64encode(row.SerializeToString()).decode()
+    other_owner = delivery(1, "same-pull")
+    other_owner["message"]["attributes"] |= {
+        "activity_owner_uid": "other",
+        "activity_owner_subject": "456",
+    }
+    queue.batches = [[held, other_owner], [delivery(3, "next-pull")]]
+    with pytest.raises(RuntimeError, match="Held 1 guarded analytics deliveries"):
+        job.main([])
+    assert queue.acked == ["same-pull", "next-pull"]
 
 
 def test_other_bigquery_errors_stop_the_run(

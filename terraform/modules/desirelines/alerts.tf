@@ -1295,6 +1295,15 @@ resource "google_monitoring_alert_policy" "guarded_rows_waiting" {
 
   alert_strategy {
     auto_close = "3600s"
+    # If the job never runs, nothing reaches the dead-letter queue and rows expire
+    # after 7 days, so one notification isn't enough.
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
   }
 }
 

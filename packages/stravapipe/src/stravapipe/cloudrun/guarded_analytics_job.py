@@ -21,6 +21,7 @@ from stravapipe.adapters.gcp.guarded_analytics import (
     GuardedWriter,
     decode,
 )
+from stravapipe.domain.ownership import ActivityOwnershipError
 from stravapipe.shared.logging import setup_logging
 
 logger = setup_logging(__name__)
@@ -31,7 +32,7 @@ MAX_MESSAGES = 50
 WORK_SECONDS = 400
 # A delivery that can't be decoded, or one BigQuery refuses. Anything else, such
 # as an outage or a missing grant, stops the run.
-REJECTED = (ValueError, KeyError, DecodeError, BadRequest)
+REJECTED = (ValueError, KeyError, DecodeError, ActivityOwnershipError, BadRequest)
 
 
 def _pull(session: AuthorizedSession, subscription: str) -> list[dict[str, Any]]:
