@@ -1,7 +1,9 @@
+import { useId } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useAuth } from "../../hooks/useAuth";
 import { Button } from "../../components/ui/button";
 import { Panel } from "../../components/theme/Panel";
+import { StravaSignInNotice } from "../../components/StravaSignInNotice";
 
 const ERROR_MESSAGES: Record<string, string> = {
   access_denied: "You declined access to your Strava account.",
@@ -19,6 +21,7 @@ const ERROR_MESSAGES: Record<string, string> = {
 function AuthError() {
   const { error: errorCode } = Route.useSearch();
   const { signIn } = useAuth();
+  const noticeId = useId();
 
   const message = ERROR_MESSAGES[errorCode ?? ""] ?? "An unknown error occurred. Please try again.";
 
@@ -27,7 +30,8 @@ function AuthError() {
       <Panel className="max-w-md text-center" bodyClassName="p-8">
         <h1 className="text-xl font-semibold text-body-text mb-4">Sign-In Error</h1>
         <p className="text-muted-text mb-6">{message}</p>
-        <Button size="sm" onClick={() => void signIn()}>
+        <StravaSignInNotice id={noticeId} className="mb-3 text-sm text-body-text" />
+        <Button size="sm" aria-describedby={noticeId} onClick={() => void signIn()}>
           Try Again
         </Button>
       </Panel>

@@ -7,14 +7,14 @@ Strava OAuth with Firebase Custom Auth protects personal activity data. Users si
 ## Auth Flow
 
 ```
-User → "Connect with Strava" → API Gateway /auth/strava → Strava OAuth
+User → Strava sign-in → API Gateway /auth/strava → Strava OAuth
      → /auth/callback → Connection registry → App admission → Firebase Custom Token
      → Frontend /auth/complete → signInWithCustomToken → Session established
 ```
 
 **Frontend** (`packages/web/`):
 
-1. User clicks "Connect with Strava" → redirect to `{API_GATEWAY_URL}/auth/strava`
+1. The sign-in controls and retry screen explain [what revoking Strava access deletes](../guides/deauthorization-cleanup.md#consumer-behavior). Sign-in redirects to `{API_GATEWAY_URL}/auth/strava`.
 2. After Strava approval, gateway redirects to `/auth/complete#token={custom_token}`
 3. `/auth/complete` route reads token from URL fragment, calls `signInWithCustomToken()`
 4. Firebase issues JWT ID token (1 hour validity, auto-refreshed)
