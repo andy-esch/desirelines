@@ -108,6 +108,7 @@ def test_deletion_service_lifespan_does_not_open_connection(fake_engine):
             bq_dataset="test_dataset",
             firestore_database="(default)",
             enable_connection_scoped_cleanup=False,
+            enable_legacy_login_deletion=False,
         )
 
         from stravapipe.cloudrun.deletion_service_app import app

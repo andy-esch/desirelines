@@ -121,7 +121,10 @@ def deletion_client():
     with (
         patch(
             "stravapipe.cloudrun.deletion_service_app.load_deletion_service_config",
-            return_value=MagicMock(enable_connection_scoped_cleanup=False),
+            return_value=MagicMock(
+                enable_connection_scoped_cleanup=False,
+                enable_legacy_login_deletion=False,
+            ),
         ),
         patch(
             "stravapipe.cloudrun.deletion_service_app.create_session_factory"
