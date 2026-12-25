@@ -36,6 +36,10 @@ BigQuery timeout, use the job ID from the deletion log to check the outcome.
 A lost finalization
 response can leave both claims absent. Confirm the purges before closing the alert.
 
+Replay within 14 days of the first BigQuery purge. After that its closed
+connection is deleted and a retry fails with `guarded purge requires one exact
+connection`. The rows were already purged, so leave the hold for owner review.
+
 Leave conflicting claims or missing replay evidence for owner review. Keep the
 hold in place until the consumer can verify successful cleanup.
 

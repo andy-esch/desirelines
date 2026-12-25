@@ -10,6 +10,7 @@ locals {
       generation = "STRING"
       active     = "BOOLEAN"
       revision   = "INTEGER"
+      closed_at  = "TIMESTAMP"
     }
     activities_guarded_order = {
       id      = "INTEGER"
@@ -46,7 +47,12 @@ resource "google_bigquery_table" "guarded_state" {
   deletion_protection = var.environment == "prod"
   labels              = local.common_labels
   schema = jsonencode([
-    for name, type in each.value : { name = name, type = type, mode = "REQUIRED" }
+    for name, type in each.value : {
+      name = name
+      type = type
+      # Only a closed connection has a closing time.
+      mode = name == "closed_at" ? "NULLABLE" : "REQUIRED"
+    }
   ])
 }
 

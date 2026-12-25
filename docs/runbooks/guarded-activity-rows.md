@@ -24,7 +24,9 @@ gcloud logging read 'resource.type="cloud_run_job"
 1. `each delivery needs a unique current or newer connection`: the athlete's
    connection is missing, duplicated or older than the row in
    `activities_guarded_connections`. Compare it with the
-   [connection registry](../guides/activity-connection-registry.md).
+   [connection registry](../guides/activity-connection-registry.md). If the
+   athlete disconnected more than 14 days ago, their connection was deleted on
+   schedule. Discard the row; don't restore the connection.
 2. `activity ID belongs to another owner`: two athletes claim one activity. Find
    out why before changing either row.
 3. `activity payload differs from trusted ownership/event` or
@@ -46,4 +48,4 @@ just dlq-replay activity-rows-guarded dev --execute
 ```
 
 Replaying is safe for a disconnected athlete: the writer drops rows for a closed
-connection.
+connection, and holds them once that connection has been deleted.

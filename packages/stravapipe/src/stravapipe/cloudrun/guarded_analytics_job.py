@@ -1,4 +1,4 @@
-"""Drain the guarded analytics subscription into BigQuery."""
+"""Drain the guarded analytics subscription and delete expired connections."""
 
 import argparse
 from collections.abc import Sequence
@@ -156,7 +156,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         writer = GuardedWriter(
             db, partial(_acknowledge, session), table.schema, environment=environment
         )
-        _drain(session, writer)
+        try:
+            _drain(session, writer)
+        finally:
+            # Held rows fail the run, but must not stop expired bindings going.
+            deleted = writer.delete_expired_connections()
+            logger.info("Deleted %d expired guarded connections", deleted)
 
 
 if __name__ == "__main__":

@@ -61,7 +61,7 @@
     "activities_guarded_connections": {
       "status": "staged_gap",
       "mechanism": "none (owned by guarded-analytics-writer SA)",
-      "reason": "Staged consumer closes the captured binding in the same transaction as the guarded row purge."
+      "reason": "Staged consumer closes the captured binding in the same transaction as the guarded row purge. The guarded analytics job deletes it 14 days later."
     },
     "activities_guarded_order": {
       "status": "staged_gap",
