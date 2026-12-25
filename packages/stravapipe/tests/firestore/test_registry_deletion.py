@@ -329,12 +329,16 @@ def _stored(client: Client, *roots: str) -> dict[str, dict | None]:
     return found
 
 
+APP_NOTE = {"id": "a", "label": "Trip to Rome"}
 APP_CONFIG = {
     "schemaVersion": "2.0",
     "userId": "app-user",
     "goals": {"2026": {"sports": {"cycling": {"goals": [{"value": 5_000_000}]}}}},
-    "annotations": {"2026": {"annotations": [{"id": "a", "label": "Trip to Rome"}]}},
+    "annotations": {"2026": {"annotations": [APP_NOTE]}},
     "preferences": {"theme": "miami", "distanceUnit": "kilometers"},
+}
+LINKED_CONFIG = APP_CONFIG | {
+    "annotations": {"2026": {"annotations": [APP_NOTE | {"stravaActivityId": "55"}]}}
 }
 
 
@@ -343,14 +347,13 @@ def test_cleanup_leaves_only_app_owned_documents(client: Client, scoped: bool) -
     seed(client, "app-user", "111")
     seed(client, "111", "222")  # An unrelated UID equals the Strava subject.
     config = client.document("users/app-user/config/v1")
-    config.set(APP_CONFIG)
+    before_update = config.set(APP_CONFIG).update_time
     unrelated = ("allowlist/111", "provider_accounts/strava:222", "users/111")
     before = _stored(client, *unrelated)
     assert len(before) == 6
     generation = _generation(client, "111")
 
     if scoped:
-        before_update = config.get().update_time
         hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
         finalize_connection_cleanup(client, "app-user", "111", generation=generation)
         assert config.get().update_time == before_update
@@ -520,8 +523,9 @@ def seeded_connection(client: Client):
 
 
 @pytest.fixture
-def scoped_connection(seeded_connection):
-    engine, _, _ = seeded_connection
+def scoped_connection(client: Client, seeded_connection):
+    engine, owner, _ = seeded_connection
+    client.document(f"users/{owner.uid}/config/v1").set(LINKED_CONFIG)
     with engine.begin() as operator:
         operator.execute(
             text("""
@@ -529,6 +533,17 @@ def scoped_connection(seeded_connection):
             """)
         )
     return seeded_connection
+
+
+def assert_disconnect_held(client: Client, owner: ActivityOwner) -> None:
+    user = f"users/{owner.uid}"
+    lookup = client.document(f"provider_accounts/strava:{owner.subject}")
+    connection = client.document(f"{user}/connections/strava")
+    assert lookup.get().get("status") == "disconnected"
+    assert connection.get().get("status") == "disconnected"
+    assert client.document(f"{user}/private/strava_tokens").get().exists
+    assert client.document(f"{user}/config/v1").get().to_dict() == LINKED_CONFIG
+    assert _generation(client, owner.subject) == owner.generation
 
 
 def assert_scoped_cleanup_finalized(client: Client, owner: ActivityOwner) -> None:
@@ -540,7 +555,7 @@ def assert_scoped_cleanup_finalized(client: Client, owner: ActivityOwner) -> Non
         f"{user}/private/profile",
     ):
         assert not client.document(path).get().exists
-    assert client.document(f"{user}/config/v1").get().get("canary") == "config"
+    assert client.document(f"{user}/config/v1").get().to_dict() == APP_CONFIG
     assert client.document(f"allowlist/{owner.uid}").get().exists
     assert client.document(f"{user}/profile/v1").get().get("canary") == "app-profile"
 
@@ -561,12 +576,10 @@ def test_scoped_cleanup_holds_claims_through_partial_failure(
     uid, subject = owner.uid, owner.subject
     other = seed(client, subject, "111")  # An unrelated UID equals the Strava subject.
     lookup = client.document(f"provider_accounts/strava:{subject}")
-    connection = client.document(f"users/{uid}/connections/strava")
 
     def purge_while_held(captured: ActivityOwner) -> str:
         assert captured == owner
-        assert lookup.get().get("status") == "disconnected"
-        assert connection.get().get("status") == "disconnected"
+        assert_disconnect_held(client, owner)
         return "guarded-purge-fixture"
 
     analytics = MagicMock(side_effect=purge_while_held)
@@ -582,9 +595,11 @@ def test_scoped_cleanup_holds_claims_through_partial_failure(
         if failed_store == "bigquery":
             analytics.side_effect = TimeoutError("guarded purge result unavailable")
         elif failed_store == "firestore_docs":
+            # Interrupt finalization after the annotation update is staged.
             attempt.enter_context(
-                patch(
-                    "stravapipe.cloudrun.deletion_service_app.finalize_connection_cleanup",
+                patch.object(
+                    Transaction,
+                    "delete",
                     side_effect=RuntimeError("interrupted Firestore finalization"),
                 )
             )
@@ -596,9 +611,7 @@ def test_scoped_cleanup_holds_claims_through_partial_failure(
 
     assert result.errors == [failed_store]
     assert analytics.call_count == int(failed_store != "postgres")
-    assert lookup.get().get("status") == "disconnected"
-    assert connection.get().get("status") == "disconnected"
-    assert _generation(client, subject) == owner.generation
+    assert_disconnect_held(client, owner)
     with engine.connect() as observer:
         assert (activity_id_for(observer, 55) is not None) == (
             failure_at == "before-sql-commit"

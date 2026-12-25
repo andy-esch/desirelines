@@ -90,8 +90,8 @@ preserves the captured binding.
 The [deletion service](../../packages/stravapipe/src/stravapipe/config/deletion.py)
 defaults `ENABLE_CONNECTION_SCOPED_CLEANUP` to off. Scoped cleanup accepts
 only V2 and requires the PostgreSQL writer fence. The consumer holds
-the exact [Firestore pair](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py),
-and purges that generation in PostgreSQL and guarded BigQuery. One transaction
+the exact [Firestore pair](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py)
+while it purges that generation in PostgreSQL and guarded BigQuery. One transaction
 then releases the hold, deletes the Strava profile and tokens, and clears
 activity links from annotations. App admission, notes and preferences survive.
 A failed or uncertain downstream purge keeps the hold for retry.
