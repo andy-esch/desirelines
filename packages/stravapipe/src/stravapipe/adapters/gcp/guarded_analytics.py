@@ -6,6 +6,8 @@ import json
 import re
 from typing import Any
 
+# The BigQuery client supplies google-api-core transitively.
+from google.api_core.exceptions import RetryError  # pants: no-infer-dep
 from google.cloud import bigquery
 from google.protobuf import json_format
 
@@ -22,6 +24,10 @@ GUARDED_TABLE_NAMES = (
     "activities_guarded_order",
 )
 SEQUENCE = re.compile(r"[0-9A-F]{16}/[0-9A-F]{16}")
+# Without a retry timeout, the client library retries a failing or hanging
+# BigQuery for up to 10 minutes per call, whatever ``timeout`` says.
+SUBMIT_SECONDS = 20
+RESULT_SECONDS = 65
 QueryParameters = tuple[
     bigquery.ArrayQueryParameter | bigquery.ScalarQueryParameter, ...
 ]
@@ -58,8 +64,9 @@ def _query(
 ) -> bigquery.QueryJob:
     job = db.query(
         sql,
+        retry=bigquery.DEFAULT_RETRY.with_timeout(SUBMIT_SECONDS),
         job_retry=None,
-        timeout=20,
+        timeout=SUBMIT_SECONDS,
         job_config=bigquery.QueryJobConfig(
             maximum_bytes_billed=256 * 1024**2,
             query_parameters=list(params),
@@ -67,8 +74,12 @@ def _query(
         ),
     )
     try:
-        job.result(timeout=65, job_retry=None)
-    except TimeoutError as error:
+        job.result(
+            retry=bigquery.DEFAULT_RETRY.with_timeout(RESULT_SECONDS),
+            timeout=RESULT_SECONDS,
+            job_retry=None,
+        )
+    except (TimeoutError, RetryError) as error:
         error.add_note(f"BigQuery job {job.job_id} may still be running.")
         raise
     return job

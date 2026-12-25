@@ -763,7 +763,9 @@ resource "google_cloud_run_v2_service" "deletion_service" {
       }
     }
 
-    timeout = "60s"
+    # Cleanup runs its stores in sequence. BigQuery's purge can wait well over a
+    # minute, so a shorter limit would drop a request that is still working.
+    timeout = "300s"
   }
 
   traffic {

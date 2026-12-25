@@ -108,8 +108,8 @@ def test_acknowledges_only_after_bigquery_commit(
             allow_redirects=False,
             timeout=45,
         ),
-        call.db.query(ANY, job_retry=None, timeout=20, job_config=ANY),
-        call.db.query().result(timeout=65, job_retry=None),
+        call.db.query(ANY, retry=ANY, job_retry=None, timeout=20, job_config=ANY),
+        call.db.query().result(retry=ANY, timeout=65, job_retry=None),
     ]
     if not commit_times_out:
         expected += [

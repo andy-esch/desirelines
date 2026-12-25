@@ -26,8 +26,8 @@ from stravapipe.shared.logging import setup_logging
 logger = setup_logging(__name__)
 PUBSUB_API = "https://pubsub.googleapis.com/v1"
 MAX_MESSAGES = 50
-# Stop starting work here. The last write needs up to 145 seconds more, and the
-# Cloud Run job times out at 600.
+# Stop starting work here. The last write can need about 150 seconds more,
+# and the Cloud Run job times out at 600.
 WORK_SECONDS = 400
 # A delivery that can't be decoded, or one BigQuery refuses. Anything else, such
 # as an outage or a missing grant, stops the run.

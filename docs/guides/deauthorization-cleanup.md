@@ -101,11 +101,62 @@ Before serving live disconnects with scoped cleanup:
   tables as the deletion identity. Scoped `/ready` checks table metadata.
 - Resolve Strava-derived data left on legacy surfaces, including the native CDC
   archive. See the [store inventory](#store-queue-and-cache-inventory).
-- Align the [Cloud Run response timeout](../../terraform/modules/desirelines/cloud_run.tf)
-  and [Pub/Sub ack deadline](../../terraform/modules/desirelines/pubsub_subscriptions.tf)
-  with the full cleanup budget. The [BigQuery result wait](../../packages/stravapipe/src/stravapipe/adapters/gcp/guarded_analytics.py)
-  alone can exceed the current response deadline. Verify a hosted disconnect,
-  retry and reconnect with a disposable owner.
+- Deploy the [cleanup deadlines](#cleanup-deadlines) and confirm the live values.
+- Verify a hosted disconnect, retry and reconnect with a disposable owner.
+
+### Cleanup deadlines
+
+Cleanup runs PostgreSQL, BigQuery and Firestore in sequence, so each outer limit
+must be longer than everything inside it:
+
+| Limit | Value | Covers |
+| --- | --- | --- |
+| [BigQuery submit, then result](../../packages/stravapipe/src/stravapipe/adapters/gcp/guarded_analytics.py) | 20s, then 65s | One purge, including the client library's retries |
+| [Cloud Run request](../../terraform/modules/desirelines/cloud_run.tf) | 300s | All stores |
+| [Pub/Sub acknowledgment](../../terraform/modules/desirelines/pubsub_subscriptions.tf) | 600s, the maximum | A cold start, then the request |
+
+Measured in December 2026:
+
+- A full cleanup of 1,500 activities took 7 to 9 seconds. All but 0.2 seconds was
+  BigQuery. PostgreSQL and Firestore ran locally, so expect them to be slower when
+  hosted. Earlier BigQuery purges in dev took up to 27 seconds.
+- With BigQuery failing or hanging, a submit gave up within 20 seconds and a result
+  wait within 70. Each can run somewhat longer, because an attempt that has already
+  started is allowed to finish.
+- PostgreSQL connections that got no answer gave up after 130 seconds, and
+  Firestore after 60. A store that fails ends the delivery, so these waits don't
+  add up.
+- Requests to the deployed service that hit a cold start took up to 126 seconds
+  and still succeeded. Cloud Run's request timeout didn't cut them off, but
+  Pub/Sub's deadline includes that time. Some cold starts failed with a 503 after
+  135 to 145 seconds, which uses up one delivery attempt.
+
+Two rare cases have no short limit: a PostgreSQL connection that goes silent after
+connecting, and BigQuery accepting a submit whose reply is lost. Cloud Run ends the
+request at 300 seconds and Pub/Sub retries it.
+
+Check both live values before activation:
+
+```bash
+gcloud run services describe desirelines-deletion-service \
+  --project=<project> --region=<region> --format='value(spec.template.spec.timeoutSeconds)'
+gcloud pubsub subscriptions describe desirelines-deletion-service-<env> \
+  --project=<project> --format='value(ackDeadlineSeconds)'
+```
+
+**Retry after an uncertain commit.** A timeout doesn't show whether the store
+committed. The hold stays in place and Pub/Sub redelivers:
+
+| Response lost after | The next delivery |
+| --- | --- |
+| PostgreSQL or BigQuery commits | Purges again, finds nothing left, and finishes |
+| Firestore finalization commits | Finds no claim and skips |
+| Nothing committed, or the purge is still running | BigQuery may reject the overlap. The delivery fails and a later one finishes |
+
+A late retry can't affect a reconnected athlete, because the purge requires the
+original generation. After five failed deliveries the message moves to the
+[deletion DLQ](../runbooks/dlq-deletion-service.md) and the hold stays until it's
+replayed.
 
 ## Deployment and rollback
 
