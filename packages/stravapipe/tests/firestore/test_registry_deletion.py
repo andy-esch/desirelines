@@ -315,6 +315,80 @@ def test_finalization_purges_strava_documents_and_preserves_app_data(
     assert client.document("users/111/private/strava_tokens").get().exists
 
 
+def _stored(client: Client, *roots: str) -> dict[str, dict | None]:
+    """Read every document below ``roots``, including ones no test names."""
+    found: dict[str, dict | None] = {}
+    pending = [client.document(root) for root in roots]
+    while pending:
+        ref = pending.pop()
+        snapshot = ref.get()
+        if snapshot.exists:
+            found[ref.path] = snapshot.to_dict()
+        for collection in ref.collections():
+            pending.extend(collection.list_documents())
+    return found
+
+
+APP_CONFIG = {
+    "schemaVersion": "2.0",
+    "userId": "app-user",
+    "goals": {"2026": {"sports": {"cycling": {"goals": [{"value": 5_000_000}]}}}},
+    "annotations": {"2026": {"annotations": [{"id": "a", "label": "Trip to Rome"}]}},
+    "preferences": {"theme": "miami", "distanceUnit": "kilometers"},
+}
+
+
+@pytest.mark.parametrize("scoped", [True, False], ids=["scoped", "legacy"])
+def test_cleanup_leaves_only_app_owned_documents(client: Client, scoped: bool) -> None:
+    seed(client, "app-user", "111")
+    seed(client, "111", "222")  # An unrelated UID equals the Strava subject.
+    client.document("users/app-user/config/v1").set(APP_CONFIG)
+    unrelated = ("allowlist/111", "provider_accounts/strava:222", "users/111")
+    before = _stored(client, *unrelated)
+    assert len(before) == 6
+    generation = _generation(client, "111")
+
+    if scoped:
+        hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+        finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+    else:
+        delete_user_documents(client, "app-user", "111", generation=generation)
+
+    remaining = _stored(
+        client,
+        "allowlist/app-user",
+        "provider_accounts/strava:111",
+        "users/app-user",
+        f"{PENDING_DEAUTH_COLLECTION}/app-user",
+    )
+    assert remaining == (
+        {"allowlist/app-user": {}, "users/app-user/config/v1": APP_CONFIG}
+        if scoped
+        else {}
+    )
+    assert _stored(client, *unrelated) == before
+
+
+@pytest.mark.xfail(
+    strict=True, reason="Scoped cleanup doesn't remove activity links from annotations"
+)
+def test_scoped_cleanup_removes_strava_links_from_annotations(client: Client) -> None:
+    """No page saves annotations yet. Fix this before one does."""
+    seed(client, "app-user", "111")
+    config = client.document("users/app-user/config/v1")
+    note = {"id": "a", "label": "Trip to Rome", "description": "my own words"}
+    linked = note | {"stravaActivityId": "20540972440", "activityId": "1002601"}
+    config.set({"annotations": {"2026": {"annotations": [linked]}}})
+    generation = _generation(client, "111")
+    hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+    finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+
+    [kept] = config.get().get("annotations")["2026"]["annotations"]
+    assert kept | note == kept, "the athlete's own text must survive"
+    assert not kept.get("stravaActivityId")
+    assert not kept.get("activityId")
+
+
 def test_finalization_requires_a_hold(client: Client) -> None:
     record = seed(client, "app-user", "111")
     generation = _generation(client, "111")

@@ -11,8 +11,13 @@ import json
 from pathlib import Path
 import re
 from typing import Any
+from unittest.mock import Mock, patch
 
+from google.auth.credentials import AnonymousCredentials  # pants: no-infer-dep
+from google.cloud.firestore_v1 import Client
 import pytest
+
+from stravapipe.adapters.firestore import activity_connection
 
 _VALID_STATUSES = {"covered", "exempt", "runtime_gap", "staged_gap"}
 
@@ -176,6 +181,52 @@ def extract_firestore_collections(
         collections.update(re.findall(r'\w+Collection\s*=\s*"([^"]+)"', src))
 
     return collections
+
+
+def extract_firestore_documents(
+    go_token_types: str, web_sources: Iterable[str]
+) -> set[str]:
+    """Return ``users/{uid}`` private and web document paths.
+
+    The registry's connection document isn't included.
+    """
+    private = re.findall(r'\w+Document\s*=\s*"([^"]+)"', go_token_types)
+    documents = {f"users/{{uid}}/private/{name}" for name in private}
+    for source in web_sources:
+        versions = re.findall(r'\bversion: string = "([^"]+)"', source)
+        for path in re.findall(r"`users/\$\{[^}]*\}/([^`]+)`", source):
+            if "${" not in path:
+                documents.add(f"users/{{uid}}/{path}")
+                continue
+            assert path == "config/${this.version}", f"Unresolvable web path {path!r}"
+            assert versions, "Can't find the web config's default version"
+            documents.update(f"users/{{uid}}/config/{v}" for v in versions)
+    return documents
+
+
+def deleted_documents(cleanup: str) -> set[str]:
+    """Record the paths a cleanup function deletes, without a Firestore server.
+
+    Registry records are left out here. The emulator tests cover their deletion.
+    """
+    client = Client(project="demo", credentials=AnonymousCredentials())
+    transaction = Mock()
+    held = Mock(status=activity_connection.DISCONNECTED)
+    with (
+        patch.object(activity_connection, "transactional", lambda function: function),
+        patch.object(client, "transaction", return_value=transaction),
+        patch.object(
+            activity_connection, "_disconnect_cleanup_targets", return_value=([], held)
+        ),
+        patch.object(activity_connection, "_deletion_targets", return_value=([], None)),
+    ):
+        if cleanup == "scoped":
+            activity_connection.finalize_connection_cleanup(
+                client, "{uid}", "111", generation="2026-12-01T00:00:00Z"
+            )
+        else:
+            activity_connection.delete_user_documents(client, "{uid}", "111")
+    return {call.args[0].path for call in transaction.delete.call_args_list}
 
 
 def extract_firebase_auth_fields(go_sources: Iterable[str]) -> set[str]:
@@ -351,6 +402,22 @@ class TestDeauthorizationStoreInventoryDrift:
             surface="firestore_collections",
         )
 
+    def test_cleanup_deletes_every_document_the_apps_write(self) -> None:
+        packages = _repo_root() / "packages"
+        written = extract_firestore_documents(
+            (packages / "shared/stravatoken/types.go").read_text(encoding="utf-8"),
+            [
+                path.read_text(encoding="utf-8")
+                for path in sorted((packages / "web/src/services").rglob("*.ts"))
+                if ".test." not in path.name
+            ],
+        )
+        preferences = {"users/{uid}/config/v1"}
+        assert preferences < written
+        assert deleted_documents("legacy") == written | {"allowlist/{uid}"}
+        # Disconnecting keeps app admission and preferences.
+        assert deleted_documents("scoped") == written - preferences
+
     def test_firebase_auth_profile_writes_have_a_deletion_step(self) -> None:
         packages = _repo_root() / "packages"
         sources = {
@@ -422,6 +489,21 @@ class TestDriftCheckCatchesUnlistedDestinations:
             assert_matches_inventory(
                 tables, _load_inventory()["bigquery_tables"], surface="bigquery_tables"
             )
+
+    def test_new_firestore_documents(self) -> None:
+        documents = extract_firestore_documents(
+            'TokensDocument = "strava_tokens"\nStatsDocument = "strava_stats"',
+            [
+                'version: string = "v2"\n`users/${uid()}/config/${this.version}`',
+                "`users/${userId}/private/zones`",
+            ],
+        )
+        assert documents == {
+            "users/{uid}/private/strava_tokens",
+            "users/{uid}/private/strava_stats",
+            "users/{uid}/config/v2",
+            "users/{uid}/private/zones",
+        }
 
     def test_unlisted_firestore_collection_and_rule(self) -> None:
         collections = extract_firestore_collections(

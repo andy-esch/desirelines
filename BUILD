@@ -7,6 +7,7 @@ files(
     name="deauth_inventory_sources",
     sources=[
         "firestore.rules",
+        "packages/web/src/services/**/*.ts",
         "terraform/modules/desirelines/*.tf",
     ],
 )
