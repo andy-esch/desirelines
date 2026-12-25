@@ -1,4 +1,4 @@
-"""Execute the bootstrap script with fixture-only CLIs; never contact GCP."""
+"""Execute the bootstrap scripts with fixture-only CLIs; never contact GCP."""
 
 import os
 from pathlib import Path
@@ -8,12 +8,61 @@ import pytest
 
 SCRIPT = Path(__file__).with_name("bootstrap-environment.sh")
 
-# Like gcloud on a deployed project, which has a conditional binding, this refuses a
-# role without --condition.
+EXPECTED_ROLES = {
+    "roles/storage.admin",
+    "roles/serviceusage.serviceUsageAdmin",
+    "roles/iam.serviceAccountAdmin",
+    "roles/iam.serviceAccountUser",
+    "roles/iam.workloadIdentityPoolAdmin",
+    "roles/resourcemanager.projectIamAdmin",
+    "roles/run.admin",
+    "roles/bigquery.admin",
+    "roles/pubsub.admin",
+    "roles/secretmanager.admin",
+    "roles/datastore.admin",
+    "roles/firebase.editor",
+    "roles/cloudscheduler.admin",
+    "roles/monitoring.admin",
+    "roles/logging.configWriter",
+}
+
+RETIRED_ROLES = {
+    "roles/editor",
+    "roles/cloudfunctions.admin",
+    "roles/artifactregistry.admin",
+    "roles/secretmanager.secretAccessor",
+}
+
+# Like gcloud on a deployed project, which has a conditional binding, this refuses
+# add/remove project IAM calls without --condition=None --quiet.
 GCLOUD = """#!/bin/sh
 case "$*" in
-  "projects add-iam-policy-binding "*--condition=None) ;;
-  "projects add-iam-policy-binding "*) exit 1 ;;
+  "projects add-iam-policy-binding "*--condition=None*"--quiet"*)
+    echo "add $*" >> "$TEST_IAM_LOG"
+    ;;
+  "projects add-iam-policy-binding "*)
+    exit 1
+    ;;
+  "projects remove-iam-policy-binding "*--condition=None*"--quiet"*)
+    echo "remove $*" >> "$TEST_IAM_LOG"
+    ;;
+  "projects remove-iam-policy-binding "*)
+    exit 1
+    ;;
+  "projects get-iam-policy "*)
+    echo "get $*" >> "$TEST_IAM_LOG"
+    printf '%s\\n' "$TEST_EXISTING_ROLES"
+    ;;
+  "iam service-accounts add-iam-policy-binding "*--project=*--quiet*)
+    ;;
+  "iam service-accounts add-iam-policy-binding "*)
+    exit 1
+    ;;
+  "iam service-accounts describe "*--project=*)
+    ;;
+  "iam service-accounts describe "*)
+    exit 1
+    ;;
   "config get-value project") echo "$TEST_PROJECT" ;;
   "config get-value account") echo operator@example.test ;;
   "auth application-default print-access-token") exit "$TEST_ADC_EXIT" ;;
@@ -24,12 +73,21 @@ echo "$GOOGLE_IMPERSONATE_SERVICE_ACCOUNT $*" >> "$TEST_CALLS"
 """
 
 
+def _extract_role(line: str) -> str:
+    for token in line.split():
+        if token.startswith("--role="):
+            return token.removeprefix("--role=")
+    raise AssertionError(f"no --role= flag in: {line}")
+
+
 def bootstrap(
-    tmp_path: Path, environment: str, *, adc_exit: int = 0
-) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run the script, returning its result and each Terraform call's identity and
-    arguments.
-    """
+    tmp_path: Path,
+    environment: str,
+    *,
+    adc_exit: int = 0,
+    existing_roles: tuple[str, ...] = (),
+) -> tuple[subprocess.CompletedProcess[str], list[str], list[str]]:
+    """Run bootstrap-environment.sh, returning result, Terraform calls, and IAM log."""
     (tmp_path / "terraform").mkdir()
     binaries = tmp_path / "bin"
     binaries.mkdir()
@@ -39,6 +97,8 @@ def bootstrap(
         command.chmod(0o755)
     calls = tmp_path / "calls.log"
     calls.touch()
+    iam_log = tmp_path / "iam.log"
+    iam_log.touch()
     result = subprocess.run(
         ["/bin/bash", str(SCRIPT), environment],
         cwd=tmp_path,
@@ -48,13 +108,15 @@ def bootstrap(
             "TEST_PROJECT": f"desirelines-{environment}",
             "TEST_ADC_EXIT": str(adc_exit),
             "TEST_CALLS": str(calls),
+            "TEST_IAM_LOG": str(iam_log),
+            "TEST_EXISTING_ROLES": "\n".join(existing_roles),
         },
         capture_output=True,
         text=True,
         check=False,
         timeout=30,
     )
-    return result, calls.read_text().splitlines()
+    return result, calls.read_text().splitlines(), iam_log.read_text().splitlines()
 
 
 @pytest.mark.parametrize(
@@ -63,7 +125,7 @@ def bootstrap(
 def test_terraform_runs_as_the_service_account_and_prod_reviews_the_plan(
     tmp_path: Path, environment: str, approval: str
 ) -> None:
-    result, calls = bootstrap(tmp_path, environment)
+    result, calls, iam_log = bootstrap(tmp_path, environment)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Terraform service account ready" in result.stdout
     project = f"desirelines-{environment}"
@@ -72,10 +134,49 @@ def test_terraform_runs_as_the_service_account_and_prod_reviews_the_plan(
         f"{account} init",
         f"{account} apply -var=gcp_project_id={project}{approval}",
     ]
+    added = [_extract_role(line) for line in iam_log if line.startswith("add ")]
+    removed = [_extract_role(line) for line in iam_log if line.startswith("remove ")]
+    get_lines = [line for line in iam_log if line.startswith("get ")]
+    assert len(get_lines) == 1
+    assert (
+        f'--filter=bindings.members="serviceAccount:{account}" AND -bindings.condition:*'
+        in get_lines[0]
+    )
+    assert all(
+        f"--member=serviceAccount:{account}" in line
+        for line in iam_log
+        if line.startswith(("add ", "remove "))
+    )
+    assert set(added) == EXPECTED_ROLES
+    assert len(added) == len(EXPECTED_ROLES)
+    assert not (set(added) & RETIRED_ROLES)
+    assert removed == []
+
+
+def test_prunes_retired_roles_only_after_granting_scoped_roles(
+    tmp_path: Path,
+) -> None:
+    existing = (
+        "roles/editor",
+        "roles/editor.custom",
+        "roles/cloudfunctions.admin",
+        "roles/artifactregistry.admin",
+        "roles/secretmanager.secretAccessor",
+        "roles/storage.admin",
+    )
+    result, _, iam_log = bootstrap(tmp_path, "dev", existing_roles=existing)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    add_indices = [i for i, line in enumerate(iam_log) if line.startswith("add ")]
+    remove_indices = [i for i, line in enumerate(iam_log) if line.startswith("remove ")]
+    assert max(add_indices) < min(remove_indices)
+
+    removed = {_extract_role(iam_log[i]) for i in remove_indices}
+    assert removed == RETIRED_ROLES
 
 
 def test_missing_credentials_stop_before_terraform(tmp_path: Path) -> None:
-    result, calls = bootstrap(tmp_path, "dev", adc_exit=1)
+    result, calls, _ = bootstrap(tmp_path, "dev", adc_exit=1)
     assert result.returncode != 0
     assert "gcloud auth application-default login" in result.stdout
     assert calls == []
