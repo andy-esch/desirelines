@@ -373,7 +373,7 @@ def test_cleanup_leaves_only_app_owned_documents(client: Client, scoped: bool) -
     strict=True, reason="Scoped cleanup doesn't remove activity links from annotations"
 )
 def test_scoped_cleanup_removes_strava_links_from_annotations(client: Client) -> None:
-    """No page saves annotations yet. Settle this before one does."""
+    """No page saves annotations yet. Fix this before one does."""
     seed(client, "app-user", "111")
     config = client.document("users/app-user/config/v1")
     note = {"id": "a", "label": "Trip to Rome", "description": "my own words"}

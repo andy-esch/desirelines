@@ -184,24 +184,31 @@ def extract_firestore_collections(
 
 
 def extract_firestore_documents(
-    go_token_types: str, web_config: str, web_profile: str
+    go_token_types: str, web_sources: Iterable[str]
 ) -> set[str]:
-    """Return document paths below ``users/{uid}`` that Go writes and the web uses."""
+    """Return ``users/{uid}`` private and web document paths.
+
+    The registry's connection document isn't included.
+    """
     private = re.findall(r'\w+Document\s*=\s*"([^"]+)"', go_token_types)
-    versions = re.findall(r'\bversion: string = "([^"]+)"', web_config)
     documents = {f"users/{{uid}}/private/{name}" for name in private}
-    for source in (web_config, web_profile):
+    for source in web_sources:
+        versions = re.findall(r'\bversion: string = "([^"]+)"', source)
         for path in re.findall(r"`users/\$\{[^}]*\}/([^`]+)`", source):
             if "${" not in path:
                 documents.add(f"users/{{uid}}/{path}")
                 continue
             assert path == "config/${this.version}", f"Unresolvable web path {path!r}"
+            assert versions, "Can't find the web config's default version"
             documents.update(f"users/{{uid}}/config/{v}" for v in versions)
     return documents
 
 
 def deleted_documents(cleanup: str) -> set[str]:
-    """Record the paths a cleanup function deletes, without a Firestore server."""
+    """Record the paths a cleanup function deletes, without a Firestore server.
+
+    Registry records are left out here. The emulator tests cover their deletion.
+    """
     client = Client(project="demo", credentials=AnonymousCredentials())
     transaction = Mock()
     held = Mock(status=activity_connection.DISCONNECTED)
@@ -398,14 +405,12 @@ class TestDeauthorizationStoreInventoryDrift:
     def test_cleanup_deletes_every_document_the_apps_write(self) -> None:
         packages = _repo_root() / "packages"
         written = extract_firestore_documents(
-            *(
-                (packages / path).read_text(encoding="utf-8")
-                for path in (
-                    "shared/stravatoken/types.go",
-                    "web/src/services/userConfigService.ts",
-                    "web/src/services/userProfileService.ts",
-                )
-            )
+            (packages / "shared/stravatoken/types.go").read_text(encoding="utf-8"),
+            [
+                path.read_text(encoding="utf-8")
+                for path in sorted((packages / "web/src/services").rglob("*.ts"))
+                if ".test." not in path.name
+            ],
         )
         preferences = {"users/{uid}/config/v1"}
         assert preferences < written
@@ -488,8 +493,10 @@ class TestDriftCheckCatchesUnlistedDestinations:
     def test_new_firestore_documents(self) -> None:
         documents = extract_firestore_documents(
             'TokensDocument = "strava_tokens"\nStatsDocument = "strava_stats"',
-            'version: string = "v2"\n`users/${uid()}/config/${this.version}`',
-            "`users/${userId}/private/zones`",
+            [
+                'version: string = "v2"\n`users/${uid()}/config/${this.version}`',
+                "`users/${userId}/private/zones`",
+            ],
         )
         assert documents == {
             "users/{uid}/private/strava_tokens",
