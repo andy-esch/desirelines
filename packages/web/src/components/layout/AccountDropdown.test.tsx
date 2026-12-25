@@ -42,7 +42,11 @@ describe("AccountDropdown", () => {
     render(<AccountDropdown user={null} onSignIn={onSignIn} onSignOut={onSignOut} />);
 
     openMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: /sign in/i }));
+    const signIn = screen.getByRole("menuitem", { name: /sign in/i });
+    expect(signIn).toHaveAccessibleDescription(
+      /revoking access in strava deletes your desirelines account/i
+    );
+    fireEvent.click(signIn);
 
     // actionLoading true: the callback fired and the button flips to the
     // pending label + disabled.
@@ -153,6 +157,7 @@ describe("AccountDropdown", () => {
     );
 
     openMenu();
+    expect(screen.queryByText(/revoking access/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: /sign out/i }));
 
     expect(onSignOut).toHaveBeenCalledTimes(1);

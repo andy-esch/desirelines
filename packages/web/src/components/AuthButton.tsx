@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useAuth } from "../hooks/useAuth";
 import { Button } from "./ui/button";
 import { InlineAlert } from "./InlineAlert";
+import { StravaSignInNotice } from "./StravaSignInNotice";
 
 /**
  * Authentication button component
@@ -10,6 +11,7 @@ import { InlineAlert } from "./InlineAlert";
 export default function AuthButton() {
   const { user, loading, error, signIn, signOut } = useAuth();
   const [actionLoading, setActionLoading] = useState(false);
+  const noticeId = useId();
 
   // Don't show anything while loading
   if (loading) {
@@ -62,7 +64,13 @@ export default function AuthButton() {
   // Show Strava connect button for anonymous users
   return (
     <div>
-      <Button size="sm" onClick={() => void handleSignIn()} disabled={actionLoading}>
+      <StravaSignInNotice id={noticeId} className="mb-2 text-sm text-body-text" />
+      <Button
+        size="sm"
+        aria-describedby={noticeId}
+        onClick={() => void handleSignIn()}
+        disabled={actionLoading}
+      >
         {actionLoading ? "Connecting…" : "Connect with Strava"}
       </Button>
       {error && (

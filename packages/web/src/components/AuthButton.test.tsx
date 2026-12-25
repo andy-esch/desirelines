@@ -35,12 +35,16 @@ describe("AuthButton", () => {
     render(<AuthButton />);
 
     expect(screen.getByRole("button", { name: "Sign Out" })).toBeInTheDocument();
+    expect(screen.queryByText(/revoking access/i)).not.toBeInTheDocument();
     expect(screen.getByRole("alert").className).toContain("bg-danger/10");
   });
 
-  it("shows no message without an error", () => {
+  it("explains revocation before connecting without announcing an error", () => {
     authState({});
     render(<AuthButton />);
+    expect(screen.getByRole("button", { name: "Connect with Strava" })).toHaveAccessibleDescription(
+      /revoking access in strava deletes your desirelines account/i
+    );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

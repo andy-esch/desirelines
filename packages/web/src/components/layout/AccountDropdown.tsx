@@ -1,9 +1,10 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useId, useState, useRef, useEffect, useCallback } from "react";
 import { Link } from "@tanstack/react-router";
 import type { User } from "../../hooks/useAuth";
 import { useUserProfile } from "../../hooks/useUserProfile";
 import { tint } from "../../utils/colorTokens";
 import { CheckIcon, ChevronDownIcon, SettingsIcon, SignOutIcon, SignInIcon } from "../icons";
+import { StravaSignInNotice } from "../StravaSignInNotice";
 import { useTheme } from "../../contexts/ThemeContext";
 import {
   MATCH_SYSTEM_LABEL,
@@ -125,6 +126,7 @@ export function AccountDropdown({
   const { displayName, loading: profileLoading } = useUserProfile();
   const [isOpen, setIsOpen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
+  const noticeId = useId();
   const dropdownRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -224,7 +226,8 @@ export function AccountDropdown({
     borderRadius: "0.5rem",
     boxShadow: "0 10px 25px rgba(0, 0, 0, 0.3)",
     zIndex: 1050,
-    overflow: "hidden",
+    maxHeight: "calc(100dvh - var(--header-height) - 1rem)",
+    overflowY: "auto",
   };
 
   const menuHeaderStyle: React.CSSProperties = {
@@ -386,20 +389,27 @@ export function AccountDropdown({
                 <span>{actionLoading ? "Signing out…" : "Sign Out"}</span>
               </button>
             ) : (
-              <button
-                type="button"
-                role="menuitem"
-                className={menuRowClass}
-                style={{
-                  ...menuItemStyle,
-                  color: "var(--color-header-accent)",
-                }}
-                onClick={() => void handleSignIn()}
-                disabled={actionLoading}
-              >
-                <SignInIcon />
-                <span>{actionLoading ? "Signing in…" : "Sign In"}</span>
-              </button>
+              <>
+                <StravaSignInNotice
+                  id={noticeId}
+                  className="max-w-[220px] px-4 pt-3 text-xs text-header-ink"
+                />
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-describedby={noticeId}
+                  className={menuRowClass}
+                  style={{
+                    ...menuItemStyle,
+                    color: "var(--color-header-accent)",
+                  }}
+                  onClick={() => void handleSignIn()}
+                  disabled={actionLoading}
+                >
+                  <SignInIcon />
+                  <span>{actionLoading ? "Signing in…" : "Sign In"}</span>
+                </button>
+              </>
             )}
           </div>
         </div>

@@ -58,6 +58,9 @@ vi.mock("../components/PageErrorFallback", () => ({
 vi.mock("../hooks/useScrolled", () => ({
   useScrolled: () => false,
 }));
+vi.mock("../hooks/useAuth", () => ({
+  useAuth: () => ({ signIn: vi.fn() }),
+}));
 
 // ---------------------------------------------------------------------------
 // Import the real route tree — all beforeLoad hooks, redirects, and
@@ -82,6 +85,14 @@ async function renderRoute(initialUrl: string) {
 const currentYear = getCurrentYear();
 
 describe("route tree", () => {
+  it("explains account deletion before retrying Strava sign-in", async () => {
+    await renderRoute("/auth/error?error=access_denied");
+    const retry = await screen.findByRole("button", { name: "Try Again" });
+    expect(retry).toHaveAccessibleDescription(
+      /revoking access in strava deletes your desirelines account/i
+    );
+  });
+
   describe("index route", () => {
     it("renders dashboard at /", async () => {
       await renderRoute("/");
