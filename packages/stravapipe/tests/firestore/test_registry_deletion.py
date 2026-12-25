@@ -380,7 +380,7 @@ def test_old_finalization_cannot_touch_a_replacement(client: Client) -> None:
 
 
 @pytest.fixture
-def scoped_connection(client: Client):
+def seeded_connection(client: Client):
     db_url = os.environ.get("POSTGRES_TEST_CONNECTION_STRING")
     if not db_url:
         if os.environ.get("CI") == "true":
@@ -392,7 +392,7 @@ def scoped_connection(client: Client):
     seed(client, uid, subject)
     client.document(f"users/{uid}/profile/v1").set({"canary": "app-profile"})
     generation = _generation(client, subject)
-    with migrated_database(db_url, 22) as engine:
+    with migrated_database(db_url, 23) as engine:
         with sessionmaker(engine).begin() as operator:
             operator.execute(
                 text("""
@@ -404,13 +404,20 @@ def scoped_connection(client: Client):
             )
             insert_mapped_activity(operator, 55, 100, uid=uid, subject=subject)
             insert_mapped_activity(operator, 56, 100, uid=subject, subject="111")
-            operator.execute(
-                text("""
-                UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
-            """)
-            )
         deps = _DeletionDeps(sessionmaker(engine), MagicMock(), client, None, None)
         yield engine, ActivityOwner(uid, subject, generation), deps
+
+
+@pytest.fixture
+def scoped_connection(seeded_connection):
+    engine, _, _ = seeded_connection
+    with engine.begin() as operator:
+        operator.execute(
+            text("""
+                UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE
+            """)
+        )
+    return seeded_connection
 
 
 def assert_scoped_cleanup_finalized(client: Client, owner: ActivityOwner) -> None:
@@ -536,66 +543,56 @@ def test_scoped_retry_skips_after_finalization_commits_without_a_response(
 
 
 def test_v2_retry_orchestration_converges_against_real_firestore(
-    client: Client,
+    client: Client, seeded_connection
 ) -> None:
-    """Exercise real _delete_all_stores + verify_deletion_owner + delete_user_documents
-    against the Firestore emulator across multi-attempt partial failures with two
-    synthetic owners, proving receipt retention, final convergence, post-completion
-    no-op, and zero impact on the unrelated owner.
-    """
-    seed(client, "synth-owner-a", "990001")
-    other = seed(client, "synth-owner-b", "990002")
-    gen_a = _generation(client, "990001")
-    receipt = client.collection(PENDING_DEAUTH_COLLECTION).document("synth-owner-a")
-
-    uow = MagicMock()
-    uow.__enter__.return_value = uow
-    uow.__exit__.return_value = False
-    uow.activities.delete_by_user.side_effect = [2, RuntimeError("pg blip"), 0]
-
+    """Retry from a Firestore receipt after PostgreSQL commits and BigQuery fails."""
+    engine, owner, deps = seeded_connection
+    other = seed(client, owner.subject, "111")
+    receipt = client.collection(PENDING_DEAUTH_COLLECTION).document(owner.uid)
     bq = MagicMock()
-    bq.run.side_effect = [
-        RuntimeError("bq cdc conflict"),
-        2,
-        0,
-    ]
-    deps = _DeletionDeps(MagicMock(), bq, client, tracer=None, deletion_hist=None)
+    bq.run.side_effect = [RuntimeError("bq cdc conflict"), 2, 0]
+    deps.bq_service = bq
 
     def attempt() -> DeletionResult | None:
         if not verify_deletion_owner(
-            client, "synth-owner-a", "990001", generation=gen_a
+            client, owner.uid, owner.subject, generation=owner.generation
         ):
             return None
-        res = DeletionResult(user_id="synth-owner-a")
-        _delete_all_stores(res, deps, "990001", "corr", 1704067200, gen_a)
-        return res
+        result = DeletionResult(owner.uid)
+        _delete_all_stores(result, deps, owner, "corr", 1704067200)
+        return result
 
-    with patch(
-        "stravapipe.cloudrun.deletion_service_app.SqlAlchemyUnitOfWork",
-        return_value=uow,
+    first = attempt()
+    assert first is not None
+    assert first.errors == ["bigquery"]
+    assert first.pg_deleted == 1
+    assert receipt.get().to_dict() == {
+        "subject": owner.subject,
+        "generation": owner.generation,
+    }
+    with engine.connect() as observer:
+        assert activity_id_for(observer, 55) is None
+        assert activity_id_for(observer, 56) is not None
+        bindings = observer.execute(
+            text("SELECT count(*) FROM desirelines.activity_connection_generations")
+        ).scalar_one()
+        assert bindings == 0
+
+    with patch.object(
+        SqlAlchemyUnitOfWork, "commit", side_effect=RuntimeError("pg blip")
     ):
-        # Attempt 1: BQ fails -> Firestore docs purged and V2 receipt saved.
-        r1 = attempt()
-        assert r1 is not None
-        assert r1.has_errors
-        assert receipt.get().to_dict() == {"subject": "990001", "generation": gen_a}
+        retry = attempt()
+    assert retry is not None
+    assert retry.errors == ["postgres"]
+    assert receipt.get().exists
 
-        # Attempt 2: PG fails -> BQ completes, receipt stays until all stores pass.
-        r2 = attempt()
-        assert r2 is not None
-        assert r2.has_errors
-        assert receipt.get().exists
-
-        # Attempt 3: All stores pass -> receipt cleared.
-        r3 = attempt()
-        assert r3 is not None
-        assert not r3.has_errors
-        assert not receipt.get().exists
-
-        # Attempt 4: Lost-ACK redelivery has no remaining authority.
-        assert attempt() is None
-
-    # Synthetic owner B is untouched across every Firestore document.
-    assert client.document("provider_accounts/strava:990002").get().to_dict() == other
-    assert client.document("allowlist/synth-owner-b").get().exists
-    assert client.document("users/synth-owner-b/private/strava_tokens").get().exists
+    completed = attempt()
+    assert completed is not None
+    assert not completed.has_errors
+    assert completed.pg_deleted == 0
+    assert not receipt.get().exists
+    assert attempt() is None  # Lost-ACK redelivery has no remaining authority.
+    assert bq.run.call_count == 3
+    assert client.document("provider_accounts/strava:111").get().to_dict() == other
+    assert client.document(f"allowlist/{owner.subject}").get().exists
+    assert client.document(f"users/{owner.subject}/private/strava_tokens").get().exists

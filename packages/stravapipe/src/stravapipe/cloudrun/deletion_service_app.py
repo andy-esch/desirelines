@@ -42,7 +42,7 @@ from stravapipe.cloudrun._request_context import (
 )
 from stravapipe.config import load_deletion_service_config
 from stravapipe.config.deletion import DeletionServiceConfig
-from stravapipe.domain.ownership import ActivityOwner
+from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 from stravapipe.shared.constants import ResponseStatus
 from stravapipe.shared.logging import setup_logging
 from stravapipe.shared.metrics import record_duration, setup_metrics
@@ -97,6 +97,9 @@ def _try_delete_step(
             record_duration(deletion_hist, {"store": store_name}),
         ):
             work()
+    except ActivityOwnershipError:
+        # An ownership conflict must stop the remaining stores, unlike a retryable failure.
+        raise
     except Exception:
         result.errors.append(store_name)
         logger.exception("%s deletion failed for user %s", store_name, result.user_id)
@@ -116,36 +119,35 @@ class _DeletionDeps:
 def _delete_all_stores(
     result: DeletionResult,
     deps: _DeletionDeps,
-    subject: str,
+    owner: ActivityOwner,
     correlation_id: str,
     event_time: int,
-    generation: str | None,
 ) -> None:
     """Run each idempotent deletion step and collect failures for retry."""
-    user_id = result.user_id
 
     def _do_postgres() -> None:
-        uow = SqlAlchemyUnitOfWork(deps.session_factory)
-        with uow:
-            result.pg_deleted = uow.activities.delete_by_user(user_id)
+        with SqlAlchemyUnitOfWork(deps.session_factory) as uow:
+            result.pg_deleted = uow.activities.delete_by_user(
+                owner.uid, connection=owner
+            )
             uow.commit()
         logger.info(
             "Deleted %d activities from PostgreSQL for user %s",
             result.pg_deleted,
-            user_id,
+            owner.uid,
         )
 
     def _do_bigquery() -> None:
         result.bq_live_deleted = deps.bq_service.run(
-            subject, correlation_id, event_time
+            owner.subject, correlation_id, event_time
         )
 
     def _do_firestore_docs() -> None:
         result.firestore_user_docs_deleted = delete_user_documents(
             deps.firestore_client,
-            user_id,
-            subject,
-            generation=generation,
+            owner.uid,
+            owner.subject,
+            generation=owner.generation,
             retry_pending=result.has_errors,
         )
 
@@ -209,7 +211,7 @@ def _delete_connection(
     return True
 
 
-def _captured_owner(req: PubSubRequestContext) -> tuple[str, str, str | None]:
+def _captured_owner(req: PubSubRequestContext) -> ActivityOwner:
     event = req.event_data
     if not isinstance(event, dict):
         raise HTTPException(422, "Expected a deauthorization event object")
@@ -244,7 +246,7 @@ def _captured_owner(req: PubSubRequestContext) -> tuple[str, str, str | None]:
         raise HTTPException(
             422, "Deauthorization event does not match captured owner_id"
         )
-    return uid, subject, generation
+    return ActivityOwner(uid, subject, generation)
 
 
 def _configure_guarded_cleanup(
@@ -386,7 +388,8 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                 },
             )
 
-            user_id, subject, generation = _captured_owner(req)
+            owner = _captured_owner(req)
+            user_id = owner.uid
             result = DeletionResult(user_id=user_id)
             deps = _DeletionDeps(
                 session_factory=request.app.state.session_factory,
@@ -400,22 +403,24 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                 authorized = _delete_connection(
                     result,
                     deps,
-                    ActivityOwner(user_id, subject, generation),
+                    owner,
                     purge_guarded_analytics,
                 )
             else:
                 authorized = verify_deletion_owner(
-                    deps.firestore_client, user_id, subject, generation=generation
+                    deps.firestore_client,
+                    user_id,
+                    owner.subject,
+                    generation=owner.generation,
                 )
                 if authorized:
                     get_current_span().set_attribute("desirelines.user_id", user_id)
                     _delete_all_stores(
                         result,
                         deps,
-                        subject,
+                        owner,
                         correlation_id,
                         event_data.get("event_time", 0),
-                        generation,
                     )
             if not authorized:
                 logger.info("No matching ownership record for deauthorization")
@@ -473,7 +478,7 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
 
     except HTTPException:
         raise
-    except ConnectionConflictError as err:
+    except (ConnectionConflictError, ActivityOwnershipError) as err:
         logger.warning("Deauthorization ownership conflict (%s)", err)
         raise HTTPException(409, "Deauthorization ownership conflict") from err
     except Exception as err:

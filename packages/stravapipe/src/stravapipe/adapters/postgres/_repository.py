@@ -1055,20 +1055,44 @@ class SqlAlchemyActivityRepository(ActivityRepository):
             else DeleteResult.NOT_FOUND
         )
 
-    def delete_by_user(self, user_id: str) -> int:
+    def delete_by_user(
+        self, user_id: str, *, connection: ActivityOwner | None = None
+    ) -> int:
         """Delete all activities for a user.
 
         Their routes, region tags and mappings are cascade-deleted via FK (ON
-        DELETE CASCADE). The mappings are locked first, the order every other
-        writer locks in, so a deauthorization racing a live write on one of the
-        user's activities waits for it instead of deadlocking.
+        DELETE CASCADE). Lock the captured connection before the mappings.
 
         Args:
             user_id: trusted app UID (string)
+            connection: Captured legacy deauthorization owner, if applicable.
 
         Returns:
             Count of deleted activity rows
         """
+        if connection is not None:
+            if connection.uid != user_id:
+                raise ActivityOwnershipError("deauthorization UID does not match")
+            try:
+                authorized = self._session.execute(
+                    text("""
+                        SELECT desirelines.close_legacy_activity_connection(
+                            :source, :subject, :uid, :generation
+                        )
+                    """),
+                    {
+                        "source": ACTIVITY_SOURCE,
+                        "subject": connection.subject,
+                        "uid": user_id,
+                        "generation": connection.generation,
+                    },
+                ).scalar_one()
+            except StatementError as error:
+                error.hide_parameters = True
+                raise
+            if not authorized:
+                raise ActivityOwnershipError("conflicting SQL connection binding")
+
         self._session.execute(
             text("""
                 SELECT 1

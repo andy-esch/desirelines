@@ -10,7 +10,7 @@ The ownership binding uses Pub/Sub attributes.
 
 | Pub/Sub attribute | Value |
 |---|---|
-| `deletion_owner_version` | `2` for new deliveries, `1` accepted during rollout |
+| `deletion_owner_version` | `2` for new deliveries, `1` for legacy cleanup of unbound accounts |
 | `deletion_owner_uid` | Captured app UID; opaque, even when numeric |
 | `deletion_owner_provider` | `strava` |
 | `deletion_owner_subject` | Captured canonical Strava athlete ID |
@@ -36,8 +36,8 @@ grants before rollout, including the
 The [deletion consumer](../../packages/stravapipe/src/stravapipe/cloudrun/deletion_service_app.py)
 checks ownership before legacy cleanup and again in the Firestore purge
 transaction. PostgreSQL and Firestore use the UID and BigQuery uses the Strava
-subject. Every legacy store gets a cleanup attempt. Conflicts, invalid bindings
-and store failures retry and can reach the DLQ.
+subject. Legacy cleanup attempts the remaining stores after a store failure.
+Ownership conflicts stop the attempt. Both can lead to DLQ delivery.
 
 The [BigQuery purge](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py)
 attempts a subject-scoped delete on `activities_live`. BigQuery blocks it while
@@ -48,8 +48,7 @@ delayed or replayed upserts.
 The [guarded analytics rehearsal](../../scripts/ops/README.md#analytics-shadow-rehearsal)
 exercises the generation fence for purge, delayed replay and reconnect.
 
-V1 remains usable after registry removal, including when a store fails or an
-ACK is lost. Desirelines targets cleanup within 48 hours of revocation. See
+Desirelines targets cleanup within 48 hours of revocation. See
 [Strava's API Policy §7.4](https://www.strava.com/legal/api_policy).
 
 ### BigQuery purge grants
@@ -72,6 +71,12 @@ guarded tables.
 [BigQuery table permission check](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/tables/testIamPermissions)
 
 ### Generation-aware delivery
+
+The [legacy PostgreSQL purge](../../schemas/database/migrations/V0023__close_legacy_activity_connection.sql)
+closes the captured SQL binding in the same transaction as the UID-wide purge.
+An absent binding permits a retry. A different owner or generation returns HTTP
+409 before BigQuery or Firestore cleanup. V1 can retry an unbound account but
+cannot close a seeded binding. Review conflicts using the [DLQ runbook](../runbooks/dlq-deletion-service.md).
 
 On the legacy cleanup path, V2 requires the captured registry pair or a matching
 retry receipt. The [Firestore purge](../../packages/stravapipe/src/stravapipe/adapters/firestore/activity_connection.py)

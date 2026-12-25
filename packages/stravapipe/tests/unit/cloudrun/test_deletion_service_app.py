@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from stravapipe.adapters.firestore.activity_connection import ConnectionConflictError
-from stravapipe.domain.ownership import ActivityOwner
+from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 
 from .conftest import make_cloudevent_headers, make_pubsub_body
 
@@ -256,7 +256,9 @@ class TestDeauthEndpoint:
         assert data["user_id"] == uid
         assert data["pg_deleted"] == 3
         assert data["bq_live_deleted"] == 2
-        mock_uow.activities.delete_by_user.assert_called_once_with(uid)
+        mock_uow.activities.delete_by_user.assert_called_once_with(
+            uid, connection=ActivityOwner(uid, "98765")
+        )
         mock_services["bq_deletion_service"].run.assert_called_once_with(
             "98765", data["correlation_id"], payload["event_time"]
         )
@@ -270,6 +272,25 @@ class TestDeauthEndpoint:
             generation=None,
             retry_pending=False,
         )
+
+    def test_conflicting_sql_binding_stops_legacy_cleanup(self, client, mock_services):
+        uow = MagicMock()
+        uow.__enter__.return_value = uow
+        uow.activities.delete_by_user.side_effect = ActivityOwnershipError("conflict")
+        with patch(
+            "stravapipe.cloudrun.deletion_service_app.SqlAlchemyUnitOfWork",
+            return_value=uow,
+        ):
+            response = client.post(
+                "/",
+                headers=make_cloudevent_headers(),
+                json=make_pubsub_body(_make_deauth_payload(), attributes=_ownership()),
+            )
+
+        assert response.status_code == 409
+        uow.commit.assert_not_called()
+        mock_services["bq_deletion_service"].run.assert_not_called()
+        mock_services["purge"].assert_not_called()
 
     def test_missing_owner_id_returns_422(self, client):
         """Event without owner_id returns 422."""
@@ -408,8 +429,10 @@ class TestDeauthEndpoint:
         assert response.status_code == 500
         assert failed_store in response.json()["detail"]
         assert retry.status_code == 200
+        owner = ActivityOwner("app-user", "98765", generation)
         assert (
-            mock_uow.activities.delete_by_user.call_args_list == [call("app-user")] * 2
+            mock_uow.activities.delete_by_user.call_args_list
+            == [call("app-user", connection=owner)] * 2
         )
         assert [c.args[0] for c in bq.call_args_list] == ["98765"] * 2
         assert mock_services["purge"].call_args_list == [
