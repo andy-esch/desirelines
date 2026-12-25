@@ -711,13 +711,20 @@ resource "google_secret_manager_secret_iam_member" "postgres_writer_postgres_acc
 # Deletion Service IAM
 # ==============================================================================
 # Deletion service needs: Firestore (delete user docs), PostgreSQL (delete activities),
-# and BigQuery (subject-scoped deletes). It does NOT delete Firebase Auth users — no
-# identitytoolkit grant exists and deletion_service_app deletes only those stores.
+# BigQuery (subject-scoped deletes) and Firebase Auth (delete the account's login).
 
 # Deletion service needs Firestore access to delete user documents
 resource "google_project_iam_member" "deletion_service_firestore" {
   project = var.gcp_project_id
   role    = "roles/datastore.user"
+  member  = "serviceAccount:${google_service_account.deletion_service.email}"
+}
+
+# Google has no predefined role that only deletes logins, and the deploy identity
+# can't create custom roles.
+resource "google_project_iam_member" "deletion_service_firebase_auth" {
+  project = var.gcp_project_id
+  role    = "roles/firebaseauth.admin"
   member  = "serviceAccount:${google_service_account.deletion_service.email}"
 }
 

@@ -48,7 +48,9 @@ def mock_deletion_config():
     with patch(
         "stravapipe.cloudrun.deletion_service_app.load_deletion_service_config"
     ) as mock:
-        mock.return_value = MagicMock(enable_connection_scoped_cleanup=False)
+        mock.return_value = MagicMock(
+            enable_connection_scoped_cleanup=False, enable_legacy_login_deletion=False
+        )
         yield mock
 
 
@@ -59,6 +61,7 @@ def mock_services():
         "session_factory": MagicMock(),
         "bq_deletion_service": MagicMock(),
         "firestore_client": MagicMock(),
+        "delete_login": MagicMock(return_value=True),
     }
 
 
@@ -100,6 +103,7 @@ def client(mock_deletion_config, mock_services):
             app.state.session_factory = mock_services["session_factory"]
             app.state.bq_deletion_service = mock_services["bq_deletion_service"]
             app.state.firestore_client = mock_services["firestore_client"]
+            app.state.delete_login = mock_services["delete_login"]
             # Override the MagicMock timeout that lifespan picked up from the
             # mocked config — asyncio.wait_for needs a real number.
             app.state.readiness_timeout = 5.0
@@ -272,6 +276,7 @@ class TestDeauthEndpoint:
             generation=None,
             retry_pending=False,
         )
+        mock_services["delete_login"].assert_called_once_with(uid)
 
     def test_conflicting_sql_binding_stops_legacy_cleanup(self, client, mock_services):
         uow = MagicMock()
@@ -290,6 +295,7 @@ class TestDeauthEndpoint:
         assert response.status_code == 409
         uow.commit.assert_not_called()
         mock_services["bq_deletion_service"].run.assert_not_called()
+        mock_services["delete_login"].assert_not_called()
         mock_services["purge"].assert_not_called()
 
     def test_missing_owner_id_returns_422(self, client):
@@ -394,7 +400,9 @@ class TestDeauthEndpoint:
         )
         assert response.status_code == 400
 
-    @pytest.mark.parametrize("failed_store", ["postgres", "bigquery", "firestore_docs"])
+    @pytest.mark.parametrize(
+        "failed_store", ["postgres", "bigquery", "firebase_auth", "firestore_docs"]
+    )
     @pytest.mark.parametrize("version", ["1", "2"])
     def test_partial_failure_retries_the_captured_owner(
         self, client, mock_services, failed_store, version
@@ -409,6 +417,7 @@ class TestDeauthEndpoint:
         failed = {
             "postgres": mock_uow.activities.delete_by_user,
             "bigquery": bq,
+            "firebase_auth": mock_services["delete_login"],
             "firestore_docs": mock_services["purge"],
         }[failed_store]
         failed.side_effect = RuntimeError("store unavailable")
@@ -435,6 +444,7 @@ class TestDeauthEndpoint:
             == [call("app-user", connection=owner)] * 2
         )
         assert [c.args[0] for c in bq.call_args_list] == ["98765"] * 2
+        assert mock_services["delete_login"].call_args_list == [call("app-user")] * 2
         assert mock_services["purge"].call_args_list == [
             call(
                 mock_services["firestore_client"],
@@ -655,6 +665,7 @@ def test_scoped_mode_routes_only_to_connection_cleanup(client, mock_services):
     )
     mock_services["verify_owner"].assert_not_called()
     mock_services["bq_deletion_service"].run.assert_not_called()
+    mock_services["delete_login"].assert_not_called()
     mock_services["purge"].assert_not_called()
 
 
@@ -707,3 +718,23 @@ def test_scoped_mode_rejects_unreviewed_analytics_target(scoped_mode, setting):
     setattr(scoped_mode, setting, "wrong_target")
     with pytest.raises(ValueError, match="guarded analytics target"):
         _configure_guarded_cleanup(scoped_mode, MagicMock())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_login_deletion_needs_its_flag(enabled: bool) -> None:
+    from stravapipe.cloudrun import deletion_service_app as service
+
+    config = MagicMock(enable_legacy_login_deletion=enabled, project_id="project")
+    with (
+        patch.object(service.google.auth, "default", return_value=(None, "adc")) as adc,
+        patch.object(service, "AuthorizedSession") as session,
+        patch.object(service, "delete_login") as delete,
+    ):
+        configured = service._configure_login_deletion(config)
+        if not enabled:
+            assert configured is None
+            adc.assert_not_called()
+            return
+        assert configured is not None
+        configured("app-user")
+    delete.assert_called_once_with(session.return_value, "project", "app-user")

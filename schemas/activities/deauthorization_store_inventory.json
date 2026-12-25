@@ -124,11 +124,11 @@
   "firebase_auth_fields": {
     "DisplayName": {
       "status": "exempt",
-      "reason": "No code writes it. A value on an account comes from its own sign-in provider or an operator, so disconnect must not clear it."
+      "reason": "No code writes it. A value on an account comes from its own sign-in provider or an operator. Legacy cleanup deletes the whole login; scoped cleanup keeps it."
     },
     "PhotoURL": {
       "status": "exempt",
-      "reason": "No code writes it. A value on an account comes from its own sign-in provider or an operator, so disconnect must not clear it."
+      "reason": "No code writes it. A value on an account comes from its own sign-in provider or an operator. Legacy cleanup deletes the whole login; scoped cleanup keeps it."
     }
   },
   "pubsub_queues": {

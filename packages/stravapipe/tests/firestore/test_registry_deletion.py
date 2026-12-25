@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from google.cloud.firestore_v1 import Client, Transaction, transactional
 import pytest
@@ -616,16 +616,20 @@ def test_scoped_retry_skips_after_finalization_commits_without_a_response(
     analytics.assert_called_once_with(owner)
 
 
+@pytest.mark.parametrize("failed_store", ["bigquery", "firebase_auth"])
 def test_v2_retry_orchestration_converges_against_real_firestore(
-    client: Client, seeded_connection
+    client: Client, seeded_connection, failed_store: str
 ) -> None:
-    """Retry from a Firestore receipt after PostgreSQL commits and BigQuery fails."""
+    """Retry from a Firestore receipt after PostgreSQL commits and a store fails."""
     engine, owner, deps = seeded_connection
     other = seed(client, owner.subject, "111")
     receipt = client.collection(PENDING_DEAUTH_COLLECTION).document(owner.uid)
     bq = MagicMock()
-    bq.run.side_effect = [RuntimeError("bq cdc conflict"), 2, 0]
+    bq.run.side_effect = [2, 0, 0]
     deps.bq_service = bq
+    deps.delete_login = MagicMock(side_effect=[True, False, False])
+    failed = bq.run if failed_store == "bigquery" else deps.delete_login
+    failed.side_effect = [RuntimeError("store unavailable"), *failed.side_effect]
 
     def attempt() -> DeletionResult | None:
         if not verify_deletion_owner(
@@ -638,7 +642,7 @@ def test_v2_retry_orchestration_converges_against_real_firestore(
 
     first = attempt()
     assert first is not None
-    assert first.errors == ["bigquery"]
+    assert first.errors == [failed_store]
     assert first.pg_deleted == 1
     assert receipt.get().to_dict() == {
         "subject": owner.subject,
@@ -667,6 +671,7 @@ def test_v2_retry_orchestration_converges_against_real_firestore(
     assert not receipt.get().exists
     assert attempt() is None  # Lost-ACK redelivery has no remaining authority.
     assert bq.run.call_count == 3
+    assert deps.delete_login.call_args_list == [call(owner.uid)] * 3
     assert client.document("provider_accounts/strava:111").get().to_dict() == other
     assert client.document(f"allowlist/{owner.subject}").get().exists
     assert client.document(f"users/{owner.subject}/private/strava_tokens").get().exists

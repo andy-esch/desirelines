@@ -35,9 +35,17 @@ grants before rollout, including the
 
 The [deletion consumer](../../packages/stravapipe/src/stravapipe/cloudrun/deletion_service_app.py)
 checks ownership before legacy cleanup and again in the Firestore purge
-transaction. PostgreSQL and Firestore use the UID and BigQuery uses the Strava
-subject. Legacy cleanup attempts the remaining stores after a store failure.
+transaction. PostgreSQL, Firebase Auth and Firestore use the UID and BigQuery
+uses the Strava subject. Legacy cleanup attempts the remaining stores after a
+store failure.
 Ownership conflicts stop the attempt. Both can lead to DLQ delivery.
+
+Legacy cleanup deletes the whole account, including its Firebase Auth login.
+Strava is the only way to sign in, so the account couldn't be opened again, and
+older UIDs are Strava athlete IDs. The login goes before the Firestore step, so
+that a failure is retried like any other store's. Terraform sets
+`ENABLE_LEGACY_LOGIN_DELETION` together with the role it needs. Scoped cleanup
+keeps the login.
 
 The [BigQuery purge](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py)
 attempts a subject-scoped delete on `activities_live`. BigQuery blocks it while
@@ -189,7 +197,8 @@ enforces it in CI against migrations, Terraform, `firestore.rules`, and code.
 
 Strava names and photos are stored only in `users/{uid}/private/profile`. A name
 or photo on a Firebase Auth account comes from that account's own sign-in
-provider or an operator, so disconnect leaves it alone.
+provider or an operator. Legacy cleanup removes it with the login. Scoped cleanup
+leaves it alone.
 
 ### Residual cache serving windows
 

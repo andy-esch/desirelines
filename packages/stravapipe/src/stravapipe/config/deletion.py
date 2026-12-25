@@ -1,6 +1,6 @@
 """Configuration for the deletion service Cloud Run service.
 
-Handles user data deletion across PostgreSQL, BigQuery, and Firestore
+Handles user data deletion across PostgreSQL, BigQuery, Firebase Auth and Firestore
 when a user deauthorizes the app from Strava.
 """
 
@@ -22,6 +22,8 @@ class DeletionServiceConfig(PostgresServiceConfig):
     gcp_bigquery_dataset: str
     firestore_database: str
     enable_connection_scoped_cleanup: bool = False
+    # Terraform turns this on together with the grant it needs.
+    enable_legacy_login_deletion: bool = False
 
     @property
     def project_id(self) -> str:

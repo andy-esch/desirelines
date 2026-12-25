@@ -23,8 +23,8 @@ owner review. Use the original body and captured binding as evidence. See the
 For valid bindings after a store failure, resolve the dependency and follow
 [Redriving a DLQ](dlq-redrive.md). The bulk command stops when it encounters
 missing or unsupported binding attributes. The consumer checks the body and
-registry on delivery. Confirm cleanup across PostgreSQL, BigQuery and Firestore
-after replay. See [Python readiness failures](python-readiness-failing.md) if
+registry on delivery. Confirm cleanup across PostgreSQL, BigQuery, Firebase Auth
+and Firestore after replay. See [Python readiness failures](python-readiness-failing.md) if
 the service is unhealthy.
 
 ## Recover a disconnect hold
