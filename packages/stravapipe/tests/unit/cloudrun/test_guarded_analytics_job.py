@@ -25,6 +25,8 @@ def clients(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr(job.google.auth, "default", clients.adc)
     monkeypatch.setattr(job, "AuthorizedSession", clients.authorized_session)
     monkeypatch.setattr(job.bigquery, "Client", clients.cloud_db)
+    clients.expire.return_value = 0
+    monkeypatch.setattr(GuardedWriter, "delete_expired_connections", clients.expire)
     return clients
 
 
@@ -267,6 +269,22 @@ def test_holds_only_the_rejected_activity(queue: MagicMock) -> None:
     # The undecodable row stops the first batch before it reaches BigQuery.
     assert queue.writes == [{1}, {2}, {3}]
     assert queue.acked == ["a", "c"]
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_expired_connections_are_deleted_after_the_drain(
+    clients: MagicMock, queue: MagicMock, held: bool
+) -> None:
+    queue.batches = [[delivery(1, "a")]]
+    queue.bad = {1} if held else set()
+    clients.expire.side_effect = lambda: queue.writes.append("expire") or 0
+    if held:
+        with pytest.raises(RuntimeError, match="Held 1 guarded"):
+            job.main([])
+    else:
+        job.main([])
+    assert queue.writes[-1] == "expire"
+    clients.expire.assert_called_once_with()
 
 
 def test_a_fully_held_batch_does_not_block_later_rows(queue: MagicMock) -> None:

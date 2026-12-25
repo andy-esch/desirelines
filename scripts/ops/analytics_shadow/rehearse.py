@@ -25,6 +25,7 @@ from google.cloud import bigquery
 from ops.dlq_replay import PubSub
 
 from stravapipe.adapters.gcp.guarded_analytics import (
+    CLOSED_CONNECTION_DAYS,
     PROJECTS,
     GuardedWriter,
     decode,
@@ -88,10 +89,10 @@ def provision(
     # SQL interpolates only generated scratch table names and fixture constants.
     worker.query(f"""
 ALTER TABLE {worker.activity} ADD PRIMARY KEY (id) NOT ENFORCED;
-CREATE TABLE {worker.connections} (provider STRING, subject INT64, uid STRING, generation STRING, active BOOL, revision INT64);
+CREATE TABLE {worker.connections} (provider STRING, subject INT64, uid STRING, generation STRING, active BOOL, revision INT64, closed_at TIMESTAMP);
 CREATE TABLE {worker.order} (id INT64, subject INT64, seq STRING);
-INSERT INTO {worker.connections} VALUES ('strava', {A}, 'fixture-{A}', '{OLD}', TRUE, 0),
-                                        ('strava', {B}, 'fixture-{B}', '{OLD}', TRUE, 0);
+INSERT INTO {worker.connections} VALUES ('strava', {A}, 'fixture-{A}', '{OLD}', TRUE, 0, NULL),
+                                        ('strava', {B}, 'fixture-{B}', '{OLD}', TRUE, 0, NULL);
 """)  # noqa: S608
     pubsub.request(
         "POST",
@@ -311,6 +312,14 @@ def verify_reconnect(fixture: Fixture, other: dict[str, Any]) -> None:
         purge = fixture.purge(revoked)
         print(f"{label}: {purge.job_id}", flush=True)
         check(fixture.read() == {KEEP: other}, "purge preserves the other owner")
+        # The first purge sets the closing time. The retry must not move it.
+        worker.query(f"""
+ASSERT (SELECT COUNTIF(closed_at IS NOT NULL) = 1 FROM {worker.connections} WHERE subject = {A})
+AND (SELECT COUNTIF(closed_at < TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 23 HOUR)) = {int("retry" in label)}
+  FROM {worker.connections} WHERE subject = {A}) AS 'a purge retry keeps the closing time';
+UPDATE {worker.connections} SET closed_at = TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 DAY)
+WHERE subject = {A};
+""")  # noqa: S608 -- generated scratch table and fixture constants
 
     fixture.send(A, FIRST, 950, rich=True)
     fixture.send(A, UNSEEN, 950)
@@ -336,7 +345,7 @@ WHERE subject = {A} AND generation = '{OLD}' AND NOT active
     expect_purge_rejected(fixture, revoked)
     worker.query(f"""
 INSERT INTO {worker.connections}
-VALUES ('strava', {A}, 'fixture-{A}', '{FUTURE}', FALSE, 0);
+VALUES ('strava', {A}, 'fixture-{A}', '{FUTURE}', FALSE, 0, CURRENT_TIMESTAMP());
 """)  # noqa: S608 -- generated scratch table and fixture constants
     expect_purge_rejected(fixture, ActivityOwner(revoked.uid, revoked.subject, NEW))
     worker.query(f"""
@@ -360,6 +369,29 @@ WHERE provider = 'strava' AND subject = {A} AND generation = '{FUTURE}';
     )
 
 
+def verify_expiry(fixture: Fixture) -> None:
+    """Delete only the binding past its limit. A later step sends it a late row."""
+    worker = fixture.worker
+    recent, reopened = UNKNOWN + 1, UNKNOWN + 2
+    expired_days = CLOSED_CONNECTION_DAYS + 1
+    worker.query(f"""
+INSERT INTO {worker.connections}
+SELECT 'strava', subject, CONCAT('fixture-', CAST(subject AS STRING)), '{OLD}', active, 1,
+  TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL days DAY)
+FROM UNNEST([STRUCT({UNKNOWN} AS subject, FALSE AS active, {expired_days} AS days),
+             ({recent}, FALSE, {CLOSED_CONNECTION_DAYS - 1}),
+             ({reopened}, TRUE, {expired_days})]);
+""")  # noqa: S608 -- generated scratch table and fixture constants
+    # A reopened binding still has its old closing time. Closing it again resets that.
+    fixture.purge(ActivityOwner(f"fixture-{reopened}", str(reopened), OLD))
+    check(worker.delete_expired_connections() == 1, "delete one expired binding")
+    check(worker.delete_expired_connections() == 0, "nothing else has expired")
+    worker.query(f"""
+ASSERT (SELECT COUNT(*) = 4 AND COUNTIF(subject IN ({A}, {B}, {recent}, {reopened})) = 4
+  FROM {worker.connections}) AS 'expiry keeps active and recently closed bindings';
+""")  # noqa: S608 -- generated scratch table and fixture constants
+
+
 def exercise(fixture: Fixture) -> None:
     first = fixture.send(A, FIRST, 100, rich=True)
     other = fixture.send(B, KEEP, 100, rich=True)
@@ -381,10 +413,11 @@ def exercise(fixture: Fixture) -> None:
     )
 
     verify_reconnect(fixture, edited)
+    verify_expiry(fixture)
 
     # Run these last. The disposable queue keeps the unacknowledged deliveries.
     for label, subject, generation in [
-        ("unknown owner", UNKNOWN, OLD),
+        ("expired connection", UNKNOWN, OLD),
         ("newer generation", A, FUTURE),
     ]:
         fixture.send(subject, FIRST, 130, generation=generation)

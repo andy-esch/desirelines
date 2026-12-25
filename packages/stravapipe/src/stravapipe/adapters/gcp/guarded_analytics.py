@@ -28,6 +28,9 @@ SEQUENCE = re.compile(r"[0-9A-F]{16}/[0-9A-F]{16}")
 # BigQuery for up to 10 minutes per call, whatever ``timeout`` says.
 SUBMIT_SECONDS = 20
 RESULT_SECONDS = 65
+# Google can recover a deleted row for up to 14 more days (time travel, then
+# fail-safe), so the last copy is gone within Strava's 30-day deletion limit.
+CLOSED_CONNECTION_DAYS = 14
 QueryParameters = tuple[
     bigquery.ArrayQueryParameter | bigquery.ScalarQueryParameter, ...
 ]
@@ -113,7 +116,9 @@ ASSERT (
 ) AS 'guarded purge requires one exact connection';
 
 -- Touch the binding even on retry to serialize against writes and reconnect.
-UPDATE {connections} SET active = FALSE, revision = revision + 1
+-- A retry keeps the first closing time. A reopened binding gets a new one.
+UPDATE {connections} SET active = FALSE, revision = revision + 1,
+  closed_at = IF(active, CURRENT_TIMESTAMP(), closed_at)
 WHERE provider = 'strava' AND subject = @subject AND uid = @uid AND generation = @generation;
 DELETE FROM {activity} WHERE athlete.id = @subject;
 DELETE FROM {order} WHERE subject = @subject;
@@ -306,6 +311,19 @@ COMMIT TRANSACTION;
         params: QueryParameters = (),
     ) -> bigquery.QueryJob:
         return _query(self.db, sql, params, purpose="guarded-analytics-writer")
+
+    def delete_expired_connections(self) -> int:
+        """Delete bindings closed more than ``CLOSED_CONNECTION_DAYS`` ago.
+
+        A row that arrives later is held rather than written, because no
+        connection matches it.
+        """
+        job = self.query(
+            f"DELETE FROM {self.connections} WHERE NOT active "  # noqa: S608 -- fixed table name
+            "AND closed_at < TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)",
+            (bigquery.ScalarQueryParameter("days", "INT64", CLOSED_CONNECTION_DAYS),),
+        )
+        return job.num_dml_affected_rows or 0
 
     def commit_batch(self, received: list[dict[str, Any]]) -> bigquery.QueryJob:
         batch = [json.dumps(decode(item["message"])) for item in received]

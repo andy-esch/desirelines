@@ -109,6 +109,14 @@ run "dev_preserves_deployed_schema" {
   }
 
   assert {
+    condition = [
+      for column in jsondecode(google_bigquery_table.guarded_state["activities_guarded_connections"].schema) :
+      "${column.name} ${column.type}" if column.mode == "NULLABLE"
+    ] == ["closed_at TIMESTAMP"]
+    error_message = "Only a connection's closing time may be empty. BigQuery can't add a required column to an existing table."
+  }
+
+  assert {
     condition = (
       google_pubsub_topic.activity_rows_guarded[0].name != google_pubsub_topic.activity_rows.name &&
       google_pubsub_topic.activity_rows_guarded[0].schema_settings[0].schema == google_pubsub_schema.activity_rows.id &&

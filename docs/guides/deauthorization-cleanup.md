@@ -167,6 +167,10 @@ committed. The hold stays in place and Pub/Sub redelivers:
 | Firestore finalization commits | Finds no claim and skips |
 | Nothing committed, or the purge is still running | BigQuery may reject the overlap. The delivery fails and a later one finishes |
 
+The hourly analytics job deletes a closed BigQuery connection after 14 days, so
+its last recoverable copy is gone within 30. A purge retried after that fails
+because the connection is missing, so replay a stuck deletion before then.
+
 A late retry can't affect a reconnected athlete, because the purge requires the
 original generation. After five failed deliveries the message moves to the
 [deletion DLQ](../runbooks/dlq-deletion-service.md) and the hold stays until it's

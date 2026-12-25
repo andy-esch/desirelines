@@ -52,6 +52,24 @@ def test_fixture_purge_uses_the_writers_scratch_tables(harness: Harness) -> None
     assert f"DELETE FROM {writer.order}" in sql
 
 
+def test_expiry_deletes_only_connections_closed_past_the_limit(
+    harness: Harness,
+) -> None:
+    writer, clients = harness
+    clients.db.query.return_value.num_dml_affected_rows = 2
+
+    assert writer.delete_expired_connections() == 2
+
+    query = clients.db.query.call_args
+    assert query.args[0] == (
+        f"DELETE FROM {writer.connections} WHERE NOT active "
+        "AND closed_at < TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)"
+    )
+    assert query.kwargs["job_config"].query_parameters == [
+        bigquery.ScalarQueryParameter("days", "INT64", 14)
+    ]
+
+
 @pytest.mark.parametrize("environment", ["dev", "prod"])
 def test_purge_binds_the_captured_generation_on_the_guarded_tables(
     environment: str,
