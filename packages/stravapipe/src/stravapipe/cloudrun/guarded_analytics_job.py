@@ -30,8 +30,8 @@ MAX_MESSAGES = 50
 # Stop starting work here. The last write can need about 150 seconds more,
 # and the Cloud Run job times out at 600.
 WORK_SECONDS = 400
-# A delivery that can't be decoded, or one BigQuery refuses. Anything else, such
-# as an outage or a missing grant, stops the run.
+# A delivery that can't be decoded, doesn't match its owner, or is refused by
+# BigQuery. Anything else, such as an outage or a missing grant, stops the run.
 REJECTED = (ValueError, KeyError, DecodeError, ActivityOwnershipError, BadRequest)
 
 

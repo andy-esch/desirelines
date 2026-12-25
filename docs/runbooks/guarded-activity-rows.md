@@ -27,9 +27,10 @@ gcloud logging read 'resource.type="cloud_run_job"
    [connection registry](../guides/activity-connection-registry.md).
 2. `activity ID belongs to another owner`: two athletes claim one activity. Find
    out why before changing either row.
-3. `activity payload differs from trusted ownership/event`: the row's athlete isn't
-   the athlete it was published for. Replaying it fails the same way, so find the
-   publisher fault first.
+3. `activity payload differs from trusted ownership/event` or
+   `invalid trusted activity ownership`: the row was published with the wrong
+   owner or an invalid one. Replaying it fails the same way, so fix the publisher
+   first.
 4. No recent runs: `guarded_analytics_schedule` is unset, or the Cloud Scheduler
    job is paused or failing.
 5. Every run fails before writing: a BigQuery outage, a missing grant or a table

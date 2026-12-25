@@ -29,7 +29,6 @@ variables {
   }
 }
 
-
 run "guarded_row_alerts_repeat_until_resolved" {
   command = plan
 
