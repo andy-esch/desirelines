@@ -43,7 +43,7 @@ describe("direct Firestore admission", () => {
     const unadmittedUid = (await signInAnonymously(testAuth)).user.uid;
     try {
       const root = `users/${unadmittedUid}`;
-      for (const path of ["config/v1", "profile/v1", "private/profile"]) {
+      for (const path of ["config/v1", "private/profile"]) {
         await seedFirestoreFixture(`${root}/${path}`);
         await expect(getDocFromServer(doc(testDb, `${root}/${path}`))).rejects.toMatchObject({
           code: "permission-denied",
@@ -121,6 +121,14 @@ describe("server-owned identity records", () => {
       code: "permission-denied",
     });
     await expect(getDoc(doc(db, "users/someone-else/private/profile"))).rejects.toMatchObject({
+      code: "permission-denied",
+    });
+  });
+
+  it("denies an admitted owner any path the rules do not name", async () => {
+    const path = `users/${uid}/profile/v1`;
+    await seedFirestoreFixture(path);
+    await expect(getDocFromServer(doc(db, path))).rejects.toMatchObject({
       code: "permission-denied",
     });
   });

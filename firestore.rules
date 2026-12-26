@@ -17,14 +17,8 @@ service cloud.firestore {
     // Users collection
     match /users/{userId} {
 
-      // Provider metadata is server-owned; only the owner may read it.
-      match /profile/{document=**} {
-        allow read: if isAdmittedOwner(userId);
-        allow write: if false;
-      }
-
-      // The web profile listener needs this one document. Credentials and all
-      // other private documents fall through to Firestore's default denial.
+      // The web profile listener needs this one server-owned document. Credentials
+      // and all other private documents fall through to Firestore's default denial.
       match /private/profile {
         allow read: if isAdmittedOwner(userId);
         allow write: if false;
