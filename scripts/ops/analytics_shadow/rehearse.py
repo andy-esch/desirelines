@@ -46,6 +46,7 @@ FUTURE = "2026-12-01T00:00:00.123456783Z"
 A, B = 922000041, 922000042
 UNKNOWN = 922000043
 FIRST, KEEP, DELETE, UNSEEN = range(9007199254741001, 9007199254741005)
+FROZEN_SECOND = 100
 
 
 def sample(field: bigquery.SchemaField, path: str) -> Any:
@@ -66,12 +67,21 @@ def sample(field: bigquery.SchemaField, path: str) -> Any:
     }[kind]
 
 
+def require_scratch(worker: GuardedWriter) -> None:
+    check(
+        worker.scratch_suffix is not None
+        and worker.dataset == f"{PROJECT}.scratch_shadow_{worker.scratch_suffix}",
+        "rehearsal requires a disposable dev dataset",
+    )
+
+
 def provision(
     worker: GuardedWriter,
     pubsub: PubSub,
     schema: list[bigquery.SchemaField],
     cleanup: ExitStack,
 ) -> None:
+    require_scratch(worker)
     db = worker.db
     name = worker.subscription.rsplit("/", 1)[1]
     root = f"projects/{PROJECT}"
@@ -138,11 +148,7 @@ def check(condition: bool, expectation: str) -> None:
 
 def rehearse_view_transition(worker: GuardedWriter) -> None:
     """Copy a frozen fixture and resume after the reader name disappears."""
-    check(
-        worker.scratch_suffix is not None
-        and worker.dataset == f"{PROJECT}.scratch_shadow_{worker.scratch_suffix}",
-        "view transition requires a disposable dev dataset",
-    )
+    require_scratch(worker)
     live = f"{worker.dataset}.activities_live"
     db = worker.db
     # Model the frozen source with a synthetic row, without a live CDC subscription.
@@ -151,10 +157,11 @@ CREATE TABLE `{live}` LIKE {worker.activity};
 INSERT INTO `{live}` (id, athlete, name)
 VALUES ({FIRST}, STRUCT({A} AS id, 2 AS resource_state), 'before cutover');
 INSERT INTO {worker.activity} SELECT * FROM `{live}`;
-INSERT INTO {worker.order} VALUES ({FIRST}, {A}, '0000000000000001/0000000000000001');
-ASSERT NOT EXISTS (
-  SELECT 1 FROM `{live}` s FULL JOIN {worker.activity} c USING (id)
-  WHERE TO_JSON_STRING(s) IS DISTINCT FROM TO_JSON_STRING(c)
+INSERT INTO {worker.order} (id, subject, seq)
+VALUES ({FIRST}, {A}, '{FROZEN_SECOND:016X}/0000000000000001');
+ASSERT (
+  SELECT COUNT(*) = 1 AND COUNTIF(TO_JSON_STRING(s) = TO_JSON_STRING(c)) = 1
+  FROM `{live}` s FULL JOIN {worker.activity} c USING (id)
 ) AS 'the frozen copy must match before retirement';
 """)  # noqa: S608 -- generated scratch table names and fixture constants
     native = db.get_table(live, timeout=15)
@@ -184,11 +191,7 @@ ASSERT NOT EXISTS (
         == [f.to_standard_sql() for f in native.schema],
         "the reader view exposes the original columns from the guarded table",
     )
-    readback = worker.query(f"""
-ASSERT (SELECT COUNT(*) = 1 AND COUNTIF(id = {FIRST} AND athlete.id = {A}
-    AND name = 'before cutover') = 1 FROM `{live}`) AS 'the view reads the frozen copy';
-""")  # noqa: S608 -- generated scratch table and fixture constants
-    print(f"view recovery: copy {copy.job_id}, readback {readback.job_id}", flush=True)
+    print(f"Frozen copy: {copy.job_id}", flush=True)
 
 
 def report(
@@ -296,7 +299,7 @@ class Fixture:
         report(label, job, deliveries)
         return job
 
-    def read(self) -> dict[int, dict[str, Any]]:
+    def read(self, label: str | None = None) -> dict[int, dict[str, Any]]:
         table = self.worker.activity
         if self.worker.scratch_suffix is not None:
             table = f"`{self.worker.dataset}.activities_live`"
@@ -308,7 +311,13 @@ class Fixture:
                 bigquery.ArrayQueryParameter("ids", "INT64", list(self.subjects_by_id)),
             )
         job = self.worker.query(sql, params)
-        return {row.id: dict(row.items()) for row in job.result()}
+        if label:
+            print(f"{label}: {job.job_id}", flush=True)
+        rows = {}
+        for row in job.result():
+            check(row.id not in rows, "reader returned duplicate activity IDs")
+            rows[row.id] = dict(row.items())
+        return rows
 
     def purge(self, owner: ActivityOwner) -> bigquery.QueryJob:
         return purge_guarded_connection(
@@ -454,24 +463,30 @@ ASSERT (SELECT COUNT(*) = 4 AND COUNTIF(subject IN ({A}, {B}, {recent}, {reopene
 
 
 def exercise(fixture: Fixture) -> None:
-    first = fixture.send(A, FIRST, 100, rich=True)
+    frozen = fixture.read("View readback")
+    check(
+        frozen.keys() == {FIRST}
+        and frozen[FIRST]["athlete"]["id"] == A
+        and frozen[FIRST]["name"] == "before cutover",
+        "the view reads the frozen copy",
+    )
+    # The first delivery must lose to the ordering seed from the frozen copy.
+    fixture.send(A, FIRST, FROZEN_SECOND - 1, rich=True)
     other = fixture.send(B, KEEP, 100, rich=True)
     disposable = fixture.send(B, DELETE, 100)
-    verify_redelivery(fixture, {FIRST: first, KEEP: other, DELETE: disposable})
+    verify_redelivery(fixture, {**frozen, KEEP: other, DELETE: disposable})
 
     edited = fixture.send(B, KEEP, 110)
     fixture.send(B, KEEP, 105, rich=True)
     fixture.send(B, DELETE, 110, delete=True)
     fixture.apply("sparse edit, stale edit, and activity delete", fixture.pull(3))
     check(
-        fixture.read() == {FIRST: first, KEEP: edited},
+        fixture.read() == {**frozen, KEEP: edited},
         "latest edit wins and DELETE removes row",
     )
     fixture.send(B, DELETE, 110)
     fixture.apply("same-second upsert behind delete", fixture.pull(1))
-    check(
-        fixture.read() == {FIRST: first, KEEP: edited}, "delete wins at the same second"
-    )
+    check(fixture.read() == {**frozen, KEEP: edited}, "delete wins at the same second")
 
     verify_reconnect(fixture, edited)
     verify_expiry(fixture)
