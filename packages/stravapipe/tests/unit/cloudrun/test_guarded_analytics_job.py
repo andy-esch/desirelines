@@ -1,4 +1,5 @@
 import base64
+from datetime import UTC, datetime, timedelta
 import json
 from typing import Any
 from unittest.mock import ANY, MagicMock, Mock, call
@@ -30,8 +31,15 @@ def clients(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return clients
 
 
+def published(age: timedelta) -> str:
+    # Pub/Sub's format: UTC with a Z suffix.
+    return (datetime.now(UTC) - age).isoformat().replace("+00:00", "Z")
+
+
 def delivery(
-    activity_id: int = 9007199254741001, lease: str = "lease"
+    activity_id: int = 9007199254741001,
+    lease: str = "lease",
+    age: timedelta = timedelta(0),
 ) -> dict[str, Any]:
     row = ActivityRow(
         id=activity_id,
@@ -42,6 +50,7 @@ def delivery(
         "ackId": lease,
         "message": {
             "messageId": "delivery",
+            "publishTime": published(age),
             "data": base64.b64encode(row.SerializeToString()).decode(),
             "attributes": {
                 "activity_owner_version": "1",
@@ -225,12 +234,17 @@ def test_schema_ahead_of_decoder_stops_before_pull(
 @pytest.fixture
 def queue(clients: MagicMock) -> MagicMock:
     """Serve pulls from ``batches`` and reject writes that include a ``bad`` ID."""
-    queue = MagicMock(batches=[], bad=set(), acked=[], writes=[])
+    queue = MagicMock(
+        batches=[], bad=set(), acked=[], writes=[], dead=[], publish_status=200
+    )
 
     def post(url: str, *, json: dict[str, object], **_: object) -> Mock:
         response = Mock(status_code=200, content=b"{}")
         if url.endswith(":acknowledge"):
             queue.acked += json["ackIds"]
+        elif url.endswith(":publish"):
+            response.status_code = queue.publish_status
+            queue.dead.append((url, json["messages"], list(queue.acked)))
         else:
             batch = queue.batches.pop(0) if queue.batches else []
             response.json.return_value = {"receivedMessages": batch}
@@ -258,7 +272,10 @@ def test_drains_every_batch(queue: MagicMock) -> None:
 
 
 def test_holds_only_the_rejected_activity(queue: MagicMock) -> None:
-    undecodable = {"ackId": "junk", "message": {"messageId": "junk"}}
+    undecodable = {
+        "ackId": "junk",
+        "message": {"messageId": "junk", "publishTime": published(timedelta(0))},
+    }
     queue.batches = [
         [delivery(1, "a"), delivery(2, "b"), delivery(2, "b2"), undecodable],
         [delivery(3, "c")],
@@ -344,3 +361,67 @@ def test_stops_starting_work_when_time_runs_out(
     job.main([])
     assert queue.acked == ["a"]
     assert len(queue.batches) == 1
+
+
+OLD = job.DEAD_LETTER_AFTER + timedelta(minutes=1)
+RECENT = job.DEAD_LETTER_AFTER - timedelta(minutes=1)
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+def test_dead_letters_only_old_rejected_rows(
+    clients: MagicMock, queue: MagicMock, environment: str
+) -> None:
+    project_id = f"desirelines-{environment}"
+    clients.adc.return_value = (clients.credentials, project_id)
+    clients.db.project = project_id
+    old_bad = delivery(2, "old-bad", OLD)
+    undecodable = {
+        "ackId": "old-junk",
+        "message": {
+            "messageId": "junk",
+            "publishTime": published(OLD),
+            "attributes": {"kept": "yes"},
+        },
+    }
+    queue.batches = [
+        [delivery(1, "old-good", OLD), old_bad, undecodable],
+        [delivery(3, "recent-bad", RECENT), delivery(4, "good")],
+    ]
+    queue.bad = {2, 3}
+    # The run still fails, because these rows were not written.
+    with pytest.raises(RuntimeError, match="Held 3 guarded analytics deliveries"):
+        job.main(["--environment", environment])
+    [(url, messages, acked_before)] = queue.dead
+    assert url == (
+        f"{job.PUBSUB_API}/projects/{project_id}/topics/"
+        f"desirelines-activity-rows-guarded-dlq-{environment}:publish"
+    )
+    assert messages == [
+        {"attributes": {"kept": "yes"}},
+        {key: old_bad["message"][key] for key in ("data", "attributes")},
+    ]
+    # Good rows are finished first, and nothing is removed before it is copied.
+    assert acked_before == ["old-good", "good"]
+    assert queue.acked == ["old-good", "good", "old-junk", "old-bad"]
+
+
+def test_dead_letters_in_bounded_batches(queue: MagicMock) -> None:
+    ids = range(1, job.MAX_MESSAGES + 2)
+    queue.batches = [[delivery(i, str(i), OLD)] for i in ids]
+    queue.bad = set(ids)
+    with pytest.raises(RuntimeError, match=f"Held {len(ids)} guarded"):
+        job.main([])
+    assert [len(messages) for _, messages, _ in queue.dead] == [job.MAX_MESSAGES, 1]
+    assert queue.acked == [str(i) for i in ids]
+
+
+def test_failed_dead_letter_keeps_the_row_and_finishes_the_run(
+    clients: MagicMock, queue: MagicMock
+) -> None:
+    queue.batches = [[delivery(2, "bad", OLD)], [delivery(1, "good")]]
+    queue.bad = {2}
+    queue.publish_status = 403
+    with pytest.raises(RuntimeError, match="dead-letter publish returned HTTP 403"):
+        job.main([])
+    assert queue.acked == ["good"]
+    clients.expire.assert_called_once_with()
