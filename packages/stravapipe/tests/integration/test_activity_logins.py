@@ -68,7 +68,7 @@ RUNTIME_LOGINS = ("writer", "backfill", "deletion", "apigateway", "reader")
 
 @pytest.fixture(scope="module")
 def engine(db_url):
-    with migrated_database(db_url, 23) as isolated:
+    with migrated_database(db_url, 24) as isolated:
         yield isolated
 
 

@@ -172,6 +172,15 @@ for the compatible writer, drainage checkpoint and supported rollback boundary.
 The [connection generation check](../../docs/guides/activity-ownership-fences.md#connection-generation-preparation)
 covers writes racing a scoped disconnect.
 
+### Row-Level Security rollout
+
+[V0024](migrations/V0024__prepare_tenant_rls_policies.sql) prepares tenant-isolation
+RLS policies while leaving RLS disabled so Flyway-before-deploy rollouts never
+hit an empty-data window. Follow the
+[PostgreSQL RLS guide](../../docs/guides/postgres-rls.md) for the readiness
+check (`scripts/verify-rls-readiness.sql`), stage-2 activation gate, and
+rollback procedure.
+
 ## Creating New Migrations
 
 **Naming**: `V{NNNN}__{description}.sql` (e.g., `V0003__add_goals_table.sql`)

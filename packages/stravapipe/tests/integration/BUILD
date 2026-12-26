@@ -25,6 +25,11 @@ python_tests(
                 "scripts/database:scripts",
             ],
         },
+        "test_tenant_rls.py": {
+            "dependencies": [
+                "schemas/database:login_roles",
+            ],
+        },
         "test_activity_id_cleanup.py": {
             "dependencies": ["schemas/database:local_seeds"],
         },

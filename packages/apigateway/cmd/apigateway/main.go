@@ -348,14 +348,15 @@ func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger,
 	if poolErr != nil {
 		return nil, fmt.Errorf("failed to initialize database pool: %w", poolErr)
 	}
-	deps.repo = postgres.NewActivityRepository(pool, postgresHist, tracer)
+	repo := postgres.NewActivityRepository(pool, postgresHist, tracer)
+	deps.repo = repo
 	log.Info("Database repository initialized")
 
 	// 9a. Local-only sanity check: warn (don't fail) if MOCK_ATHLETE_ID has
 	// no rows in the seed DB. Saves a "why is the dashboard blank?" debug
 	// session for new contributors. Production envs skip this entirely.
 	if cfg.Environment.IsLocal() {
-		checkMockAthleteSeedData(ctx, pool, log)
+		checkMockAthleteSeedData(ctx, repo, log)
 	}
 
 	// 10. Register async pool gauge callback
@@ -731,7 +732,7 @@ func initLocalDevAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 // boot continues. A zero-row result hints at the seed-data script. Both
 // outcomes are recoverable: legitimate use of an empty DB (fresh-DB testing)
 // is supported, so this never returns an error.
-func checkMockAthleteSeedData(ctx context.Context, pool *postgres.Pool, log *slog.Logger) {
+func checkMockAthleteSeedData(ctx context.Context, repo *postgres.ActivityRepository, log *slog.Logger) {
 	mockAthleteID, err := resolveMockAthleteID()
 	if err != nil {
 		log.Warn("MOCK_ATHLETE_ID sanity check skipped",
@@ -741,11 +742,9 @@ func checkMockAthleteSeedData(ctx context.Context, pool *postgres.Pool, log *slo
 	}
 
 	userID := strconv.FormatInt(mockAthleteID, 10)
-	var count int
-	err = pool.QueryRow(ctx,
-		"SELECT count(*) FROM desirelines.activities WHERE user_id = $1",
-		userID,
-	).Scan(&count)
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	count, err := repo.CountUserActivities(checkCtx, userID)
 	switch {
 	case err != nil:
 		log.Warn("MOCK_ATHLETE_ID sanity check failed",

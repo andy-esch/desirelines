@@ -423,7 +423,7 @@ func assertGetActivityByIDIsolation(t *testing.T, repo *postgres.ActivityReposit
 	}
 }
 
-func assertListActivitiesIsolation(t *testing.T, tx pgx.Tx, repo *postgres.ActivityRepository, f *tenantFixtures) {
+func assertListActivitiesReadOnlyIsolation(t *testing.T, repo *postgres.ActivityRepository, f *tenantFixtures) *repository.ActivityCursor {
 	t.Helper()
 
 	// Filtered queries on shared sport/date range (2024-05 Run) must stay tenant-scoped.
@@ -453,6 +453,14 @@ func assertListActivitiesIsolation(t *testing.T, tx pgx.Tx, repo *postgres.Activ
 	sameTimeACursor := &repository.ActivityCursor{Timestamp: "2024-05-10T08:00:00Z", ID: f.aSharedRun}
 	assertListIDsWithCursor(t, repo, tenantUserA, sameTimeBCursor, []int64{f.aSharedRun})
 	assertListIDsWithCursor(t, repo, tenantUserB, sameTimeACursor, []int64{f.bOnlySwim})
+
+	return cursorA
+}
+
+func assertListActivitiesIsolation(t *testing.T, tx pgx.Tx, repo *postgres.ActivityRepository, f *tenantFixtures) {
+	t.Helper()
+
+	cursorA := assertListActivitiesReadOnlyIsolation(t, repo, f)
 
 	// Delete-between-pages race: delete A's page-1 anchor row, then continue with cursorA.
 	if _, delErr := tx.Exec(t.Context(), `DELETE FROM desirelines.activities WHERE id = $1`, f.aOnlyRide); delErr != nil {
