@@ -115,10 +115,6 @@
     "users/{uid}/config/{version}": {
       "status": "runtime_gap",
       "reason": "The rules allow any version, but cleanup and the web app use only v1. A drift test fails if the web default changes."
-    },
-    "users/{uid}/profile/{document=**}": {
-      "status": "exempt",
-      "reason": "Legacy read-only rule with no active code writer; blocked once allowlist/{uid} is deleted."
     }
   },
   "firebase_auth_fields": {
