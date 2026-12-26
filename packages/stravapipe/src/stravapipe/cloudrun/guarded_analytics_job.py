@@ -2,6 +2,7 @@
 
 import argparse
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from http import HTTPStatus
 import time
@@ -27,9 +28,13 @@ from stravapipe.shared.logging import setup_logging
 logger = setup_logging(__name__)
 PUBSUB_API = "https://pubsub.googleapis.com/v1"
 MAX_MESSAGES = 50
-# Stop starting work here. The last write can need about 150 seconds more,
-# and the Cloud Run job times out at 600.
+# Stop starting work here. The last pull, write and dead-lettering can need about
+# 160 seconds more, and the Cloud Run job times out at 600.
 WORK_SECONDS = 400
+# How long a rejected row waits for a repair before the job dead-letters it.
+# Pub/Sub can't do this: it resets a row's delivery count while no subscriber is
+# pulling, so between hourly runs the count never reaches a limit.
+DEAD_LETTER_AFTER = timedelta(hours=10)
 # A delivery that can't be decoded, doesn't match its owner, or is refused by
 # BigQuery. Anything else, such as an outage or a missing grant, stops the run.
 REJECTED = (ValueError, KeyError, DecodeError, ActivityOwnershipError, BadRequest)
@@ -66,21 +71,62 @@ def _acknowledge(
         raise RuntimeError(f"Pub/Sub acknowledge returned HTTP {response.status_code}")
 
 
+def _dead_letter(
+    session: AuthorizedSession,
+    writer: GuardedWriter,
+    topic: str,
+    held: list[dict[str, Any]],
+) -> None:
+    """Move held deliveries older than ``DEAD_LETTER_AFTER`` to ``topic``.
+
+    Younger ones stay unacknowledged, so Pub/Sub redelivers them to later runs.
+    """
+    cutoff = datetime.now(UTC) - DEAD_LETTER_AFTER
+    expired = [
+        item
+        for item in held
+        if datetime.fromisoformat(item["message"]["publishTime"]) <= cutoff
+    ]
+    for start in range(0, len(expired), MAX_MESSAGES):
+        batch = expired[start : start + MAX_MESSAGES]
+        response = session.post(
+            f"{PUBSUB_API}/{topic}:publish",
+            json={
+                "messages": [
+                    {
+                        key: item["message"][key]
+                        for key in ("data", "attributes")
+                        if key in item["message"]
+                    }
+                    for item in batch
+                ]
+            },
+            allow_redirects=False,
+            timeout=15,
+        )
+        if response.status_code != HTTPStatus.OK:
+            raise RuntimeError(
+                f"Pub/Sub dead-letter publish returned HTTP {response.status_code}"
+            )
+        # Acknowledge only after the copy is stored. Stopping in between leaves a
+        # duplicate, which the writer's sequence check makes safe to replay.
+        writer.acknowledge(writer.subscription, [item["ackId"] for item in batch])
+        logger.error(
+            "Dead-lettered guarded analytics deliveries %s", _message_ids(batch)
+        )
+
+
 def _write_separately(
     writer: GuardedWriter, messages: list[dict[str, Any]], stop_at: float
-) -> int:
-    """Commit each activity on its own and return how many deliveries are held.
-
-    Held deliveries stay unacknowledged. Pub/Sub redelivers them to later runs,
-    then dead-letters them.
-    """
-    held = 0
+) -> list[dict[str, Any]]:
+    """Commit each activity on its own and return the held deliveries."""
+    held: list[dict[str, Any]] = []
     activities: dict[str, list[dict[str, Any]]] = {}
     for item in messages:
         try:
             activity_id = decode(item["message"])["id"]
         except REJECTED as error:
-            held += 1
+            held.append(item)
             _log_held([item], error)
         else:
             # Keep one activity's deliveries together so that rows claiming it for
@@ -93,22 +139,26 @@ def _write_separately(
         try:
             writer.run_batch(items)
         except REJECTED as error:
-            held += len(items)
+            held += items
             _log_held(items, error)
     return held
 
 
 def _log_held(items: list[dict[str, Any]], error: Exception) -> None:
     logger.error(
-        "Holding guarded analytics deliveries %s: %s",
-        [item.get("message", {}).get("messageId") for item in items],
-        error,
+        "Holding guarded analytics deliveries %s: %s", _message_ids(items), error
     )
 
 
-def _drain(session: AuthorizedSession, writer: GuardedWriter) -> None:
+def _message_ids(items: list[dict[str, Any]]) -> list[str | None]:
+    return [item.get("message", {}).get("messageId") for item in items]
+
+
+def _drain(
+    session: AuthorizedSession, writer: GuardedWriter, dead_letter_topic: str
+) -> None:
     stop_at = time.monotonic() + WORK_SECONDS
-    held = 0
+    held: list[dict[str, Any]] = []
     while time.monotonic() < stop_at:
         messages = _pull(session, writer.subscription)
         if not messages:
@@ -128,7 +178,9 @@ def _drain(session: AuthorizedSession, writer: GuardedWriter) -> None:
                 job.job_id if job else None,
             )
     if held:
-        raise RuntimeError(f"Held {held} guarded analytics deliveries")
+        # Last, so that a failure here can't keep other rows from being written.
+        _dead_letter(session, writer, dead_letter_topic, held)
+        raise RuntimeError(f"Held {len(held)} guarded analytics deliveries")
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -157,7 +209,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             db, partial(_acknowledge, session), table.schema, environment=environment
         )
         try:
-            _drain(session, writer)
+            _drain(
+                session,
+                writer,
+                f"projects/{expected_project}/topics/"
+                f"desirelines-activity-rows-guarded-dlq-{environment}",
+            )
         finally:
             # Held rows fail the run, but must not stop expired bindings going.
             deleted = writer.delete_expired_connections()

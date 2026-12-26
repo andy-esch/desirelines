@@ -80,12 +80,9 @@ resource "google_pubsub_subscription" "activity_rows_guarded" {
   # Match the job timeout, so rows a run holds aren't redelivered to that run.
   ack_deadline_seconds = 600
 
-  # Each hourly run delivers a held row once, so this allows about ten hours to
-  # repair a connection before the row moves to the dead-letter topic.
-  dead_letter_policy {
-    dead_letter_topic     = google_pubsub_topic.activity_rows_guarded_dead_letter[0].id
-    max_delivery_attempts = 10
-  }
+  # No dead_letter_policy: Pub/Sub resets a row's delivery count while no
+  # subscriber is pulling, so rows never reach a limit between hourly runs. The
+  # job dead-letters rejected rows itself.
 
   # Keep the staged queue available during idle periods.
   expiration_policy {
@@ -117,22 +114,13 @@ resource "google_pubsub_subscription" "activity_rows_guarded_dlq_monitoring" {
   }
 }
 
-# Pub/Sub's own service agent forwards dead letters: it publishes to the
-# dead-letter topic and acknowledges on the source subscription.
+# The job dead-letters rows it has held too long.
 resource "google_pubsub_topic_iam_member" "activity_rows_guarded_dlq_publisher" {
   count = local.stage_guarded_analytics ? 1 : 0
 
   topic  = google_pubsub_topic.activity_rows_guarded_dead_letter[0].name
   role   = "roles/pubsub.publisher"
-  member = "serviceAccount:service-${var.gcp_project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
-}
-
-resource "google_pubsub_subscription_iam_member" "activity_rows_guarded_dlq_subscriber" {
-  count = local.stage_guarded_analytics ? 1 : 0
-
-  subscription = google_pubsub_subscription.activity_rows_guarded[0].name
-  role         = "roles/pubsub.subscriber"
-  member       = "serviceAccount:service-${var.gcp_project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+  member = "serviceAccount:${google_service_account.guarded_analytics_writer[0].email}"
 }
 
 # Stage the topic grant with the queue so IAM can propagate before a route change.

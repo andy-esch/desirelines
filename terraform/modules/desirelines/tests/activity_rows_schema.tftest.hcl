@@ -182,25 +182,26 @@ run "guarded_rows_dead_letter_to_their_own_queue" {
   }
 
   override_resource {
-    target          = google_pubsub_topic.activity_rows_guarded_dead_letter[0]
+    target          = google_service_account.guarded_analytics_writer[0]
     override_during = plan
     values = {
-      id = "projects/desirelines-test/topics/guarded-dlq"
+      email = "guarded-writer@example.com"
     }
   }
 
   assert {
     condition = (
-      google_pubsub_subscription.activity_rows_guarded[0].dead_letter_policy[0].dead_letter_topic == "projects/desirelines-test/topics/guarded-dlq" &&
+      length(google_pubsub_subscription.activity_rows_guarded[0].dead_letter_policy) == 0 &&
+      # The job builds this name itself.
+      google_pubsub_topic.activity_rows_guarded_dead_letter[0].name == "desirelines-activity-rows-guarded-dlq-prod" &&
       google_pubsub_topic.activity_rows_guarded_dead_letter[0].name != google_pubsub_topic.activity_rows_dead_letter.name &&
       google_pubsub_subscription.activity_rows_guarded_dlq_monitoring[0].topic == google_pubsub_topic.activity_rows_guarded_dead_letter[0].name &&
       google_pubsub_subscription.activity_rows_guarded_dlq_monitoring[0].expiration_policy[0].ttl == "" &&
       google_pubsub_topic_iam_member.activity_rows_guarded_dlq_publisher[0].topic == google_pubsub_topic.activity_rows_guarded_dead_letter[0].name &&
-      google_pubsub_topic_iam_member.activity_rows_guarded_dlq_publisher[0].member == "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com" &&
-      google_pubsub_subscription_iam_member.activity_rows_guarded_dlq_subscriber[0].subscription == google_pubsub_subscription.activity_rows_guarded[0].name &&
-      google_pubsub_subscription_iam_member.activity_rows_guarded_dlq_subscriber[0].member == "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com"
+      google_pubsub_topic_iam_member.activity_rows_guarded_dlq_publisher[0].role == "roles/pubsub.publisher" &&
+      google_pubsub_topic_iam_member.activity_rows_guarded_dlq_publisher[0].member == "serviceAccount:guarded-writer@example.com"
     )
-    error_message = "Held guarded rows must reach a separate dead-letter queue that Pub/Sub can write to."
+    error_message = "Held guarded rows must reach a separate dead-letter queue that the job can write to."
   }
 
   assert {
