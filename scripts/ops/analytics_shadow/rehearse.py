@@ -15,16 +15,18 @@ from uuid import uuid4
 from zlib import crc32
 
 # The BigQuery client supplies google-api-core transitively.
-from google.api_core.exceptions import BadRequest  # pants: no-infer-dep
+from google.api_core.exceptions import BadRequest, NotFound  # pants: no-infer-dep
 
 # The BigQuery client supplies google-auth transitively.
 import google.auth  # pants: no-infer-dep
 from google.auth import impersonated_credentials  # pants: no-infer-dep
 from google.auth.transport.requests import Request  # pants: no-infer-dep
 from google.cloud import bigquery
+from ops.analytics_shadow.cutover import verify_physical_copy
 from ops.dlq_replay import PubSub
 
 from stravapipe.adapters.gcp.guarded_analytics import (
+    ACTIVITY_TABLE,
     CLOSED_CONNECTION_DAYS,
     PROJECTS,
     GuardedWriter,
@@ -82,7 +84,7 @@ def provision(
     cleanup.callback(
         db.delete_dataset, dataset, delete_contents=True, not_found_ok=True, timeout=20
     )
-    activity = bigquery.Table(f"{worker.dataset}.activities_live", schema=schema)
+    activity = bigquery.Table(f"{worker.dataset}.{ACTIVITY_TABLE}", schema=schema)
     activity.clustering_fields = ["id"]
     db.create_table(activity, timeout=20)
 
@@ -94,6 +96,7 @@ CREATE TABLE {worker.order} (id INT64, subject INT64, seq STRING);
 INSERT INTO {worker.connections} VALUES ('strava', {A}, 'fixture-{A}', '{OLD}', TRUE, 0, NULL),
                                         ('strava', {B}, 'fixture-{B}', '{OLD}', TRUE, 0, NULL);
 """)  # noqa: S608
+    rehearse_view_transition(worker)
     pubsub.request(
         "POST",
         f"{root}/schemas?schemaId={name}",
@@ -131,6 +134,61 @@ INSERT INTO {worker.connections} VALUES ('strava', {A}, 'fixture-{A}', '{OLD}', 
 def check(condition: bool, expectation: str) -> None:
     if not condition:
         raise RuntimeError(f"Rehearsal failed: {expectation}")
+
+
+def rehearse_view_transition(worker: GuardedWriter) -> None:
+    """Copy a frozen fixture and resume after the reader name disappears."""
+    check(
+        worker.scratch_suffix is not None
+        and worker.dataset == f"{PROJECT}.scratch_shadow_{worker.scratch_suffix}",
+        "view transition requires a disposable dev dataset",
+    )
+    live = f"{worker.dataset}.activities_live"
+    db = worker.db
+    # Model the frozen source with a synthetic row, without a live CDC subscription.
+    copy = worker.query(f"""
+CREATE TABLE `{live}` LIKE {worker.activity};
+INSERT INTO `{live}` (id, athlete, name)
+VALUES ({FIRST}, STRUCT({A} AS id, 2 AS resource_state), 'before cutover');
+INSERT INTO {worker.activity} SELECT * FROM `{live}`;
+INSERT INTO {worker.order} VALUES ({FIRST}, {A}, '0000000000000001/0000000000000001');
+ASSERT NOT EXISTS (
+  SELECT 1 FROM `{live}` s FULL JOIN {worker.activity} c USING (id)
+  WHERE TO_JSON_STRING(s) IS DISTINCT FROM TO_JSON_STRING(c)
+) AS 'the frozen copy must match before retirement';
+""")  # noqa: S608 -- generated scratch table names and fixture constants
+    native = db.get_table(live, timeout=15)
+    guarded = db.get_table(f"{worker.dataset}.{ACTIVITY_TABLE}", timeout=15)
+    verify_physical_copy(native, guarded)
+
+    db.delete_table(native, timeout=20)
+    try:
+        db.get_table(live, timeout=15)
+    except NotFound:
+        pass
+    else:
+        raise RuntimeError("The native table still occupies the reader name")
+
+    view = bigquery.Table(live)
+    view.view_query = f"SELECT * FROM {worker.activity}"  # noqa: S608 -- generated scratch table
+    view.view_use_legacy_sql = False
+    db.create_table(view, timeout=20)
+    restored = db.get_table(live, timeout=15)
+    # Views expose even required columns as nullable. Compare SQL types, including
+    # nested fields and arrays, and check the key on the physical table above.
+    check(
+        restored.table_type == "VIEW"
+        and restored.view_query == view.view_query
+        and not restored.view_use_legacy_sql
+        and [f.to_standard_sql() for f in restored.schema]
+        == [f.to_standard_sql() for f in native.schema],
+        "the reader view exposes the original columns from the guarded table",
+    )
+    readback = worker.query(f"""
+ASSERT (SELECT COUNT(*) = 1 AND COUNTIF(id = {FIRST} AND athlete.id = {A}
+    AND name = 'before cutover') = 1 FROM `{live}`) AS 'the view reads the frozen copy';
+""")  # noqa: S608 -- generated scratch table and fixture constants
+    print(f"view recovery: copy {copy.job_id}, readback {readback.job_id}", flush=True)
 
 
 def report(
@@ -239,7 +297,10 @@ class Fixture:
         return job
 
     def read(self) -> dict[int, dict[str, Any]]:
-        sql = f"SELECT * FROM {self.worker.activity}"  # noqa: S608 -- fixed dev table
+        table = self.worker.activity
+        if self.worker.scratch_suffix is not None:
+            table = f"`{self.worker.dataset}.activities_live`"
+        sql = f"SELECT * FROM {table}"  # noqa: S608 -- fixed dev table
         params: tuple[bigquery.ArrayQueryParameter, ...] = ()
         if self.subjects_by_id is not None:
             sql += " WHERE id IN UNNEST(@ids)"

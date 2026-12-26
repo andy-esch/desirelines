@@ -208,6 +208,22 @@ def snapshot_bindings(
     return bindings
 
 
+def verify_physical_copy(source: bigquery.Table, copy: bigquery.Table) -> None:
+    constraints = copy.table_constraints
+    key = constraints.primary_key if constraints is not None else None
+    if (
+        source.table_type != "TABLE"
+        or copy.table_type != "TABLE"
+        or source.schema != copy.schema
+        or source.clustering_fields != copy.clustering_fields
+        or key is None
+        or key.columns != ["id"]
+    ):
+        raise ValueError(
+            "the physical copy must preserve schema, clustering and the activity primary key"
+        )
+
+
 def verify(
     db: bigquery.Client,
     pubsub: PubSub,
@@ -233,19 +249,7 @@ def verify(
 
     source = db.get_table(f"{root}.activities_live", timeout=15)
     copy = db.get_table(f"{root}.activities_guarded", timeout=15)
-    constraints = copy.table_constraints
-    key = constraints.primary_key if constraints is not None else None
-    if (
-        source.table_type != "TABLE"
-        or copy.table_type != "TABLE"
-        or source.schema != copy.schema
-        or source.clustering_fields != copy.clustering_fields
-        or key is None
-        or key.columns != ["id"]
-    ):
-        raise ValueError(
-            "the physical copy must preserve schema, clustering and the activity primary key"
-        )
+    verify_physical_copy(source, copy)
 
     # The applied snapshot can lag the reported watermark. Require both read
     # modes to agree with the copy before accepting the ordering seed.
