@@ -7,9 +7,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// DBQuerier is the common interface satisfied by both pgxpool.Pool and pgx.Tx.
-// This allows the repository to run queries against either a real connection pool
-// (production) or a transaction (tests with rollback isolation).
+// DBQuerier is the query-execution subset of pgx.Tx exposed inside
+// ActivityRepository.withTenantTx. Keeping query helpers bound to DBQuerier
+// rather than a raw pool ensures every tenant-scoped query runs inside an
+// active transaction with app.current_user_id set locally.
 type DBQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
