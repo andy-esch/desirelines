@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import ANY, Mock, call
 
@@ -8,6 +9,8 @@ from ops.analytics_shadow.rehearse import (
     PROJECT,
     Fixture,
     exercise_staged,
+    provision,
+    rehearse_view_transition,
 )
 import pytest
 
@@ -48,8 +51,54 @@ def test_fixture_purge_uses_the_writers_scratch_tables(harness: Harness) -> None
 
     sql = clients.db.query.call_args.args[0]
     assert f"UPDATE {writer.connections}" in sql
-    assert f"DELETE FROM {writer.activity}" in sql
+    assert f"DELETE FROM `{writer.dataset}.activities_guarded`" in sql
     assert f"DELETE FROM {writer.order}" in sql
+
+
+def test_scratch_rehearsal_refuses_staged_dev_before_any_cloud_calls() -> None:
+    clients = Mock()
+    clients.db.project = PROJECT
+    writer = GuardedWriter(
+        clients.db, clients.pubsub.ack, [bigquery.SchemaField("id", "INTEGER")]
+    )
+
+    with (
+        ExitStack() as cleanup,
+        pytest.raises(RuntimeError, match="disposable dev dataset"),
+    ):
+        provision(writer, clients.pubsub, [], cleanup)
+    with pytest.raises(RuntimeError, match="disposable dev dataset"):
+        rehearse_view_transition(writer)
+
+    assert clients.mock_calls == []
+
+
+def test_view_rehearsal_keeps_source_when_copy_lacks_a_key(harness: Harness) -> None:
+    writer, clients = harness
+    clients.db.get_table.side_effect = [
+        bigquery.Table(f"{writer.dataset}.activities_live"),
+        bigquery.Table(f"{writer.dataset}.activities_guarded"),
+    ]
+
+    with pytest.raises(ValueError, match="activity primary key"):
+        rehearse_view_transition(writer)
+
+    clients.db.delete_table.assert_not_called()
+    clients.db.create_table.assert_not_called()
+
+
+def test_scratch_reader_rejects_duplicate_ids_in_the_view(harness: Harness) -> None:
+    writer, clients = harness
+    fixture = Fixture(writer, clients.pubsub, Path("publish-rows"), "scratch-topic", [])
+    row = bigquery.Row((123,), {"id": 0})
+    clients.db.query.return_value.result.return_value = [row, row]
+
+    with pytest.raises(RuntimeError, match="duplicate activity IDs"):
+        fixture.read()
+
+    assert clients.db.query.call_args.args[0] == (
+        f"SELECT * FROM `{writer.dataset}.activities_live`"
+    )
 
 
 def test_expiry_deletes_only_connections_closed_past_the_limit(

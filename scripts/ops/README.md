@@ -33,11 +33,13 @@ section as canonical, so a non-zero count means something wrote an unstamped sec
 
 ## Analytics shadow rehearsal
 
-Run the [synthetic rehearsal](analytics_shadow/rehearse.py) with the repo-pinned
-`uv`, Go, a gcloud login, and Application Default Credentials with BigQuery and
-Pub/Sub access in `desirelines-dev`. `just bq-shadow-rehearse` creates and cleans
-up scratch resources. It checks row contents, ordering, redelivery, scoped
-purge and reconnect, and reports BigQuery job IDs, bytes billed and elapsed time.
+Run `just bq-shadow-rehearse` with the repo-pinned `uv`, Go, a gcloud login and
+Application Default Credentials for BigQuery and Pub/Sub in `desirelines-dev`.
+The [rehearsal](analytics_shadow/rehearse.py) creates and removes scratch resources.
+It verifies a synthetic copy, replaces the scratch `activities_live` table with
+a view and checks stale writes, edits, deletes, replay, purge and reconnect
+through it. The view exposes nullable `id`. Check the key and clustering on
+`activities_guarded`. The script reports BigQuery job IDs, bytes billed and elapsed time.
 
 On staged dev resources, use `just bq-guarded-dev-rehearse` as the developer
 configured in the [writer module](../../terraform/modules/desirelines/bigquery_guarded_writer.tf).

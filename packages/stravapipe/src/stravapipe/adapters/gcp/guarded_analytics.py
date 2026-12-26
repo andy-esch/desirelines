@@ -44,16 +44,11 @@ def _guarded_tables(
         raise ValueError("BigQuery project does not match the guarded analytics target")
     if scratch_suffix is None:
         dataset = f"{project}.{DATASET}"
-        activity, connections, order = GUARDED_TABLE_NAMES
     else:
         if environment != "dev" or not re.fullmatch(r"[0-9a-f]{12}", scratch_suffix):
             raise ValueError("scratch mode requires a disposable dev suffix")
         dataset = f"{project}.scratch_shadow_{scratch_suffix}"
-        activity, connections, order = (
-            "activities_live",
-            "connections",
-            "activity_order",
-        )
+    activity, connections, order = GUARDED_TABLE_NAMES
     return (
         dataset,
         f"`{dataset}.{activity}`",
