@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -86,10 +87,15 @@ var (
 		"invalid pool configuration: DB_POOL_MIN_CONNS must be <= DB_POOL_MAX_CONNS")
 )
 
-// Pool wraps pgxpool.Pool for connection management.
+// Pool wraps pgxpool.Pool for connection management and carries the configured
+// logger and transaction-local timeout settings applied inside each tenant
+// transaction (see tenant_tx.go).
 // For pool statistics, use the embedded Pool.Stat() method directly.
 type Pool struct {
 	*pgxpool.Pool
+	logger             *slog.Logger
+	statementTimeoutMs int32
+	idleInTxnTimeoutMs int32
 }
 
 // NewPool creates a PostgreSQL connection pool optimized for serverless environments.
@@ -134,17 +140,17 @@ func NewPool(ctx context.Context, connString string, logger *slog.Logger, tracer
 		return nil, fmt.Errorf("%w: min=%d, max=%d", ErrInvalidPoolConfig, config.MinConns, config.MaxConns)
 	}
 
-	// Server-side timeouts, sent as startup parameters so every connection the
-	// pool opens carries them without a per-checkout round trip.
-	//
-	// Heads-up if the connection target ever changes: these ride the startup
-	// packet, and a connection pooler in front of Postgres has to be willing to
-	// pass them through. Neon's pooled endpoint accepts both as RuntimeParams
-	// (discrete startup fields) today, but rejects the same GUCs inside a libpq
-	// `options` string — so do not "simplify" these into one options value.
-	// Rejection is a total outage, not a lost setting, and it surfaces on first
-	// query rather than at pool construction (pgxpool connects lazily), so the
-	// knobs below accept 0 to drop the parameter entirely as an escape hatch.
+	// CacheDescribe keeps 1-RTT binary extended protocol in steady state while
+	// using unnamed ExecParams statements instead of server-side named prepared
+	// statements. This makes the pool immune to PgBouncer statement-cache limits,
+	// failovers, and error-triggered DEALLOCATE round trips in transaction mode.
+	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
+
+	// Server-side timeouts: sent both as discrete startup RuntimeParams (for
+	// direct connections / Ping) and via transaction-local SET LOCAL inside
+	// every tenant batch (tenant_tx.go) because PgBouncer transaction mode does
+	// not guarantee startup timeout GUCs survive pooled backend switches.
+	// Never collapse these into a libpq `options` string — Neon rejects that.
 	statementTimeoutMs := getInt32Env("DB_STATEMENT_TIMEOUT_MS", defaultStatementTimeoutMs)
 	if statementTimeoutMs > 0 {
 		config.ConnConfig.RuntimeParams["statement_timeout"] = strconv.Itoa(int(statementTimeoutMs))
@@ -181,7 +187,12 @@ func NewPool(ctx context.Context, connString string, logger *slog.Logger, tracer
 		return nil, fmt.Errorf("create pool: %w", err)
 	}
 
-	return &Pool{Pool: pool}, nil
+	return &Pool{
+		Pool:               pool,
+		logger:             logger,
+		statementTimeoutMs: statementTimeoutMs,
+		idleInTxnTimeoutMs: idleInTxnTimeoutMs,
+	}, nil
 }
 
 // validateConnectionString validates application-specific connection string requirements.

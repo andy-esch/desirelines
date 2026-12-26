@@ -5,28 +5,33 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
-	// setTenantConfigSQL binds the authenticated server-side tenant ID into the
-	// current transaction only (is_local = true). Transaction-local scope is
+	// setTenantConfigBaseSQL binds the authenticated server-side tenant ID into
+	// the current transaction only (is_local = true). Transaction-local scope is
 	// mandatory under Neon's PgBouncer transaction pooling so no tenant state
 	// can survive commit, rollback, or connection reuse across requests.
-	setTenantConfigSQL = "SELECT set_config('app.current_user_id', $1, true)"
+	setTenantConfigBaseSQL = "SELECT set_config('app.current_user_id', $1, true)"
 
-	// maxTenantIDRunes matches the database schema bound on user_id
-	// (char_length(user_id) BETWEEN 1 AND 128) and Firebase Auth's 128-char UID limit.
+	// maxTenantIDRunes matches Firebase Auth's 128-character UID limit and the
+	// CHECK (char_length(user_id) BETWEEN 1 AND 128) constraint on
+	// activity_deletion_fences and activity_connection_generations.
+	// (activities.user_id is VARCHAR(255) for historical compatibility.)
 	maxTenantIDRunes = 128
 
 	// rollbackTimeout bounds deferred transaction cleanup after a canceled or
-	// timed-out request so pooled connections return clean without hanging.
-	rollbackTimeout = 5 * time.Second
+	// timed-out request. Kept at 2s so a failed rollback cannot push a 30s
+	// handler past WriteTimeout or consume Cloud Run's 5s shutdown drain budget.
+	rollbackTimeout = 2 * time.Second
 
 	// pgErrInsufficientPrivilege is PostgreSQL SQLSTATE 42501, raised on
 	// permission denials including RLS policy violations or SET row_security = off.
@@ -38,30 +43,150 @@ const (
 // database transaction.
 var ErrInvalidTenantID = errors.New("invalid tenant ID")
 
-// txBackend is the minimal transaction-capable database boundary required by
-// ActivityRepository. Keeping query execution behind beginReadTx ensures every
-// tenant-scoped read runs inside an explicit transaction with app.current_user_id
-// set locally; no raw pool query path exists on the repository.
-type txBackend interface {
-	beginReadTx(ctx context.Context) (tx pgx.Tx, isSavepoint bool, err error)
+// tenantBackend is the narrow transaction-capable database boundary owned by
+// ActivityRepository. Keeping all tenant-scoped SQL behind queryTenant ensures
+// no raw pool field exists on the repository and every read runs inside an
+// explicit transaction with app.current_user_id set locally.
+type tenantBackend interface {
+	// queryTenant executes a single parameterized SELECT inside a tenant-scoped
+	// read transaction and invokes scan before closing/committing the transaction.
+	queryTenant(
+		ctx context.Context,
+		logger *slog.Logger,
+		userID string,
+		sql string,
+		args []any,
+		scan func(rows pgx.Rows) error,
+	) error
 	ping(ctx context.Context) error
+	close() error
 }
 
-// poolBackend executes production reads as top-level READ ONLY transactions on
-// the pgxpool.Pool.
+// buildSetConfigQuery constructs a single SELECT set_config(...) statement
+// setting app.current_user_id and any positive server-side timeout GUCs
+// transaction-locally (is_local = true). Folding timeouts into the same
+// statement costs zero extra round trips and guarantees enforcement under
+// PgBouncer transaction mode, where startup RuntimeParams are not guaranteed to
+// survive pooled backend switches.
+func buildSetConfigQuery(userID string, statementTimeoutMs, idleInTxnTimeoutMs int32) (string, []any) {
+	calls := make([]string, 0, 3)
+	args := make([]any, 0, 3)
+
+	calls = append(calls, "set_config('app.current_user_id', $1, true)")
+	args = append(args, userID)
+
+	if statementTimeoutMs > 0 {
+		args = append(args, strconv.Itoa(int(statementTimeoutMs)))
+		calls = append(calls, fmt.Sprintf("set_config('statement_timeout', $%d, true)", len(args)))
+	}
+	if idleInTxnTimeoutMs > 0 {
+		args = append(args, strconv.Itoa(int(idleInTxnTimeoutMs)))
+		calls = append(calls, fmt.Sprintf("set_config('idle_in_transaction_session_timeout', $%d, true)", len(args)))
+	}
+
+	return "SELECT " + strings.Join(calls, ", "), args
+}
+
+// poolBackend executes production reads as a single 1-RTT pipelined pgx.Batch:
+//
+//	BEGIN READ ONLY -> SELECT set_config(...) -> <SELECT query> -> COMMIT
+//
+// On warm connections (QueryExecModeCacheDescribe), all four statements travel
+// in a single network round trip. On query failure, PostgreSQL ignores the
+// pipelined COMMIT and returns TxStatus='E'; the defer issues a bounded
+// ROLLBACK to keep the pooled connection warm and clean.
 type poolBackend struct {
 	pool *Pool
 }
 
-func (b *poolBackend) beginReadTx(ctx context.Context) (pgx.Tx, bool, error) {
+func releaseTenantConn(ctx context.Context, logger *slog.Logger, conn *pgxpool.Conn, br pgx.BatchResults) {
+	if br != nil {
+		// Drains/closes any remaining pipelined responses so PgConn().TxStatus()
+		// reflects the final server transaction state.
+		if closeErr := br.Close(); closeErr != nil && ctx.Err() == nil {
+			logger.DebugContext(ctx, "batch close returned error during cleanup", "error", closeErr)
+		}
+	}
+	if !conn.Conn().IsClosed() && conn.Conn().PgConn().TxStatus() != 'I' {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		if _, rbErr := conn.Exec(rbCtx, "ROLLBACK"); rbErr != nil && ctx.Err() == nil && !conn.Conn().IsClosed() {
+			logger.WarnContext(ctx, "failed to rollback tenant transaction", "error", rbErr)
+		}
+	}
+	conn.Release()
+}
+
+func (b *poolBackend) queryTenant(
+	ctx context.Context,
+	logger *slog.Logger,
+	userID string,
+	sql string,
+	args []any,
+	scan func(rows pgx.Rows) error,
+) error {
 	if b.pool == nil || b.pool.Pool == nil {
-		return nil, false, errors.New("postgres pool is nil")
+		return errors.New("postgres pool is nil")
 	}
-	tx, err := b.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+
+	conn, err := b.pool.Acquire(ctx)
 	if err != nil {
-		return nil, false, fmt.Errorf("pool begin read tx: %w", err)
+		return fmt.Errorf("acquire tenant connection: %w", err)
 	}
-	return tx, false, nil
+
+	var br pgx.BatchResults
+	defer func() { releaseTenantConn(ctx, logger, conn, br) }()
+
+	setCfgSQL, setCfgArgs := buildSetConfigQuery(
+		userID,
+		b.pool.statementTimeoutMs,
+		b.pool.idleInTxnTimeoutMs,
+	)
+
+	var batch pgx.Batch
+	batch.Queue("BEGIN READ ONLY")
+	batch.Queue(setCfgSQL, setCfgArgs...)
+	batch.Queue(sql, args...)
+	batch.Queue("COMMIT")
+
+	br = conn.SendBatch(ctx, &batch)
+
+	if _, err = br.Exec(); err != nil {
+		return fmt.Errorf("begin tenant transaction: %w", err)
+	}
+	if _, err = br.Exec(); err != nil {
+		logger.ErrorContext(ctx, "failed to set transaction-local tenant context", "error", err)
+		return fmt.Errorf("set tenant context: %w", err)
+	}
+
+	rows, err := br.Query()
+	if err != nil {
+		return fmt.Errorf("execute tenant query: %w", err)
+	}
+	scanErr := func() error {
+		defer rows.Close()
+		return scan(rows)
+	}()
+	if scanErr != nil {
+		return scanErr
+	}
+
+	// If the caller canceled right after scanning finished, let the defer
+	// handle cleanup instead of sending a canceled Commit read.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("tenant transaction canceled before commit: %w", ctxErr)
+	}
+	if _, err = br.Exec(); err != nil {
+		return fmt.Errorf("commit tenant transaction: %w", err)
+	}
+
+	// Close explicitly before defer so a clean commit surfaces any protocol error.
+	closeErr := br.Close()
+	br = nil
+	if closeErr != nil {
+		return fmt.Errorf("close tenant batch: %w", closeErr)
+	}
+	return nil
 }
 
 func (b *poolBackend) ping(ctx context.Context) error {
@@ -74,21 +199,73 @@ func (b *poolBackend) ping(ctx context.Context) error {
 	return nil
 }
 
+func (b *poolBackend) close() error {
+	if b.pool != nil && b.pool.Pool != nil {
+		b.pool.Close()
+	}
+	return nil
+}
+
 // pgxTxBackend executes reads inside nested SAVEPOINTs of a caller-owned
 // transaction (used by integration tests for outer rollback isolation).
 type pgxTxBackend struct {
 	tx pgx.Tx
 }
 
-func (b *pgxTxBackend) beginReadTx(ctx context.Context) (pgx.Tx, bool, error) {
+func (b *pgxTxBackend) queryTenant(
+	ctx context.Context,
+	logger *slog.Logger,
+	userID string,
+	sql string,
+	args []any,
+	scan func(rows pgx.Rows) error,
+) error {
 	if b.tx == nil {
-		return nil, false, errors.New("postgres transaction is nil")
+		return errors.New("postgres transaction is nil")
 	}
 	subTx, err := b.tx.Begin(ctx)
 	if err != nil {
-		return nil, false, fmt.Errorf("begin savepoint: %w", err)
+		return fmt.Errorf("begin tenant savepoint: %w", err)
 	}
-	return subTx, true, nil
+
+	rolledBack := false
+	defer func() {
+		if rolledBack {
+			return
+		}
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		if rbErr := subTx.Rollback(rbCtx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+			logger.WarnContext(ctx, "failed to rollback tenant savepoint", "error", rbErr)
+		}
+	}()
+
+	if _, err = subTx.Exec(ctx, setTenantConfigBaseSQL, userID); err != nil {
+		logger.ErrorContext(ctx, "failed to set transaction-local tenant context", "error", err)
+		return fmt.Errorf("set tenant context: %w", err)
+	}
+
+	rows, err := subTx.Query(ctx, sql, args...)
+	if err != nil {
+		return fmt.Errorf("execute tenant query: %w", err)
+	}
+	scanErr := func() error {
+		defer rows.Close()
+		return scan(rows)
+	}()
+	if scanErr != nil {
+		return scanErr
+	}
+
+	// Explicitly roll back the read-only savepoint so SET LOCAL app.current_user_id
+	// reverts cleanly to the enclosing test transaction, surfacing any rollback error.
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	rolledBack = true
+	if rbErr := subTx.Rollback(rbCtx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+		return fmt.Errorf("rollback tenant savepoint: %w", rbErr)
+	}
+	return nil
 }
 
 func (b *pgxTxBackend) ping(ctx context.Context) error {
@@ -98,6 +275,10 @@ func (b *pgxTxBackend) ping(ctx context.Context) error {
 	if _, err := b.tx.Exec(ctx, "SELECT 1"); err != nil {
 		return fmt.Errorf("tx ping exec: %w", err)
 	}
+	return nil
+}
+
+func (b *pgxTxBackend) close() error {
 	return nil
 }
 
@@ -119,70 +300,50 @@ func validateTenantID(userID string) error {
 	return nil
 }
 
-// withTenantTx runs fn inside an explicit transaction whose transaction-local
-// app.current_user_id GUC is bound to the authenticated userID.
-//
-// Lifecycle guarantees:
-//   - Rejects invalid tenant IDs before acquiring a connection.
-//   - On error, context cancellation, or panic inside fn, rolls back using a
-//     bounded non-canceled context so the pooled connection returns clean.
-//   - For top-level pool transactions, commits on success (clearing SET LOCAL
-//     at transaction end).
-//   - For nested test savepoints, rolls back the read-only savepoint on return
-//     so SET LOCAL does not leak into the caller's outer test transaction.
-func (r *ActivityRepository) withTenantTx(
+// queryTenantRows is the single auditable seam through which every
+// ActivityRepository read executes SQL. It validates userID fail-closed,
+// delegates to backend.queryTenant (1-RTT pipelined READ ONLY batch in
+// production, savepoint in test transactions), verifies rows.Err(), and emits
+// structured logs for invalid tenant IDs or PostgreSQL 42501 RLS errors
+// without logging user IDs or SQL parameters.
+func (r *ActivityRepository) queryTenantRows(
 	ctx context.Context,
 	userID string,
-	fn func(ctx context.Context, q DBQuerier) error,
+	op string,
+	sql string,
+	args []any,
+	scan func(rows rowScanner) error,
 ) error {
+	logger := r.log()
 	if err := validateTenantID(userID); err != nil {
-		slog.ErrorContext(ctx, "rejected invalid tenant context before database query",
+		logger.ErrorContext(ctx, "rejected invalid tenant context before database query",
+			"operation", op,
 			"tenant_id_len", len(userID),
 		)
 		return err
 	}
 
-	tx, isSavepoint, err := r.backend.beginReadTx(ctx)
+	err := r.backend.queryTenant(ctx, logger, userID, sql, args, func(rows pgx.Rows) error {
+		return scan(rows)
+	})
 	if err != nil {
-		return fmt.Errorf("begin tenant transaction: %w", err)
-	}
-
-	committed := false
-	defer func() {
-		if committed {
-			return
-		}
-		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-		defer cancel()
-		if rbErr := tx.Rollback(rbCtx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
-			slog.WarnContext(ctx, "failed to rollback tenant transaction", "error", rbErr)
-		}
-	}()
-
-	if _, err = tx.Exec(ctx, setTenantConfigSQL, userID); err != nil {
-		slog.ErrorContext(ctx, "failed to set transaction-local tenant context", "error", err)
-		return fmt.Errorf("set tenant context: %w", err)
-	}
-
-	if err = fn(ctx, tx); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == pgErrInsufficientPrivilege {
-			slog.ErrorContext(ctx, "postgres permission or RLS enforcement error",
+			logger.ErrorContext(ctx, "postgres permission or RLS enforcement error",
+				"operation", op,
 				"pg_code", pgErr.Code,
+				"pg_message", pgErr.Message,
+				"table_name", pgErr.TableName,
 			)
 		}
 		return err
 	}
-
-	// Read-only nested savepoints (integration test harness) roll back via the
-	// defer so SET LOCAL app.current_user_id reverts cleanly to the parent tx.
-	if isSavepoint {
-		return nil
-	}
-
-	if err = tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit tenant transaction: %w", err)
-	}
-	committed = true
 	return nil
+}
+
+func (r *ActivityRepository) log() *slog.Logger {
+	if r.logger != nil {
+		return r.logger
+	}
+	return slog.Default()
 }

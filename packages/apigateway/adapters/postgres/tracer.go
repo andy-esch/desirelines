@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	sharedotel "github.com/andy-esch/desirelines/packages/shared/otel"
@@ -17,14 +18,23 @@ import (
 type queryCtxKey struct{}
 
 // queryCtxValue stashes the per-query data we need at TraceQueryEnd.
-// We capture the SQL text and arg count at start time because pgx's
-// TraceQueryEndData does not include them — only the command tag and
-// any error. Bind arg *values* are intentionally not captured to avoid
-// PII leaks and unbounded log cardinality.
+// Bind arg *values* are intentionally not captured to avoid PII leaks and
+// unbounded log cardinality.
 type queryCtxValue struct {
 	start    time.Time
 	sql      string
 	argCount int
+}
+
+// batchCtxKey stashes per-batch timing and primary-query metadata between
+// TraceBatchStart, TraceBatchQuery, and TraceBatchEnd.
+type batchCtxKey struct{}
+
+type batchCtxValue struct {
+	start    time.Time
+	sql      string
+	argCount int
+	err      error
 }
 
 // acquireSpanCtxKey carries the per-acquire span-end callback from
@@ -32,13 +42,14 @@ type queryCtxValue struct {
 // threads between them.
 type acquireSpanCtxKey struct{}
 
-// pgxTracer combines slow-query logging with OTel `postgres.session.acquire`
-// span emission. Implementing both pgx.QueryTracer and pgxpool.AcquireTracer
-// on a single struct lets pgxpool wire them up via type assertion (see
-// pgxpool/pool.go: it checks `ConnConfig.Tracer.(AcquireTracer)`).
+// pgxTracer combines slow-query logging (for both standalone queries and
+// pipelined pgx.Batch reads) with OTel `postgres.session.acquire` span
+// emission. Implementing pgx.QueryTracer, pgx.BatchTracer, and
+// pgxpool.AcquireTracer on a single struct lets pgx/pgxpool wire all three via
+// type assertion.
 //
-// Bind arg *values* are intentionally not logged or stamped on spans —
-// only arg count — to avoid PII leaks and unbounded log/span cardinality.
+// Bind arg *values* are intentionally not logged or stamped on spans — only
+// arg count — to avoid PII leaks and unbounded log/span cardinality.
 type pgxTracer struct {
 	logger        *slog.Logger
 	slowThreshold time.Duration // 0 disables slow-query WARN lines.
@@ -48,6 +59,7 @@ type pgxTracer struct {
 // Compile-time interface checks.
 var (
 	_ pgx.QueryTracer       = (*pgxTracer)(nil)
+	_ pgx.BatchTracer       = (*pgxTracer)(nil)
 	_ pgxpool.AcquireTracer = (*pgxTracer)(nil)
 )
 
@@ -55,8 +67,7 @@ var (
 //
 // slowThreshold > 0 enables slow-query WARN logs at the given threshold.
 // tracer != nil enables `postgres.session.acquire` OTel spans on every
-// connection-pool checkout. Either or both can be enabled independently;
-// passing nil for tracer falls back to a no-op tracer (spans no-op).
+// connection-pool checkout. Passing nil for tracer falls back to a no-op tracer.
 func newPgxTracer(logger *slog.Logger, slowThreshold time.Duration, tracer trace.Tracer) *pgxTracer {
 	if tracer == nil {
 		tracer = tracenoop.NewTracerProvider().Tracer("")
@@ -77,8 +88,6 @@ func (t *pgxTracer) TraceQueryStart(
 }
 
 // TraceQueryEnd logs at WARN if the elapsed time meets or exceeds threshold.
-// Slog auto-injects trace context (logging.googleapis.com/trace) via the
-// shared handler, so no manual correlation plumbing is needed.
 func (t *pgxTracer) TraceQueryEnd(
 	ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData,
 ) {
@@ -89,19 +98,94 @@ func (t *pgxTracer) TraceQueryEnd(
 	if !ok {
 		return // start time missing; should never happen
 	}
-	elapsed := time.Since(v.start)
+	// Suppress slow-query noise on cleanup rollbacks when the rollback itself
+	// succeeded (the failing query already logged its own error/timing).
+	if data.Err == nil && strings.EqualFold(strings.TrimSpace(v.sql), "ROLLBACK") {
+		return
+	}
+	t.logIfSlow(ctx, v.start, v.sql, v.argCount, data.Err)
+}
+
+// TraceBatchStart starts timing a pipelined pgx.Batch (e.g. a 1-RTT tenant
+// transaction: BEGIN READ ONLY + set_config + SELECT + COMMIT).
+func (t *pgxTracer) TraceBatchStart(
+	ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData,
+) context.Context {
+	return context.WithValue(ctx, batchCtxKey{}, &batchCtxValue{
+		start: time.Now(),
+	})
+}
+
+// TraceBatchQuery records the primary data query (or failing statement) inside
+// the pipelined batch so TraceBatchEnd attributes slow batches to the actual
+// SELECT statement rather than BEGIN/COMMIT boilerplate.
+//
+//nolint:gocritic // pgx.BatchTracer interface requires passing TraceBatchQueryData by value
+func (t *pgxTracer) TraceBatchQuery(
+	ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData,
+) {
+	v, ok := ctx.Value(batchCtxKey{}).(*batchCtxValue)
+	if !ok {
+		return
+	}
+	if data.Err != nil && v.err == nil {
+		v.err = data.Err
+		v.sql = data.SQL
+		v.argCount = len(data.Args)
+		return
+	}
+	if v.err != nil {
+		return // preserve the first failing statement
+	}
+	if !isTenantBatchBoilerplate(data.SQL) {
+		v.sql = data.SQL
+		v.argCount = len(data.Args)
+	}
+}
+
+// TraceBatchEnd logs at WARN if the full pipelined batch exceeded slowThreshold.
+func (t *pgxTracer) TraceBatchEnd(
+	ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData,
+) {
+	if t.slowThreshold == 0 {
+		return
+	}
+	v, ok := ctx.Value(batchCtxKey{}).(*batchCtxValue)
+	if !ok {
+		return
+	}
+	err := v.err
+	if err == nil {
+		err = data.Err
+	}
+	sqlText := v.sql
+	if sqlText == "" {
+		sqlText = "tenant_batch"
+	}
+	t.logIfSlow(ctx, v.start, sqlText, v.argCount, err)
+}
+
+func (t *pgxTracer) logIfSlow(ctx context.Context, start time.Time, sqlText string, argCount int, err error) {
+	elapsed := time.Since(start)
 	if elapsed < t.slowThreshold {
 		return
 	}
 	attrs := []any{
-		"sql", v.sql,
-		"arg_count", v.argCount,
+		"sql", sqlText,
+		"arg_count", argCount,
 		"duration_ms", elapsed.Milliseconds(),
 	}
-	if data.Err != nil {
-		attrs = append(attrs, "error", data.Err.Error())
+	if err != nil {
+		attrs = append(attrs, "error", err.Error())
 	}
 	t.logger.WarnContext(ctx, "slow postgres query", attrs...)
+}
+
+func isTenantBatchBoilerplate(sqlText string) bool {
+	trimmed := strings.TrimSpace(sqlText)
+	return strings.EqualFold(trimmed, "BEGIN READ ONLY") ||
+		strings.EqualFold(trimmed, "COMMIT") ||
+		strings.HasPrefix(trimmed, "SELECT set_config(")
 }
 
 // TraceAcquireStart opens a `postgres.session.acquire` span. Stashes the

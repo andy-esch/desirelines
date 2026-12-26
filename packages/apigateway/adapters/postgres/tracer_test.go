@@ -254,3 +254,77 @@ func TestPgxTracer_NilTracer_NoOp(t *testing.T) {
 	pt.TraceAcquireEnd(ctx, nil, pgxpool.TraceAcquireEndData{})
 	// No assertions — just verifying no panic.
 }
+
+func TestSlowQueryTracer_SuppressesSuccessfulRollbackNoise(t *testing.T) {
+	logger, buf := newRecordingLogger(t)
+	tracer := newPgxTracer(logger, 1*time.Millisecond, nil)
+
+	ctx := tracer.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{SQL: "ROLLBACK"})
+	time.Sleep(5 * time.Millisecond)
+	tracer.TraceQueryEnd(ctx, nil, pgx.TraceQueryEndData{})
+
+	if got := buf.String(); got != "" {
+		t.Errorf("expected successful ROLLBACK to be suppressed, got %q", got)
+	}
+}
+
+func TestBatchTracer_LogsPrimarySelectOnSlowBatch(t *testing.T) {
+	logger, buf := newRecordingLogger(t)
+	tracer := newPgxTracer(logger, 1*time.Millisecond, nil)
+
+	ctx := tracer.TraceBatchStart(context.Background(), nil, pgx.TraceBatchStartData{})
+	tracer.TraceBatchQuery(ctx, nil, pgx.TraceBatchQueryData{SQL: "BEGIN READ ONLY"})
+	tracer.TraceBatchQuery(ctx, nil, pgx.TraceBatchQueryData{
+		SQL:  "SELECT set_config('app.current_user_id', $1, true)",
+		Args: []any{"secret-uid-must-not-log"},
+	})
+	tracer.TraceBatchQuery(ctx, nil, pgx.TraceBatchQueryData{
+		SQL:  "SELECT id FROM desirelines.activities WHERE user_id = $1",
+		Args: []any{"secret-uid-must-not-log"},
+	})
+	tracer.TraceBatchQuery(ctx, nil, pgx.TraceBatchQueryData{SQL: "COMMIT"})
+	time.Sleep(5 * time.Millisecond)
+	tracer.TraceBatchEnd(ctx, nil, pgx.TraceBatchEndData{})
+
+	if strings.Contains(buf.String(), "secret-uid-must-not-log") {
+		t.Fatalf("batch slow-query log leaked bind argument: %s", buf.String())
+	}
+	records := decodeRecords(t, buf)
+	if len(records) != 1 {
+		t.Fatalf("expected 1 batch slow log, got %d", len(records))
+	}
+	rec := records[0]
+	if rec["sql"] != "SELECT id FROM desirelines.activities WHERE user_id = $1" {
+		t.Errorf("sql = %v, want primary SELECT query", rec["sql"])
+	}
+	if argCount, ok := rec["arg_count"].(float64); !ok || argCount != 1 {
+		t.Errorf("arg_count = %v, want 1", rec["arg_count"])
+	}
+}
+
+func TestBatchTracer_AttributesFirstErrorInBatch(t *testing.T) {
+	logger, buf := newRecordingLogger(t)
+	tracer := newPgxTracer(logger, 1*time.Millisecond, nil)
+
+	ctx := tracer.TraceBatchStart(context.Background(), nil, pgx.TraceBatchStartData{})
+	tracer.TraceBatchQuery(ctx, nil, pgx.TraceBatchQueryData{SQL: "BEGIN READ ONLY"})
+	tracer.TraceBatchQuery(ctx, nil, pgx.TraceBatchQueryData{
+		SQL:  "SELECT set_config('app.current_user_id', $1, true)",
+		Args: []any{"uid-1"},
+		Err:  errors.New("set_config failed"),
+	})
+	tracer.TraceBatchQuery(ctx, nil, pgx.TraceBatchQueryData{
+		SQL: "SELECT id FROM desirelines.activities",
+		Err: errors.New("current transaction is aborted"),
+	})
+	time.Sleep(5 * time.Millisecond)
+	tracer.TraceBatchEnd(ctx, nil, pgx.TraceBatchEndData{})
+
+	records := decodeRecords(t, buf)
+	if len(records) != 1 {
+		t.Fatalf("expected 1 slow batch error log, got %d", len(records))
+	}
+	if records[0]["error"] != "set_config failed" {
+		t.Errorf("error = %v, want first failing statement error", records[0]["error"])
+	}
+}

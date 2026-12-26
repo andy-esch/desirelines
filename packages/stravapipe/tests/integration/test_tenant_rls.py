@@ -122,6 +122,14 @@ def test_readiness_script_passes_prepared_and_active_and_catches_regressions(log
 
     # Stage 1 (V0024): policies prepared, RLS disabled.
     logins.execute(readiness)
+    with logins.begin_nested() as sp:
+        logins.execute(text("SET LOCAL app.expected_rls_stage = 'stage1'"))
+        logins.execute(readiness)
+        sp.rollback()
+    assert_rejected(
+        ("SET LOCAL app.expected_rls_stage = 'stage2'",),
+        "expected stage2",
+    )
 
     # Partial activation (only one table enabled) must be rejected.
     assert_rejected(
@@ -136,6 +144,14 @@ def test_readiness_script_passes_prepared_and_active_and_catches_regressions(log
     # Stage 2: all 7 tables enabled.
     enable_rls(logins)
     logins.execute(readiness)
+    with logins.begin_nested() as sp:
+        logins.execute(text("SET LOCAL app.expected_rls_stage = 'stage2'"))
+        logins.execute(readiness)
+        sp.rollback()
+    assert_rejected(
+        ("SET LOCAL app.expected_rls_stage = 'stage1'",),
+        "expected stage1",
+    )
 
     # FORCE ROW LEVEL SECURITY breaks operator inventory/SECURITY DEFINER assumptions.
     assert_rejected(
@@ -147,30 +163,40 @@ def test_readiness_script_passes_prepared_and_active_and_catches_regressions(log
         "FORCE ROW LEVEL SECURITY",
     )
 
-    # Dropping a required policy must fail the check.
+    # Dropping a required policy must fail.
     assert_rejected(
         (
             "SET LOCAL ROLE desirelines_ddl_grp",
             "DROP POLICY activity_routes_ro_tenant_isolation ON desirelines.activity_routes",
             "RESET ROLE",
         ),
-        "missing or mismatched policy",
+        "unexpected total policy count",
     )
 
-    # Adding a read-only policy to a default-deny table must fail the check.
+    # Weakening an existing ro_grp policy predicate (ALTER POLICY ... USING (true)) must fail.
+    assert_rejected(
+        (
+            "SET LOCAL ROLE desirelines_ddl_grp",
+            "ALTER POLICY activities_ro_tenant_isolation ON desirelines.activities USING (true)",
+            "RESET ROLE",
+        ),
+        "weakened or unexpected predicate",
+    )
+
+    # Adding an extra permissive policy on a tenant table (OR'd with tenant policy) must fail.
     assert_rejected(
         (
             "SET LOCAL ROLE desirelines_ddl_grp",
             (
-                "CREATE POLICY leak_fences ON desirelines.activity_deletion_fences "
-                "FOR SELECT TO desirelines_ro_grp USING (true)"
+                "CREATE POLICY allow_all_leak ON desirelines.activities "
+                "FOR SELECT TO PUBLIC USING (true)"
             ),
             "RESET ROLE",
         ),
-        "default-deny",
+        "unexpected total policy count",
     )
 
-    # Escalating apigateway into dml_grp or BYPASSRLS must fail the check.
+    # Escalating apigateway into dml_grp, BYPASSRLS, or group-level BYPASSRLS must fail.
     assert_rejected(
         ("GRANT desirelines_dml_grp TO apigateway",),
         "desirelines_dml_grp",
@@ -179,15 +205,111 @@ def test_readiness_script_passes_prepared_and_active_and_catches_regressions(log
         ("ALTER ROLE apigateway BYPASSRLS",),
         "elevated attributes",
     )
+    assert_rejected(
+        ("ALTER ROLE desirelines_ro_grp BYPASSRLS",),
+        "elevated attributes",
+    )
+
+    # Persisted row_security = off override on a runtime role must fail.
+    assert_rejected(
+        ("ALTER ROLE apigateway SET row_security = off",),
+        "persisted row_security override",
+    )
+
+    # Unclassified new table in desirelines must fail.
+    assert_rejected(
+        (
+            "SET LOCAL ROLE desirelines_ddl_grp",
+            "CREATE TABLE desirelines.unclassified_tenant_data (id BIGINT PRIMARY KEY)",
+            "RESET ROLE",
+        ),
+        "unclassified table desirelines.unclassified_tenant_data",
+    )
+
+    # Non-security_invoker view readable by ro_grp (via V0001 default privileges) must fail.
+    assert_rejected(
+        (
+            "SET LOCAL ROLE desirelines_ddl_grp",
+            "CREATE VIEW desirelines.unsafe_activities_view AS SELECT id FROM desirelines.activities",
+            "RESET ROLE",
+        ),
+        "without security_invoker=true",
+    )
+
+    # SECURITY DEFINER function without pinned search_path or callable by PUBLIC must fail.
+    assert_rejected(
+        (
+            "SET LOCAL ROLE desirelines_ddl_grp",
+            (
+                "CREATE FUNCTION desirelines.unsafe_definer() RETURNS INT "
+                "LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$"
+            ),
+            "RESET ROLE",
+        ),
+        "must pin search_path",
+    )
+    assert_rejected(
+        (
+            "SET LOCAL ROLE desirelines_ddl_grp",
+            (
+                "CREATE FUNCTION desirelines.exposed_definer() RETURNS INT "
+                "LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp "
+                "AS $$ SELECT 1 $$"
+            ),
+            "GRANT EXECUTE ON FUNCTION desirelines.exposed_definer() TO desirelines_ro_grp",
+            "RESET ROLE",
+        ),
+        "executable by PUBLIC or read-only roles",
+    )
+
+
+def test_default_privileges_revoke_public_execute_on_new_functions(logins):
+    """V0024 revokes default PUBLIC EXECUTE on new desirelines_ddl_grp functions."""
+    logins.execute(text("SET LOCAL ROLE desirelines_ddl_grp"))
+    logins.execute(
+        text("""
+            CREATE FUNCTION desirelines.new_internal_helper() RETURNS INT
+            LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+            AS $$ SELECT 1 $$
+        """)
+    )
+    logins.execute(text("RESET ROLE"))
+
+    for role in ("public", "desirelines_ro_grp", "apigateway"):
+        assert (
+            logins.execute(
+                text(
+                    "SELECT has_function_privilege(:role, 'desirelines.new_internal_helper()', 'EXECUTE')"
+                ),
+                {"role": role},
+            ).scalar_one()
+            is False
+        )
 
 
 def test_writer_and_backfill_keep_full_multi_tenant_operations_under_active_rls(logins):
+    # Seed a legacy tombstone row BEFORE enabling RLS to prove both:
+    # (1) writer/backfill still see legacy tombstones under active RLS to block resurrection,
+    # (2) apigateway/reader are denied SELECT (42501) on deleted_activities and fences.
+    logins.execute(
+        text("""
+            INSERT INTO desirelines.deleted_activities
+                (source, external_id, deletion_event_time)
+            VALUES ('strava', '99001', 500)
+        """)
+    )
     enable_rls(logins)
 
-    # Writer ingests, updates, routes, tags, and deletes for two users without setting app.current_user_id.
+    # Writer ingests, updates, routes, tags, and deletes for two users without app.current_user_id.
     become(logins, "writer")
     repo_a = SqlAlchemyActivityRepository(logins, owner=OWNER_A)
     repo_b = SqlAlchemyActivityRepository(logins, owner=OWNER_B)
+
+    # Legacy tombstone blocks resurrection under active RLS.
+    assert (
+        repo_a.insert(make_activity(99001, OWNER_A.subject, "Resurrection"), 400)
+        is InsertResult.RESURRECTION_BLOCKED
+    )
 
     assert (
         repo_a.insert(make_activity(9101, OWNER_A.subject, "Alpha Run"), 200)
@@ -206,13 +328,23 @@ def test_writer_and_backfill_keep_full_multi_tenant_operations_under_active_rls(
     assert repo_b.insert_route(9201, ROUTE)
     repo_b.tag_activity_regions(9201)
 
-    # Delete one activity and verify its deletion fence persists under active RLS.
+    # Delete one activity and explicitly prove its deletion fence persists & blocks resurrection.
     assert (
         repo_a.insert(make_activity(9102, OWNER_A.subject, "Alpha Temp"), 200)
         is InsertResult.INSERTED
     )
     assert repo_a.delete(9102, 202, "rls-delete") is DeleteResult.DELETED
     assert activity_id_for(logins, 9102) is None
+    assert (
+        logins.execute(
+            text("SELECT count(*) FROM desirelines.activity_deletion_fences")
+        ).scalar_one()
+        == 1
+    )
+    assert (
+        repo_a.insert(make_activity(9102, OWNER_A.subject, "Alpha Reborn"), 202)
+        is InsertResult.RESURRECTION_BLOCKED
+    )
 
     # Backfill reads existing IDs and upserts routes/regions for both users.
     become(logins, "backfill")
@@ -229,7 +361,7 @@ def test_writer_and_backfill_keep_full_multi_tenant_operations_under_active_rls(
     bf_a.tag_activity_regions(9103)
     assert bf_b.get_existing_ids([9201]) == {9201}
 
-    # Verify apigateway and reader see only the active tenant (and 0 rows when unset).
+    # Verify apigateway and reader see exact tenant counts (and 0 rows when unset).
     for ro_login in ("apigateway", "reader"):
         become(logins, ro_login)
         assert logins.execute(OWNER_VISIBILITY_SQL).scalar_one() is False
@@ -257,11 +389,13 @@ def test_writer_and_backfill_keep_full_multi_tenant_operations_under_active_rls(
                 ).scalar_one()
                 == 2
             )
+            # Exact count (not >= 2): OWNER_A has 2 activities x 1 earth tag = 2;
+            # OWNER_B has 1 tag (3 total). Leaking OWNER_B would yield 3 and fail.
             assert (
                 logins.execute(
                     text("SELECT count(*) FROM desirelines.activity_regions")
                 ).scalar_one()
-                >= 2
+                == 2
             )
             assert (
                 logins.execute(
@@ -269,25 +403,18 @@ def test_writer_and_backfill_keep_full_multi_tenant_operations_under_active_rls(
                 ).scalar_one()
                 == 2
             )
-            assert (
-                logins.execute(
-                    text("SELECT count(*) FROM desirelines.activity_deletion_fences")
-                ).scalar_one()
-                == 0
-            )
-            assert (
-                logins.execute(
-                    text("SELECT count(*) FROM desirelines.deleted_activities")
-                ).scalar_one()
-                == 0
-            )
             sp.rollback()
 
-        with (
-            pytest.raises(ProgrammingError, match="permission denied"),
-            logins.begin_nested(),
+        for denied_sql in (
+            "SELECT count(*) FROM desirelines.activity_deletion_fences",
+            "SELECT count(*) FROM desirelines.deleted_activities",
+            "DELETE FROM desirelines.activities",
         ):
-            logins.execute(text("DELETE FROM desirelines.activities"))
+            with (
+                pytest.raises(ProgrammingError, match="permission denied"),
+                logins.begin_nested(),
+            ):
+                logins.execute(text(denied_sql))
 
     # Operator admin login retains full cross-tenant visibility for inventory/ops.
     become(logins, "admin")
@@ -295,6 +422,24 @@ def test_writer_and_backfill_keep_full_multi_tenant_operations_under_active_rls(
     assert (
         logins.execute(text("SELECT count(*) FROM desirelines.activities")).scalar_one()
         == 3
+    )
+    assert (
+        logins.execute(
+            text("SELECT count(*) FROM desirelines.activity_regions")
+        ).scalar_one()
+        == 3
+    )
+    assert (
+        logins.execute(
+            text("SELECT count(*) FROM desirelines.activity_deletion_fences")
+        ).scalar_one()
+        == 1
+    )
+    assert (
+        logins.execute(
+            text("SELECT count(*) FROM desirelines.deleted_activities")
+        ).scalar_one()
+        == 1
     )
 
 

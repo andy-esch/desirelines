@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,184 +49,114 @@ func TestValidateTenantID(t *testing.T) {
 	}
 }
 
-func TestWithTenantTx_SuccessAndSavepoint(t *testing.T) {
-	t.Run("rejects invalid tenant ID before opening transaction", func(t *testing.T) {
+func TestBuildSetConfigQuery(t *testing.T) {
+	t.Run("tenant and both timeouts", func(t *testing.T) {
+		sql, args := buildSetConfigQuery("uid-1", 30000, 60000)
+		wantSQL := "SELECT set_config('app.current_user_id', $1, true), set_config('statement_timeout', $2, true), set_config('idle_in_transaction_session_timeout', $3, true)"
+		if sql != wantSQL {
+			t.Errorf("sql = %q, want %q", sql, wantSQL)
+		}
+		if !slices.Equal(args, []any{"uid-1", "30000", "60000"}) {
+			t.Errorf("args = %v, want [uid-1 30000 60000]", args)
+		}
+	})
+
+	t.Run("timeouts disabled", func(t *testing.T) {
+		sql, args := buildSetConfigQuery("uid-1", 0, 0)
+		if sql != setTenantConfigBaseSQL {
+			t.Errorf("sql = %q, want %q", sql, setTenantConfigBaseSQL)
+		}
+		if !slices.Equal(args, []any{"uid-1"}) {
+			t.Errorf("args = %v, want [uid-1]", args)
+		}
+	})
+
+	t.Run("idle timeout only", func(t *testing.T) {
+		sql, args := buildSetConfigQuery("uid-1", 0, 45000)
+		wantSQL := "SELECT set_config('app.current_user_id', $1, true), set_config('idle_in_transaction_session_timeout', $2, true)"
+		if sql != wantSQL {
+			t.Errorf("sql = %q, want %q", sql, wantSQL)
+		}
+		if !slices.Equal(args, []any{"uid-1", "45000"}) {
+			t.Errorf("args = %v, want [uid-1 45000]", args)
+		}
+	})
+}
+
+func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
+	t.Run("rejects invalid tenant ID before touching backend and omits raw value from logs", func(t *testing.T) {
+		logger, buf := newRecordingLogger(t)
 		backend := &fakeBackend{}
 		repo := newActivityRepositoryWithBackend(backend)
+		repo.logger = logger
 
-		err := repo.withTenantTx(context.Background(), "", func(_ context.Context, _ DBQuerier) error {
-			t.Fatal("fn must not run for invalid tenant ID")
+		paddedBadUID := " canary-bad-uid "
+		err := repo.queryTenantRows(context.Background(), paddedBadUID, "test_op", "SELECT 1", nil, func(_ rowScanner) error {
+			t.Fatal("scan must not run for invalid tenant ID")
 			return nil
 		})
 		if !errors.Is(err, ErrInvalidTenantID) {
 			t.Fatalf("err = %v, want ErrInvalidTenantID", err)
 		}
-		if len(backend.txs) != 0 {
-			t.Errorf("opened %d transactions, want 0", len(backend.txs))
+		if len(backend.calls) != 0 {
+			t.Errorf("backend called %d times, want 0", len(backend.calls))
+		}
+		if strings.Contains(buf.String(), "canary-bad-uid") {
+			t.Errorf("log output leaked raw tenant ID: %s", buf.String())
+		}
+		records := decodeRecords(t, buf)
+		if len(records) != 1 || records[0]["operation"] != "test_op" {
+			t.Errorf("unexpected log records: %+v", records)
 		}
 	})
 
-	t.Run("sets transaction-local GUC and commits on success", func(t *testing.T) {
-		backend := &fakeBackend{}
-		repo := newActivityRepositoryWithBackend(backend)
-
-		err := repo.withTenantTx(context.Background(), "uid-alpha", func(_ context.Context, _ DBQuerier) error {
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("withTenantTx: %v", err)
+	t.Run("logs SQLSTATE 42501 with table and message without leaking tenant ID", func(t *testing.T) {
+		logger, buf := newRecordingLogger(t)
+		wantErr := &pgconn.PgError{
+			Code:      pgErrInsufficientPrivilege,
+			Message:   "permission denied for table deleted_activities",
+			TableName: "deleted_activities",
 		}
-		if len(backend.txs) != 1 {
-			t.Fatalf("opened %d txs, want 1", len(backend.txs))
-		}
-		tx := backend.txs[0]
-		if !tx.committed || tx.rolledBack {
-			t.Errorf("committed=%v rolledBack=%v, want committed=true rolledBack=false", tx.committed, tx.rolledBack)
-		}
-		if len(tx.execSQLs) != 1 || tx.execSQLs[0] != setTenantConfigSQL {
-			t.Fatalf("execSQLs = %v, want [%q]", tx.execSQLs, setTenantConfigSQL)
-		}
-		if len(tx.execArgs[0]) != 1 || tx.execArgs[0][0] != "uid-alpha" {
-			t.Errorf("execArgs = %v, want [uid-alpha]", tx.execArgs[0])
-		}
-	})
-
-	t.Run("savepoint mode rolls back read-only savepoint to clear SET LOCAL", func(t *testing.T) {
-		backend := &fakeBackend{isSavepoint: true}
-		repo := newActivityRepositoryWithBackend(backend)
-
-		if err := repo.withTenantTx(context.Background(), "uid-alpha", func(_ context.Context, _ DBQuerier) error {
-			return nil
-		}); err != nil {
-			t.Fatalf("withTenantTx: %v", err)
-		}
-		tx := backend.txs[0]
-		if tx.committed || !tx.rolledBack {
-			t.Errorf("savepoint committed=%v rolledBack=%v, want committed=false rolledBack=true", tx.committed, tx.rolledBack)
-		}
-	})
-}
-
-func TestWithTenantTx_ErrorPaths(t *testing.T) {
-	t.Run("begin error propagates cleanly", func(t *testing.T) {
-		want := errors.New("pool exhausted")
-		repo := newActivityRepositoryWithBackend(&fakeBackend{beginErr: want})
-
-		err := repo.withTenantTx(context.Background(), "uid-alpha", func(_ context.Context, _ DBQuerier) error {
-			t.Fatal("fn must not run when begin fails")
-			return nil
-		})
-		if !errors.Is(err, want) {
-			t.Fatalf("err = %v, want wrapped %v", err, want)
-		}
-	})
-
-	t.Run("set_config error rolls back and skips query", func(t *testing.T) {
-		want := errors.New("set_config failed")
 		backend := &fakeBackend{
-			execFn: func(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
-				return pgconn.CommandTag{}, want
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
+				return nil, wantErr
 			},
 		}
 		repo := newActivityRepositoryWithBackend(backend)
+		repo.logger = logger
 
-		err := repo.withTenantTx(context.Background(), "uid-alpha", func(_ context.Context, _ DBQuerier) error {
-			t.Fatal("fn must not run when set_config fails")
+		err := repo.queryTenantRows(context.Background(), "uid-secret-alpha", "test_rls", "SELECT 1", nil, func(_ rowScanner) error {
 			return nil
 		})
-		if !errors.Is(err, want) {
-			t.Fatalf("err = %v, want wrapped %v", err, want)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
-		tx := backend.txs[0]
-		if !tx.rolledBack || tx.committed {
-			t.Errorf("rolledBack=%v committed=%v, want rolledBack=true committed=false", tx.rolledBack, tx.committed)
+		if strings.Contains(buf.String(), "uid-secret-alpha") {
+			t.Errorf("42501 log leaked tenant ID: %s", buf.String())
+		}
+		records := decodeRecords(t, buf)
+		if len(records) != 1 {
+			t.Fatalf("expected 1 log record, got %d", len(records))
+		}
+		rec := records[0]
+		if rec["pg_code"] != "42501" || rec["table_name"] != "deleted_activities" || rec["operation"] != "test_rls" {
+			t.Errorf("unexpected 42501 log fields: %+v", rec)
 		}
 	})
 
-	t.Run("query error rolls back including 42501 RLS error", func(t *testing.T) {
-		want := &pgconn.PgError{Code: pgErrInsufficientPrivilege, Message: "permission denied"}
-		backend := &fakeBackend{}
-		repo := newActivityRepositoryWithBackend(backend)
-
-		err := repo.withTenantTx(context.Background(), "uid-alpha", func(_ context.Context, _ DBQuerier) error {
-			return want
-		})
-		if !errors.Is(err, want) {
-			t.Fatalf("err = %v, want %v", err, want)
-		}
-		tx := backend.txs[0]
-		if !tx.rolledBack || tx.committed {
-			t.Errorf("rolledBack=%v committed=%v, want rolledBack=true committed=false", tx.rolledBack, tx.committed)
-		}
-	})
-
-	t.Run("commit error triggers rollback cleanup", func(t *testing.T) {
-		want := errors.New("commit failed")
-		backend := &fakeBackend{commitErr: want}
-		repo := newActivityRepositoryWithBackend(backend)
-
-		err := repo.withTenantTx(context.Background(), "uid-alpha", func(_ context.Context, _ DBQuerier) error {
-			return nil
-		})
-		if !errors.Is(err, want) {
-			t.Fatalf("err = %v, want wrapped %v", err, want)
-		}
-		tx := backend.txs[0]
-		if !tx.rolledBack || tx.committed {
-			t.Errorf("rolledBack=%v committed=%v, want rolledBack=true committed=false", tx.rolledBack, tx.committed)
+	t.Run("Ping propagates backend error", func(t *testing.T) {
+		want := errors.New("connection refused")
+		repo := newActivityRepositoryWithBackend(&fakeBackend{pingErr: want})
+		if err := repo.Ping(context.Background()); !errors.Is(err, want) {
+			t.Fatalf("Ping() = %v, want wrapped %v", err, want)
 		}
 	})
 }
 
-func TestWithTenantTx_CancelAndPanicCleanup(t *testing.T) {
-	t.Run("canceled context rolls back using non-canceled cleanup context", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		backend := &fakeBackend{}
-		repo := newActivityRepositoryWithBackend(backend)
-
-		err := repo.withTenantTx(ctx, "uid-alpha", func(_ context.Context, _ DBQuerier) error {
-			cancel()
-			return ctx.Err()
-		})
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
-		}
-		tx := backend.txs[0]
-		if !tx.rolledBack {
-			t.Fatal("expected rollback on canceled context")
-		}
-		if tx.rollbackCtxErr != nil {
-			t.Errorf("rollback context must be live (not already canceled), got err=%v", tx.rollbackCtxErr)
-		}
-	})
-
-	t.Run("panic inside fn rolls back before re-panicking", func(t *testing.T) {
-		backend := &fakeBackend{}
-		repo := newActivityRepositoryWithBackend(backend)
-
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			if err := repo.withTenantTx(context.Background(), "uid-alpha", func(_ context.Context, _ DBQuerier) error {
-				//nolint:forbidigo // intentional panic to verify deferred rollback during stack unwinding
-				panic("unexpected bug")
-			}); err != nil {
-				t.Errorf("unexpected error before panic: %v", err)
-			}
-		}()
-		if recovered != "unexpected bug" {
-			t.Fatalf("recovered = %v, want %q", recovered, "unexpected bug")
-		}
-		if len(backend.txs) != 1 || !backend.txs[0].rolledBack || backend.txs[0].committed {
-			t.Errorf("expected single rolled-back tx after panic, got %+v", backend.txs)
-		}
-	})
-}
-
-// TestAllRepositoryMethods_SetTenantContext proves every read method on
-// ActivityRepository routes through withTenantTx and sets app.current_user_id
-// locally with the exact caller-supplied userID.
-func TestAllRepositoryMethods_SetTenantContext(t *testing.T) {
+// TestAllRepositoryMethods_RouteThroughTenantSeam proves every read method on
+// ActivityRepository routes through queryTenantRows with the exact caller
+// userID and a non-empty SQL query.
+func TestAllRepositoryMethods_RouteThroughTenantSeam(t *testing.T) {
 	const uid = "uid-tenant-seam-check"
 
 	cases := []struct {
@@ -320,35 +251,21 @@ func TestAllRepositoryMethods_SetTenantContext(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			backend := &fakeBackend{
-				queryRowFn: func(_ context.Context, _ string, _ ...any) pgx.Row {
-					return &fakeRow{scanFn: func(dest ...any) error {
-						// GetActivityByID treats ErrNoRows as clean not-found;
-						// single-value scans (tile/count) succeed with zero value.
-						if len(dest) > 1 {
-							return pgx.ErrNoRows
-						}
-						return nil
-					}}
-				},
-			}
+			backend := &fakeBackend{}
 			repo := newActivityRepositoryWithBackend(backend)
 
 			if err := tc.call(repo); err != nil {
 				t.Fatalf("%s returned unexpected error: %v", tc.name, err)
 			}
-			if len(backend.txs) != 1 {
-				t.Fatalf("%s opened %d transactions, want 1", tc.name, len(backend.txs))
+			if len(backend.calls) != 1 {
+				t.Fatalf("%s made %d tenant backend calls, want 1", tc.name, len(backend.calls))
 			}
-			tx := backend.txs[0]
-			if !tx.committed {
-				t.Errorf("%s did not commit its tenant transaction", tc.name)
+			call := backend.calls[0]
+			if call.userID != uid {
+				t.Errorf("%s userID = %q, want %q", tc.name, call.userID, uid)
 			}
-			if len(tx.execSQLs) != 1 || tx.execSQLs[0] != setTenantConfigSQL {
-				t.Errorf("%s execSQLs = %v, want [%q]", tc.name, tx.execSQLs, setTenantConfigSQL)
-			}
-			if len(tx.execArgs) != 1 || len(tx.execArgs[0]) != 1 || tx.execArgs[0][0] != uid {
-				t.Errorf("%s set_config args = %v, want [%q]", tc.name, tx.execArgs, uid)
+			if strings.TrimSpace(call.sql) == "" {
+				t.Errorf("%s sent empty SQL", tc.name)
 			}
 		})
 	}
