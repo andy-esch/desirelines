@@ -1268,7 +1268,7 @@ resource "google_monitoring_alert_policy" "guarded_rows_waiting" {
       **Runbook**: docs/runbooks/guarded-activity-rows.md
 
       **HIGH**: The guarded analytics job hasn't written one or more activity
-      rows. After about ten failed runs, a row moves to the dead-letter queue.
+      rows. A row rejected after 10 hours moves to the dead-letter queue.
 
       **Action**: Check that the job is scheduled and running, then read its
       logs for `Holding guarded analytics deliveries`.
@@ -1318,8 +1318,8 @@ resource "google_monitoring_alert_policy" "dlq_activity_rows_guarded" {
     content = <<-EOT
       **Runbook**: docs/runbooks/guarded-activity-rows.md
 
-      **CRITICAL**: One or more activity rows failed about ten guarded writer
-      runs. They stay in the dead-letter queue for 14 days, then are lost.
+      **CRITICAL**: The guarded writer still rejected one or more activity rows
+      after 10 hours. They stay in the dead-letter queue for 14 days, then are lost.
 
       **Action**: Find the reason in the job's logs, fix it, then replay with
       `just dlq-replay activity-rows-guarded <env>`.
