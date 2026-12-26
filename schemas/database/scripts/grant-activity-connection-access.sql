@@ -72,9 +72,27 @@ BEGIN
 
         FOREACH data_table IN ARRAY ARRAY[
             'activities', 'activity_external_ids', 'activity_routes',
-            'activity_regions', 'activity_deletion_fences', 'deleted_activities'
+            'activity_regions'
         ] LOOP
             IF NOT has_table_privilege(checked.login, 'desirelines.' || data_table, 'SELECT')
+               OR has_table_privilege(checked.login, 'desirelines.' || data_table, 'INSERT')
+                   <> checked.can_write
+               OR has_table_privilege(checked.login, 'desirelines.' || data_table, 'UPDATE')
+                   <> checked.can_write
+               OR has_table_privilege(checked.login, 'desirelines.' || data_table, 'DELETE')
+                   <> checked.can_write
+            THEN
+                RAISE EXCEPTION 'login % has unexpected access to %', checked.login, data_table;
+            END IF;
+        END LOOP;
+
+        -- Deletion fences and historical tombstones are write-pipeline tables;
+        -- V0024 revokes SELECT from desirelines_ro_grp so read-only logins cannot reach them.
+        FOREACH data_table IN ARRAY ARRAY[
+            'activity_deletion_fences', 'deleted_activities'
+        ] LOOP
+            IF has_table_privilege(checked.login, 'desirelines.' || data_table, 'SELECT')
+                   <> checked.can_write
                OR has_table_privilege(checked.login, 'desirelines.' || data_table, 'INSERT')
                    <> checked.can_write
                OR has_table_privilege(checked.login, 'desirelines.' || data_table, 'UPDATE')

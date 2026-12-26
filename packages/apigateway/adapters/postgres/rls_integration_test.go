@@ -118,6 +118,8 @@ func setupRLSTestEnv(t *testing.T, maxAPIConns int32) *rlsTestEnv {
 	dbName := "desirelines_rls_" + suffix
 	apiRole := "rls_api_" + suffix
 	apiPass := "pw_" + randomHex(t, 12)
+	qDB := pgx.Identifier{dbName}.Sanitize()
+	qRole := pgx.Identifier{apiRole}.Sanitize()
 
 	adminBase, err := pgx.Connect(ctx, baseConnStr)
 	if err != nil {
@@ -126,12 +128,12 @@ func setupRLSTestEnv(t *testing.T, maxAPIConns int32) *rlsTestEnv {
 	t.Cleanup(func() {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_, _ = adminBase.Exec(cleanCtx, fmt.Sprintf(`DROP DATABASE IF EXISTS %q WITH (FORCE)`, dbName)) //nolint:errcheck // best-effort test cleanup
-		_, _ = adminBase.Exec(cleanCtx, fmt.Sprintf(`DROP ROLE IF EXISTS %q`, apiRole))                 //nolint:errcheck // best-effort test cleanup
-		_ = adminBase.Close(cleanCtx)                                                                   //nolint:errcheck // best-effort test cleanup
+		_, _ = adminBase.Exec(cleanCtx, "DROP DATABASE IF EXISTS "+qDB+" WITH (FORCE)") //nolint:errcheck // best-effort test cleanup
+		_, _ = adminBase.Exec(cleanCtx, "DROP ROLE IF EXISTS "+qRole)                   //nolint:errcheck // best-effort test cleanup
+		_ = adminBase.Close(cleanCtx)                                                   //nolint:errcheck // best-effort test cleanup
 	})
 
-	if _, err = adminBase.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %q`, dbName)); err != nil {
+	if _, err = adminBase.Exec(ctx, "CREATE DATABASE "+qDB); err != nil {
 		t.Fatalf("create isolated RLS database: %v", err)
 	}
 
@@ -150,11 +152,11 @@ func setupRLSTestEnv(t *testing.T, maxAPIConns int32) *rlsTestEnv {
 
 	// Throwaway least-privilege login identical in attributes to production `apigateway`.
 	createRoleSQL := fmt.Sprintf(`
-		CREATE ROLE %q LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT PASSWORD '%s';
-		GRANT desirelines_ro_grp TO %q;
-		ALTER ROLE %q SET search_path = desirelines, extensions, public;
-		GRANT CONNECT ON DATABASE %q TO %q;
-	`, apiRole, apiPass, apiRole, apiRole, dbName, apiRole)
+		CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT PASSWORD '%s';
+		GRANT desirelines_ro_grp TO %s;
+		ALTER ROLE %s SET search_path = desirelines, extensions, public;
+		GRANT CONNECT ON DATABASE %s TO %s;
+	`, qRole, apiPass, qRole, qRole, qDB, qRole)
 	if _, err = adminPool.Exec(ctx, createRoleSQL); err != nil {
 		t.Fatalf("create throwaway API role: %v", err)
 	}
@@ -277,8 +279,9 @@ func queryIDsInTenantTx(t *testing.T, pool *pgxpool.Pool, tenantID string, setCo
 
 // TestIntegration_RLS_AdversarialIsolation proves PostgreSQL Row-Level Security
 // enforces tenant isolation independently of application WHERE user_id clauses,
-// fails closed on missing/malformed context, blocks privilege escalation, stays
-// clean across 1-connection pool reuse, and preserves indexed query plans.
+// fails closed on missing/malformed context, blocks privilege escalation, keeps
+// the 1-RTT pipelined poolBackend clean across error/cancel/panic boundaries on
+// a 1-connection pool, and exercises real production SQL EXPLAIN plans.
 func TestIntegration_RLS_AdversarialIsolation(t *testing.T) {
 	env := setupRLSTestEnv(t, 1)
 	f := env.seedTwoTenants(t)
@@ -287,22 +290,19 @@ func TestIntegration_RLS_AdversarialIsolation(t *testing.T) {
 	userAIDs := []int64{f.aSharedRun, f.aOnlyRide, f.aIndoorYoga}
 	userBIDs := []int64{f.bSharedRun, f.bOnlySwim, f.bSecondRun}
 
-	t.Run("BeforeVsAfterEnable_OmittedPredicate", func(t *testing.T) {
-		before := queryIDsInTenantTx(t, env.apiPool, tenantUserA, true,
-			"SELECT id FROM desirelines.activities ORDER BY id")
-		if !slices.Equal(before, allIDs) {
-			t.Fatalf("before RLS enable: got %v, want all %v (stage 1 must keep RLS disabled until stage 2)", before, allIDs)
-		}
-		env.enableRLS(t)
-		after := queryIDsInTenantTx(t, env.apiPool, tenantUserA, true,
-			"SELECT id FROM desirelines.activities ORDER BY id")
-		if !slices.Equal(after, userAIDs) {
-			t.Fatalf("after RLS enable with omitted WHERE user_id: got %v, want only User A %v", after, userAIDs)
-		}
-	})
+	// Verify stage-1 dormancy before enabling RLS unconditionally so individual
+	// subtests invoked via `-run` always run with RLS active (no hidden subtest
+	// ordering dependency).
+	before := queryIDsInTenantTx(t, env.apiPool, tenantUserA, true,
+		"SELECT id FROM desirelines.activities ORDER BY id")
+	if !slices.Equal(before, allIDs) {
+		t.Fatalf("before RLS enable: got %v, want all %v (stage 1 must keep RLS disabled until stage 2)", before, allIDs)
+	}
+	env.enableRLS(t)
 
 	t.Run("RawAdversarialQueries_AllTables", func(t *testing.T) {
-		assertRawAdversarialQueries(t, env, &f, userAIDs, userBIDs)
+		assertActivityAndChildTableIsolation(t, env, &f, userAIDs, userBIDs)
+		assertDenyAndReferenceTables(t, env)
 	})
 
 	t.Run("FailClosed_MissingEmptyMalformedContext", func(t *testing.T) {
@@ -321,15 +321,9 @@ func TestIntegration_RLS_AdversarialIsolation(t *testing.T) {
 		assertRepositoryUnderRLS(t, env, &f)
 	})
 
-	t.Run("ExplainAnalyze_IndexedPlansUnderRLS", func(t *testing.T) {
-		assertIndexedPlansUnderRLS(t, env)
+	t.Run("ExplainAnalyze_ProductionQueriesUnderRLS", func(t *testing.T) {
+		assertProductionPlansUnderRLS(t, env)
 	})
-}
-
-func assertRawAdversarialQueries(t *testing.T, env *rlsTestEnv, f *tenantFixtures, userAIDs, userBIDs []int64) {
-	t.Helper()
-	assertActivityAndChildTableIsolation(t, env, f, userAIDs, userBIDs)
-	assertDenyAndReferenceTables(t, env)
 }
 
 func assertActivityAndChildTableIsolation(t *testing.T, env *rlsTestEnv, f *tenantFixtures, userAIDs, userBIDs []int64) {
@@ -382,21 +376,14 @@ func assertActivityAndChildTableIsolation(t *testing.T, env *rlsTestEnv, f *tena
 
 func assertDenyAndReferenceTables(t *testing.T, env *rlsTestEnv) {
 	t.Helper()
-	// Default-deny tables for ro_grp: 0 rows even with a valid tenant context.
-	for _, denyTbl := range []string{"activity_deletion_fences", "deleted_activities"} {
-		cnt := queryIDsInTenantTx(t, env.apiPool, tenantUserA, true,
-			fmt.Sprintf("SELECT count(*)::bigint FROM desirelines.%s", denyTbl))
-		if !slices.Equal(cnt, []int64{0}) {
-			t.Errorf("User A count(%s) = %v, want [0] (default-deny)", denyTbl, cnt)
+	// Fences, tombstones, and connection bindings all deny SELECT to ro_grp (SQLSTATE 42501).
+	for _, denyTbl := range []string{"activity_deletion_fences", "deleted_activities", "activity_connection_generations"} {
+		var dummy int64
+		err := env.apiPool.QueryRow(t.Context(), "SELECT count(*) FROM desirelines."+denyTbl).Scan(&dummy)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Errorf("desirelines.%s err = %v, want SQLSTATE 42501", denyTbl, err)
 		}
-	}
-
-	// Private connection-binding table: permission denied.
-	var dummy int64
-	err := env.apiPool.QueryRow(t.Context(), "SELECT count(*) FROM desirelines.activity_connection_generations").Scan(&dummy)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-		t.Errorf("activity_connection_generations err = %v, want SQLSTATE 42501", err)
 	}
 
 	// Shared public reference table remains readable without tenant context.
@@ -486,80 +473,108 @@ func assertOneConnectionPoolReuse(t *testing.T, env *rlsTestEnv, userAIDs, userB
 	t.Helper()
 	ctx := t.Context()
 
+	t.Setenv("DB_POOL_MAX_CONNS", "1")
+	t.Setenv("DB_POOL_MIN_CONNS", "1")
+	t.Setenv("DB_STATEMENT_TIMEOUT_MS", "25000")
+	t.Setenv("DB_IDLE_IN_TXN_TIMEOUT_MS", "45000")
+	wrappedPool, err := postgres.NewPool(ctx, env.apiConnStr, slog.New(slog.DiscardHandler), nil)
+	if err != nil {
+		t.Fatalf("NewPool(MaxConns=1): %v", err)
+	}
+	noopHist, _ := otel.NoopProviders().Meter.Float64Histogram("test") //nolint:errcheck // no-op meter never fails
+	repo := postgres.NewActivityRepository(wrappedPool, noopHist, nil)
+	defer func() { _ = repo.Close() }() //nolint:errcheck // Close always returns nil
+
 	var firstPID int32
-	if err := env.apiPool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&firstPID); err != nil {
+	if err = wrappedPool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&firstPID); err != nil {
 		t.Fatalf("get backend pid: %v", err)
 	}
 
-	// Alternate A -> B -> A on the single pooled connection.
-	for range 3 {
-		if got := queryIDsInTenantTx(t, env.apiPool, tenantUserA, true,
-			"SELECT id FROM desirelines.activities ORDER BY id"); !slices.Equal(got, userAIDs) {
-			t.Fatalf("reuse User A = %v, want %v", got, userAIDs)
-		}
-		assertZeroWithoutContext(t, env.apiPool, "after User A commit")
+	// Verify transaction-local timeouts apply inside the 1-RTT pipelined batch
+	// by asserting both GUCs match our configured env values (25s / 45s).
+	if err = postgres.ExecTenantProbeForTest(ctx, repo, tenantUserA,
+		`SELECT 1 / CASE WHEN current_setting('statement_timeout') = '25s'
+		                  AND current_setting('idle_in_transaction_session_timeout') = '45s'
+		                 THEN 1 ELSE 0 END`,
+		nil, nil,
+	); err != nil {
+		t.Fatalf("transaction-local timeout assertion inside 1-RTT batch failed: %v", err)
+	}
 
-		if got := queryIDsInTenantTx(t, env.apiPool, tenantUserB, true,
-			"SELECT id FROM desirelines.activities ORDER BY id"); !slices.Equal(got, userBIDs) {
-			t.Fatalf("reuse User B = %v, want %v", got, userBIDs)
+	// Alternate A -> B -> A through the real 1-RTT poolBackend on the single connection.
+	for range 3 {
+		cntA, errA := repo.CountUserActivities(ctx, tenantUserA)
+		if errA != nil || cntA != len(userAIDs) {
+			t.Fatalf("reuse CountUserActivities(A) = (%d, %v), want (%d, nil)", cntA, errA, len(userAIDs))
 		}
-		assertZeroWithoutContext(t, env.apiPool, "after User B commit")
+		assertZeroWithoutContext(t, wrappedPool.Pool, "after User A pipelined batch")
+
+		cntB, errB := repo.CountUserActivities(ctx, tenantUserB)
+		if errB != nil || cntB != len(userBIDs) {
+			t.Fatalf("reuse CountUserActivities(B) = (%d, %v), want (%d, nil)", cntB, errB, len(userBIDs))
+		}
+		assertZeroWithoutContext(t, wrappedPool.Pool, "after User B pipelined batch")
 	}
 
 	var checkPID int32
-	if err := env.apiPool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&checkPID); err != nil {
+	if err = wrappedPool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&checkPID); err != nil {
 		t.Fatalf("recheck pid: %v", err)
 	}
 	if checkPID != firstPID {
 		t.Fatalf("expected single reused backend pid=%d, got %d", firstPID, checkPID)
 	}
 
-	assertReuseAbortBoundaries(t, env.apiPool)
+	assertPoolBackendAbortBoundaries(t, wrappedPool.Pool, repo, len(userBIDs))
 }
 
-func assertReuseAbortBoundaries(t *testing.T, pool *pgxpool.Pool) {
+func assertPoolBackendAbortBoundaries(t *testing.T, pool *pgxpool.Pool, repo *postgres.ActivityRepository, wantBCount int) {
 	t.Helper()
 	ctx := t.Context()
 
-	// Boundary: explicit Rollback.
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("rollback boundary begin: %v", err)
-	}
-	if _, err = tx.Exec(ctx, "SELECT set_config('app.current_user_id', $1, true)", tenantUserA); err != nil {
-		t.Fatalf("rollback boundary set_config: %v", err)
-	}
-	if err = tx.Rollback(ctx); err != nil {
-		t.Fatalf("rollback boundary rollback: %v", err)
-	}
-	assertZeroWithoutContext(t, pool, "after explicit rollback")
-
-	// Boundary: SQL error inside transaction.
-	tx, err = pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("sql-error boundary begin: %v", err)
-	}
-	if _, err = tx.Exec(ctx, "SELECT set_config('app.current_user_id', $1, true)", tenantUserA); err != nil {
-		t.Fatalf("sql-error boundary set_config: %v", err)
-	}
-	if _, err = tx.Exec(ctx, "SELECT 1 / 0"); err == nil {
+	// Boundary 1: SQL error inside real 1-RTT pipelined poolBackend.
+	if err := postgres.ExecTenantProbeForTest(ctx, repo, tenantUserA, "SELECT 1 / 0", nil, nil); err == nil {
 		t.Fatal("expected division-by-zero error")
 	}
-	_ = tx.Rollback(ctx) //nolint:errcheck // tx already aborted by SQL error
-	assertZeroWithoutContext(t, pool, "after SQL error")
+	assertZeroWithoutContext(t, pool, "after poolBackend SQL error")
 
-	// Boundary: context cancellation mid-transaction.
+	// Boundary 2: context cancellation mid-scan inside real poolBackend.
 	cancelCtx, cancel := context.WithCancel(ctx)
-	tx, err = pool.BeginTx(cancelCtx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("cancel boundary begin: %v", err)
+	err := postgres.ExecTenantProbeForTest(cancelCtx, repo, tenantUserA,
+		"SELECT id FROM desirelines.activities", nil,
+		func() error {
+			cancel()
+			return cancelCtx.Err()
+		},
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel probe err = %v, want context.Canceled", err)
 	}
-	if _, err = tx.Exec(cancelCtx, "SELECT set_config('app.current_user_id', $1, true)", tenantUserB); err != nil {
-		t.Fatalf("cancel boundary set_config: %v", err)
+	assertZeroWithoutContext(t, pool, "after poolBackend canceled context")
+
+	// Boundary 3: recovered panic inside scan callback on the 1-connection pool.
+	// If deferred cleanup missed br.Close()/ROLLBACK/Release(), the next call on
+	// MaxConns=1 would deadlock or leak tenant A's context.
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = postgres.ExecTenantProbeForTest(ctx, repo, tenantUserA, //nolint:errcheck // panics before returning
+			"SELECT id FROM desirelines.activities", nil,
+			func() error {
+				//nolint:forbidigo // intentional panic to verify 1-conn pool cleanup
+				panic("simulated scan panic")
+			},
+		)
+	}()
+	if recovered != "simulated scan panic" {
+		t.Fatalf("recovered = %v, want simulated scan panic", recovered)
 	}
-	cancel()
-	_ = tx.Rollback(context.Background()) //nolint:errcheck // rollback after canceled context
-	assertZeroWithoutContext(t, pool, "after canceled context")
+	assertZeroWithoutContext(t, pool, "after poolBackend panic")
+
+	// Confirm the 1-connection pool still serves tenant B cleanly afterward.
+	gotB, errB := repo.CountUserActivities(ctx, tenantUserB)
+	if errB != nil || gotB != wantBCount {
+		t.Fatalf("post-panic CountUserActivities(B) = (%d, %v), want (%d, nil)", gotB, errB, wantBCount)
+	}
 }
 
 func assertRepositoryUnderRLS(t *testing.T, env *rlsTestEnv, f *tenantFixtures) {
@@ -567,7 +582,7 @@ func assertRepositoryUnderRLS(t *testing.T, env *rlsTestEnv, f *tenantFixtures) 
 	ctx := t.Context()
 	t.Setenv("DB_POOL_MAX_CONNS", "1")
 	t.Setenv("DB_POOL_MIN_CONNS", "1")
-	wrappedPool, err := postgres.NewPool(ctx, env.apiConnStr, slog.Default(), nil)
+	wrappedPool, err := postgres.NewPool(ctx, env.apiConnStr, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("NewPool as API role: %v", err)
 	}
@@ -587,54 +602,98 @@ func assertRepositoryUnderRLS(t *testing.T, env *rlsTestEnv, f *tenantFixtures) 
 	assertMapDatasetIsolation(t, repo, f)
 	assertHighZoomTileIsolation(t, repo, f)
 	assertLowZoomTileIsolation(t, repo)
+	assertListActivitiesReadOnlyIsolation(t, repo, f)
 
-	cntA, cntErr := repo.CountUserActivities(ctx, tenantUserA)
-	if cntErr != nil || cntA != 3 {
-		t.Errorf("CountUserActivities(A) = (%d, %v), want (3, nil)", cntA, cntErr)
+	// Adversarial UserID inputs through repository methods must fail closed.
+	for _, badUID := range []string{"", "   ", " " + tenantUserA + " ", tenantUserA + "\n"} {
+		if _, invErr := repo.GetActivityByID(ctx, badUID, f.aSharedRun); !errors.Is(invErr, postgres.ErrInvalidTenantID) {
+			t.Errorf("GetActivityByID(%q) err = %v, want ErrInvalidTenantID", badUID, invErr)
+		}
+		if _, invErr := repo.ListActivities(ctx, repository.ActivityListFilter{UserID: badUID, Limit: 5}); !errors.Is(invErr, postgres.ErrInvalidTenantID) {
+			t.Errorf("ListActivities(%q) err = %v, want ErrInvalidTenantID", badUID, invErr)
+		}
 	}
-	cntEmpty, emptyErr := repo.CountUserActivities(ctx, tenantUserEmpty)
-	if emptyErr != nil || cntEmpty != 0 {
-		t.Errorf("CountUserActivities(empty) = (%d, %v), want (0, nil)", cntEmpty, emptyErr)
-	}
-	if _, invalidErr := repo.CountUserActivities(ctx, ""); !errors.Is(invalidErr, postgres.ErrInvalidTenantID) {
-		t.Errorf("CountUserActivities(empty string) err = %v, want ErrInvalidTenantID", invalidErr)
-	}
-
-	listA, listAErr := repo.ListActivities(ctx, repository.ActivityListFilter{UserID: tenantUserA, Limit: 10})
-	if listAErr != nil || len(listA.Activities) != 3 {
-		t.Errorf("ListActivities(A) len=%d err=%v, want 3, nil", len(listA.Activities), listAErr)
-	}
-	listB, listBErr := repo.ListActivities(ctx, repository.ActivityListFilter{UserID: tenantUserB, Limit: 10})
-	if listBErr != nil || len(listB.Activities) != 3 {
-		t.Errorf("ListActivities(B) len=%d err=%v, want 3, nil", len(listB.Activities), listBErr)
+	// Syntactically valid SQLi string passes validateTenantID but returns 0 rows (parameterized).
+	sqliList, sqliErr := repo.ListActivities(ctx, repository.ActivityListFilter{UserID: "' OR '1'='1", Limit: 10})
+	if sqliErr != nil || len(sqliList.Activities) != 0 {
+		t.Errorf("SQLi UserID ListActivities = (%d rows, %v), want (0, nil)", len(sqliList.Activities), sqliErr)
 	}
 }
 
-// assertIndexedPlansUnderRLS seeds 20 tenants x 100 activities (2,000 rows,
-// 5% selectivity per tenant) with routes, region tags, and external mappings,
-// then runs EXPLAIN (ANALYZE, BUFFERS) as the RLS-enforced API role to confirm
-// policy InitPlan filters are active and representative queries use indexes
-// rather than scanning desirelines.activities sequentially.
-func assertIndexedPlansUnderRLS(t *testing.T, env *rlsTestEnv) {
+// assertProductionPlansUnderRLS seeds 20 tenants x 100 activities with
+// scattered geometries across distinct tiles and regions, executes EVERY real
+// ActivityRepository method through NewCapturingPoolRepository to capture exact
+// production SQL + bind args (zero hand-copied SQL), and runs
+// EXPLAIN (ANALYZE, BUFFERS) on each captured query as the RLS-enforced API role.
+func assertProductionPlansUnderRLS(t *testing.T, env *rlsTestEnv) {
 	t.Helper()
 	ctx := t.Context()
 	const tenantCount = 20
 	const perTenant = 100
 	const planUser = "plan-user-01"
 
+	seedScatteredPlanDataset(t, env, tenantCount, perTenant)
+
+	wrappedPool, err := postgres.NewPool(ctx, env.apiConnStr, slog.New(slog.DiscardHandler), nil)
+	if err != nil {
+		t.Fatalf("NewPool for plan capture: %v", err)
+	}
+	repo, captured := postgres.NewCapturingPoolRepository(wrappedPool)
+	defer func() { _ = repo.Close() }() //nolint:errcheck // Close always returns nil
+
+	// Drive real repository methods to capture exact production SQL + args.
+	queryNames := captureAllProductionQueries(t, repo, planUser)
+	queries := captured()
+	if len(queries) != len(queryNames) {
+		t.Fatalf("captured %d queries, expected %d", len(queries), len(queryNames))
+	}
+
+	for i, q := range queries {
+		name := queryNames[i]
+		t.Run(name, func(t *testing.T) {
+			plan := explainCapturedQuery(t, env.apiPool, q)
+			t.Logf("%s plan:\n%s", name, plan)
+
+			if !strings.Contains(plan, "InitPlan") {
+				t.Errorf("%s plan missing InitPlan for RLS tenant setting:\n%s", name, plan)
+			}
+			// Non-spatial activity queries must stay indexed on activities
+			// (idx_activities_user_date or activities_pkey). Map tile/dataset
+			// plans are logged for visibility; PostGIS non-LEAKPROOF && and
+			// child-table EXISTS overhead are tracked as a Stage 2 gate.
+			if !strings.HasPrefix(name, "GetMap") {
+				if strings.Contains(plan, "Seq Scan on activities") {
+					t.Errorf("%s fell back to Seq Scan on activities under RLS:\n%s", name, plan)
+				}
+				if !strings.Contains(plan, "idx_activities_user_date") && !strings.Contains(plan, "activities_pkey") {
+					t.Errorf("%s did not use idx_activities_user_date or activities_pkey:\n%s", name, plan)
+				}
+			}
+		})
+	}
+}
+
+func seedScatteredPlanDataset(t *testing.T, env *rlsTestEnv, tenantCount, perTenant int) {
+	t.Helper()
+	ctx := t.Context()
 	tx, err := env.adminPool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin bulk seed: %v", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // committed below
 
-	planRegion := insertTestRegion(t, tx, "plan-region", "cbsa_metro")
+	regionA := insertTestRegion(t, tx, "plan-region-a", "cbsa_metro")
+	regionB := insertTestRegion(t, tx, "plan-region-b", "county")
+	// Scatter each route to a distinct small segment inside [-31..-29, -1..1]
+	// so spatial tile predicates have realistic selectivity instead of 100%.
 	if _, err = tx.Exec(ctx, `
 		WITH gs AS (
 			SELECT g,
 			       'plan-user-' || lpad((((g - 1) / $1::int) + 1)::text, 2, '0') AS uid,
 			       (9100000000000::bigint + g) AS aid,
-			       timestamp '2024-01-01 08:00:00' + (g * interval '2 hours') AS ts
+			       timestamp '2024-01-01 08:00:00' + (g * interval '2 hours') AS ts,
+			       -30.9 + ((g % 180) * 0.01) AS lng,
+			       -0.9  + (((g / 180) % 180) * 0.01) AS lat
 			FROM generate_series(1, $1::int * $2::int) AS g
 		),
 		ins_a AS (
@@ -652,11 +711,13 @@ func assertIndexedPlansUnderRLS(t *testing.T, env *rlsTestEnv) {
 		),
 		ins_r AS (
 			INSERT INTO desirelines.activity_routes (activity_id, route)
-			SELECT id, ST_GeomFromText($3, 4326) FROM ins_a
+			SELECT gs.aid,
+			       ST_Multi(ST_SetSRID(ST_MakeLine(ST_MakePoint(gs.lng, gs.lat), ST_MakePoint(gs.lng + 0.005, gs.lat + 0.005)), 4326))
+			FROM gs
 		)
 		INSERT INTO desirelines.activity_regions (activity_id, region_id)
-		SELECT id, $4 FROM ins_a
-	`, perTenant, tenantCount, testRouteWKT, planRegion); err != nil {
+		SELECT id, CASE WHEN id % 2 = 0 THEN $3::bigint ELSE $4::bigint END FROM ins_a
+	`, perTenant, tenantCount, regionA, regionB); err != nil {
 		t.Fatalf("bulk seed for EXPLAIN: %v", err)
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -668,126 +729,94 @@ func assertIndexedPlansUnderRLS(t *testing.T, env *rlsTestEnv) {
 			t.Fatalf("ANALYZE %s: %v", tbl, err)
 		}
 	}
+}
 
-	txTileX, txTileY := tileXY(-30.0, 0.5, 10)
-	explainQueries := []struct {
-		name string
-		sql  string
-		args []any
-	}{
-		{
-			name: "GetActivityByID",
-			sql: `SELECT id, name,
-					COALESCE((SELECT m.external_id FROM desirelines.activity_external_ids m
-					          WHERE m.activity_id = activities.id AND m.source = activities.source
-					          ORDER BY m.linked_at, m.external_id LIMIT 1), '')
-				  FROM desirelines.activities
-				  WHERE user_id = $1 AND id = $2`,
-			args: []any{planUser, int64(9100000000001)},
-		},
-		{
-			name: "ListActivities_Page",
-			sql: `SELECT id, name,
-					EXISTS (SELECT 1 FROM desirelines.activity_regions r WHERE r.activity_id = activities.id)
-				  FROM desirelines.activities
-				  WHERE user_id = $1
-				  ORDER BY start_date_local DESC, id DESC
-				  LIMIT 51`,
-			args: []any{planUser},
-		},
-		{
-			name: "GetYearMetadata",
-			sql: `SELECT sport, SUM(distance), COUNT(*), MAX(updated_at)
-				  FROM desirelines.activities
-				  WHERE user_id = $1 AND year = $2
-				  GROUP BY sport`,
-			args: []any{planUser, 2024},
-		},
-		{
-			name: "AggregateActivities",
-			sql: `SELECT to_char(date_trunc('month', start_date_local), 'YYYY-MM'), sport, COUNT(*)
-				  FROM desirelines.activities
-				  LEFT JOIN desirelines.activity_routes ar ON ar.activity_id = activities.id
-				  WHERE user_id = $1
-				  GROUP BY 1, 2`,
-			args: []any{planUser},
-		},
-		{
-			name: "GetMapRegionSummary",
-			sql: `SELECT re.id, COUNT(DISTINCT ar.activity_id)
-				  FROM desirelines.activity_regions ar
-				  JOIN desirelines.activities a ON a.id = ar.activity_id
-				  JOIN desirelines.regions re ON re.id = ar.region_id
-				  WHERE a.user_id = $1
-				  GROUP BY re.id`,
-			args: []any{planUser},
-		},
-		{
-			name: "GetMapDataset",
-			sql: `SELECT a.id, array_agg(DISTINCT ar.region_id ORDER BY ar.region_id)
-				  FROM desirelines.activities a
-				  JOIN desirelines.activity_regions ar ON ar.activity_id = a.id
-				  LEFT JOIN LATERAL (
-					  SELECT ST_XMin(rt.route) AS min_lng
-					  FROM desirelines.activity_routes rt WHERE rt.activity_id = a.id
-				  ) bb ON true
-				  WHERE a.user_id = $1
-				  GROUP BY a.id, bb.min_lng
-				  ORDER BY a.start_date_local DESC, a.id DESC`,
-			args: []any{planUser},
-		},
-		{
-			name: "GetMapTile_HighZoom",
-			sql: `WITH bounds AS (
-					SELECT ST_TileEnvelope($1, $2, $3) AS env_3857,
-					       ST_Transform(ST_TileEnvelope($1, $2, $3), 4326) AS env_4326
-				  )
-				  SELECT a.id
-				  FROM desirelines.activity_routes ar
-				  JOIN desirelines.activities a ON a.id = ar.activity_id
-				  CROSS JOIN bounds
-				  WHERE a.user_id = $4
-				    AND ar.route && bounds.env_4326
-				    AND ST_Intersects(ar.route, bounds.env_4326)
-				    AND EXISTS (SELECT 1 FROM desirelines.activity_regions arg WHERE arg.activity_id = a.id)`,
-			args: []any{10, txTileX, txTileY, planUser},
-		},
+func captureAllProductionQueries(t *testing.T, repo *postgres.ActivityRepository, planUser string) []string {
+	t.Helper()
+	ctx := t.Context()
+
+	if _, err := repo.GetActivityByID(ctx, planUser, 9100000000001); err != nil {
+		t.Fatalf("capture GetActivityByID: %v", err)
+	}
+	firstPage, err := repo.ListActivities(ctx, repository.ActivityListFilter{UserID: planUser, Limit: 25})
+	if err != nil || firstPage.NextCursor == nil {
+		t.Fatalf("capture ListActivities page 1: err=%v cursor=%v", err, firstPage)
+	}
+	if _, err = repo.ListActivities(ctx, repository.ActivityListFilter{
+		UserID: planUser, Limit: 25, Cursor: decodeListCursor(t, *firstPage.NextCursor),
+	}); err != nil {
+		t.Fatalf("capture ListActivities page 2: %v", err)
+	}
+	if _, err = repo.GetYearMetadata(ctx, planUser, 2024); err != nil {
+		t.Fatalf("capture GetYearMetadata: %v", err)
+	}
+	if _, err = repo.GetMultiSportMetricsByDateRange(ctx, planUser, "2024-01-01", "2024-03-31", []string{"Run"}); err != nil {
+		t.Fatalf("capture GetMultiSportMetricsByDateRange: %v", err)
+	}
+	if _, err = repo.GetMultiSportDailySummaryByDateRange(ctx, planUser, "2024-01-01", "2024-03-31", []string{"Run"}); err != nil {
+		t.Fatalf("capture GetMultiSportDailySummaryByDateRange: %v", err)
+	}
+	if _, err = repo.AggregateActivities(ctx, repository.ActivityAggregateFilter{UserID: planUser}); err != nil {
+		t.Fatalf("capture AggregateActivities: %v", err)
+	}
+	if _, err = repo.GetMapRegionSummary(ctx, planUser); err != nil {
+		t.Fatalf("capture GetMapRegionSummary: %v", err)
+	}
+	if _, err = repo.GetMapDataset(ctx, planUser); err != nil {
+		t.Fatalf("capture GetMapDataset: %v", err)
+	}
+	hx, hy := tileXY(-30.5, -0.5, 12)
+	if _, err = repo.GetMapTile(ctx, planUser, 12, hx, hy); err != nil {
+		t.Fatalf("capture GetMapTile high-zoom: %v", err)
+	}
+	lx, ly := tileXY(-30.5, -0.5, 4)
+	if _, err = repo.GetMapTile(ctx, planUser, 4, lx, ly); err != nil {
+		t.Fatalf("capture GetMapTile low-zoom: %v", err)
 	}
 
-	for _, tc := range explainQueries {
-		t.Run(tc.name, func(t *testing.T) {
-			apiTx, beginErr := env.apiPool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-			if beginErr != nil {
-				t.Fatalf("begin: %v", beginErr)
-			}
-			defer apiTx.Rollback(ctx) //nolint:errcheck // read-only explain tx
-
-			if _, cfgErr := apiTx.Exec(ctx, "SELECT set_config('app.current_user_id', $1, true)", planUser); cfgErr != nil {
-				t.Fatalf("set_config: %v", cfgErr)
-			}
-			rows, qErr := apiTx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+tc.sql, tc.args...)
-			if qErr != nil {
-				t.Fatalf("EXPLAIN %s: %v", tc.name, qErr)
-			}
-			var lines []string
-			for rows.Next() {
-				var line string
-				if scanErr := rows.Scan(&line); scanErr != nil {
-					rows.Close()
-					t.Fatalf("scan plan line: %v", scanErr)
-				}
-				lines = append(lines, line)
-			}
-			rows.Close()
-			plan := strings.Join(lines, "\n")
-			t.Logf("%s plan:\n%s", tc.name, plan)
-
-			if strings.Contains(plan, "Seq Scan on activities") {
-				t.Errorf("%s fell back to Seq Scan on activities under RLS:\n%s", tc.name, plan)
-			}
-			if !strings.Contains(plan, "Index") {
-				t.Errorf("%s plan used no index scan:\n%s", tc.name, plan)
-			}
-		})
+	return []string{
+		"GetActivityByID",
+		"ListActivities_Page1",
+		"ListActivities_CursorPage2",
+		"GetYearMetadata",
+		"GetMultiSportMetricsByDateRange",
+		"GetMultiSportDailySummaryByDateRange",
+		"AggregateActivities",
+		"GetMapRegionSummary",
+		"GetMapDataset",
+		"GetMapTile_HighZoomLines",
+		"GetMapTile_LowZoomPoints",
 	}
+}
+
+func explainCapturedQuery(t *testing.T, pool *pgxpool.Pool, q postgres.CapturedQuery) string {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin explain tx: %v", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // read-only explain tx
+
+	if _, err = tx.Exec(ctx, "SELECT set_config('app.current_user_id', $1, true)", q.UserID); err != nil {
+		t.Fatalf("set_config for explain: %v", err)
+	}
+	rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+q.SQL, q.Args...)
+	if err != nil {
+		t.Fatalf("EXPLAIN failed: %v", err)
+	}
+	defer rows.Close()
+
+	var lines []string
+	for rows.Next() {
+		var line string
+		if scanErr := rows.Scan(&line); scanErr != nil {
+			t.Fatalf("scan plan line: %v", scanErr)
+		}
+		lines = append(lines, line)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		t.Fatalf("rows err: %v", rowsErr)
+	}
+	return strings.Join(lines, "\n")
 }

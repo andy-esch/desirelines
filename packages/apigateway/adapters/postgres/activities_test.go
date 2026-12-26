@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -20,118 +21,47 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
-// fakeRow implements pgx.Row for GetActivityByID tests. The scanFn is invoked
-// when Scan is called; return pgx.ErrNoRows to simulate not-found, or nil to
-// simulate a successful scan (caller is responsible for populating dest).
-type fakeRow struct {
-	scanFn func(dest ...any) error
+// fakeBackend implements tenantBackend for unit tests without a real Postgres.
+// Each queryTenant call records (userID, sql, args) and feeds rowsFn's rows to scan.
+type fakeBackend struct {
+	rowsFn  func(ctx context.Context, userID, sql string, args []any) (pgx.Rows, error)
+	pingErr error
+	calls   []recordedQueryCall
 }
 
-func (r *fakeRow) Scan(dest ...any) error { return r.scanFn(dest...) }
-
-// fakeTx implements pgx.Tx for unit tests without a real Postgres.
-// Only Query, QueryRow, Exec, Commit, and Rollback are exercised by
-// ActivityRepository; unused pgx.Tx methods are inherited from the embedded
-// nil pgx.Tx interface (and would panic loudly if unexpectedly called).
-type fakeTx struct {
-	pgx.Tx
-	queryFn    func(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	queryRowFn func(ctx context.Context, sql string, args ...any) pgx.Row
-	execFn     func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	commitFn   func(ctx context.Context) error
-	rollbackFn func(ctx context.Context) error
-
-	execSQLs       []string
-	execArgs       [][]any
-	committed      bool
-	rolledBack     bool
-	rollbackCtxErr error
-	closedOnDone   bool
+type recordedQueryCall struct {
+	userID string
+	sql    string
+	args   []any
 }
 
-func (t *fakeTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if t.queryFn == nil {
-		return emptyRows{}, nil
-	}
-	return t.queryFn(ctx, sql, args...)
-}
-
-func (t *fakeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if t.queryRowFn == nil {
-		return &fakeRow{scanFn: func(_ ...any) error { return nil }}
-	}
-	return t.queryRowFn(ctx, sql, args...)
-}
-
-func (t *fakeTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	t.execSQLs = append(t.execSQLs, sql)
-	t.execArgs = append(t.execArgs, args)
-	if t.execFn != nil {
-		return t.execFn(ctx, sql, args...)
-	}
-	return pgconn.CommandTag{}, nil
-}
-
-func (t *fakeTx) Commit(ctx context.Context) error {
-	if t.commitFn != nil {
-		if err := t.commitFn(ctx); err != nil {
+func (b *fakeBackend) queryTenant(
+	ctx context.Context,
+	_ *slog.Logger,
+	userID string,
+	sql string,
+	args []any,
+	scan func(rows pgx.Rows) error,
+) error {
+	b.calls = append(b.calls, recordedQueryCall{
+		userID: userID,
+		sql:    sql,
+		args:   append([]any(nil), args...),
+	})
+	var rows pgx.Rows = emptyRows{}
+	if b.rowsFn != nil {
+		var err error
+		rows, err = b.rowsFn(ctx, userID, sql, args)
+		if err != nil {
 			return err
 		}
 	}
-	t.committed = true
-	t.closedOnDone = true
-	return nil
+	defer rows.Close()
+	return scan(rows)
 }
 
-func (t *fakeTx) Rollback(ctx context.Context) error {
-	if t.closedOnDone {
-		return pgx.ErrTxClosed
-	}
-	t.rollbackCtxErr = ctx.Err()
-	t.rolledBack = true
-	t.closedOnDone = true
-	if t.rollbackFn != nil {
-		return t.rollbackFn(ctx)
-	}
-	return nil
-}
-
-// fakeBackend implements txBackend for unit tests. Each beginReadTx spawns a
-// fresh fakeTx (configured from the template funcs) and records it in txs.
-type fakeBackend struct {
-	queryFn     func(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	queryRowFn  func(ctx context.Context, sql string, args ...any) pgx.Row
-	execFn      func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	beginErr    error
-	commitErr   error
-	rollbackErr error
-	pingErr     error
-	isSavepoint bool
-	txs         []*fakeTx
-}
-
-func (b *fakeBackend) beginReadTx(_ context.Context) (pgx.Tx, bool, error) {
-	if b.beginErr != nil {
-		return nil, false, b.beginErr
-	}
-	tx := &fakeTx{
-		queryFn:    b.queryFn,
-		queryRowFn: b.queryRowFn,
-		execFn:     b.execFn,
-	}
-	if b.commitErr != nil {
-		tx.commitFn = func(_ context.Context) error { return b.commitErr }
-	}
-	if b.rollbackErr != nil {
-		tx.rollbackFn = func(_ context.Context) error { return b.rollbackErr }
-	}
-	b.txs = append(b.txs, tx)
-	return tx, b.isSavepoint, nil
-}
-
-func (b *fakeBackend) ping(_ context.Context) error {
-	return b.pingErr
-}
+func (b *fakeBackend) ping(_ context.Context) error { return b.pingErr }
+func (b *fakeBackend) close() error                 { return nil }
 
 // emptyRows implements pgx.Rows as a zero-row result set. Methods other than
 // Next/Err/Close/Scan return zero values that the production code never reads
@@ -251,8 +181,11 @@ func TestNewActivityRepository(t *testing.T) {
 		// Pass nil tracer; constructor falls back to no-op.
 		noopHist, _ := otel.NoopProviders().Meter.Float64Histogram("test") //nolint:errcheck // no-op meter never fails
 		repo := constructor(nil, noopHist, nil)
-		if repo.pool != nil {
-			t.Error("expected nil pool to be stored as nil")
+		if repo.backend == nil {
+			t.Error("expected non-nil backend")
+		}
+		if err := repo.Close(); err != nil {
+			t.Errorf("Close() on nil-pool repo = %v, want nil", err)
 		}
 	})
 }
@@ -264,11 +197,8 @@ func TestGetActivityByID_NotFound_EmitsSpan(t *testing.T) {
 	sr := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 
-	repo := newActivityRepositoryWithBackend(&fakeBackend{
-		queryRowFn: func(_ context.Context, _ string, _ ...any) pgx.Row {
-			return &fakeRow{scanFn: func(_ ...any) error { return pgx.ErrNoRows }}
-		},
-	})
+	// Default emptyRows simulates zero matching rows (not-found).
+	repo := newActivityRepositoryWithBackend(&fakeBackend{})
 	repo.tracer = tp.Tracer("test")
 	noopHist, _ := otel.NoopProviders().Meter.Float64Histogram("test") //nolint:errcheck // no-op meter never fails
 	repo.histogram = noopHist
@@ -416,11 +346,11 @@ func TestGetMapTile(t *testing.T) {
 	t.Run("returns tile bytes and emits span", func(t *testing.T) {
 		repo, sr := newSpanRecordingRepo(t)
 		repo.backend = &fakeBackend{
-			queryRowFn: func(_ context.Context, _ string, _ ...any) pgx.Row {
-				return &fakeRow{scanFn: func(dest ...any) error {
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
+				return newScriptedRows(func(dest ...any) error {
 					setScanDest(dest[0], []byte("MVT"))
 					return nil
-				}}
+				}), nil
 			},
 		}
 
@@ -447,8 +377,8 @@ func TestGetMapTile(t *testing.T) {
 	t.Run("propagates scan error", func(t *testing.T) {
 		repo, _ := newSpanRecordingRepo(t)
 		repo.backend = &fakeBackend{
-			queryRowFn: func(_ context.Context, _ string, _ ...any) pgx.Row {
-				return &fakeRow{scanFn: func(_ ...any) error { return errors.New("boom") }}
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
+				return newScriptedRows(func(_ ...any) error { return errors.New("boom") }), nil
 			},
 		}
 		if _, err := repo.GetMapTile(context.Background(), "user-1", 1, 0, 0); err == nil {
@@ -461,7 +391,7 @@ func TestGetMapRegionSummary(t *testing.T) {
 	t.Run("maps rows to summaries with bbox and emits span", func(t *testing.T) {
 		repo, sr := newSpanRecordingRepo(t)
 		repo.backend = &fakeBackend{
-			queryFn: func(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
 				return newScriptedRows(func(dest ...any) error {
 					setScanDest(dest[0], int64(7))
 					setScanDest(dest[1], "Boston-Cambridge-Newton, MA-NH")
@@ -511,7 +441,7 @@ func TestGetMapRegionSummary(t *testing.T) {
 	t.Run("propagates query error", func(t *testing.T) {
 		repo, _ := newSpanRecordingRepo(t)
 		repo.backend = &fakeBackend{
-			queryFn: func(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
 				return nil, errors.New("boom")
 			},
 		}
@@ -586,7 +516,7 @@ func TestGetMultiSportMetricsByDateRange_TimerSpansRowScan(t *testing.T) {
 	repo, _ := newSpanRecordingRepo(t)
 	repo.histogram = hist
 	repo.backend = &fakeBackend{
-		queryFn: func(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
+		rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
 			return &sleepingRows{sleep: sleep}, nil
 		},
 	}

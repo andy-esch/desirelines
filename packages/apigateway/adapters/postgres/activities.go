@@ -51,8 +51,8 @@ package postgres
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -85,15 +85,15 @@ const AggregationVersion = "2.0"
 // ActivityRepository implements repository.ActivityRepository for PostgreSQL.
 // This is an adapter in hexagonal architecture - infrastructure layer.
 //
-// All tenant-scoped queries run exclusively through withTenantTx via backend,
-// which opens an explicit transaction and sets app.current_user_id locally
-// before executing SQL. In production, backend wraps pool (READ ONLY tx); in
-// integration tests, backend wraps a caller-owned pgx.Tx (nested savepoint).
+// All tenant-scoped queries run exclusively through queryTenantRows via backend,
+// which executes a 1-RTT pipelined READ ONLY batch (production) or nested
+// savepoint (integration tests) with app.current_user_id set locally. No raw
+// connection pool field exists on this struct.
 type ActivityRepository struct {
-	backend   txBackend
-	pool      *Pool
+	backend   tenantBackend
 	histogram metric.Float64Histogram
 	tracer    trace.Tracer
+	logger    *slog.Logger
 }
 
 // Compile-time interface verification
@@ -110,11 +110,15 @@ func NewActivityRepository(pool *Pool, histogram metric.Float64Histogram, tracer
 	if tracer == nil {
 		tracer = tracenoop.NewTracerProvider().Tracer("")
 	}
+	var logger *slog.Logger
+	if pool != nil {
+		logger = pool.logger
+	}
 	return &ActivityRepository{
 		backend:   &poolBackend{pool: pool},
-		pool:      pool,
 		histogram: histogram,
 		tracer:    tracer,
+		logger:    logger,
 	}
 }
 
@@ -124,9 +128,9 @@ func newActivityRepositoryFromTx(tx pgx.Tx) *ActivityRepository {
 	return newActivityRepositoryWithBackend(&pgxTxBackend{tx: tx})
 }
 
-// newActivityRepositoryWithBackend creates a repository backed by any txBackend
+// newActivityRepositoryWithBackend creates a repository backed by any tenantBackend
 // (used in unit tests to inject fake transaction backends).
-func newActivityRepositoryWithBackend(backend txBackend) *ActivityRepository {
+func newActivityRepositoryWithBackend(backend tenantBackend) *ActivityRepository {
 	return &ActivityRepository{
 		backend: backend,
 		tracer:  tracenoop.NewTracerProvider().Tracer(""),
@@ -146,12 +150,24 @@ func (r *ActivityRepository) Ping(ctx context.Context) error {
 // tenant context as every API query.
 func (r *ActivityRepository) CountUserActivities(ctx context.Context, userID string) (int, error) {
 	var count int
-	err := r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
-		return q.QueryRow(ctx,
-			"SELECT count(*) FROM desirelines.activities WHERE user_id = $1",
-			userID,
-		).Scan(&count)
-	})
+	err := r.queryTenantRows(
+		ctx,
+		userID,
+		"count_user_activities",
+		"SELECT count(*) FROM desirelines.activities WHERE user_id = $1",
+		[]any{userID},
+		func(rows rowScanner) error {
+			if rows.Next() {
+				if scanErr := rows.Scan(&count); scanErr != nil {
+					return fmt.Errorf("scan activity count: %w", scanErr)
+				}
+			}
+			if rowsErr := rows.Err(); rowsErr != nil {
+				return fmt.Errorf("iterate activity count: %w", rowsErr)
+			}
+			return nil
+		},
+	)
 	if err != nil {
 		return 0, fmt.Errorf("count user activities: %w", err)
 	}
@@ -159,10 +175,10 @@ func (r *ActivityRepository) CountUserActivities(ctx context.Context, userID str
 }
 
 // Close releases all database resources.
-// No-op when pool is nil (test mode with transaction).
+// No-op when backed by a caller-owned transaction (test mode).
 func (r *ActivityRepository) Close() error {
-	if r.pool != nil {
-		r.pool.Close()
+	if err := r.backend.close(); err != nil {
+		return fmt.Errorf("close postgres backend: %w", err)
 	}
 	return nil
 }
@@ -178,14 +194,10 @@ func (r *ActivityRepository) queryMultiSportByDateRange(
 	sportTypes []string,
 	scan func(rows rowScanner) error,
 ) error {
-	return r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
-		rows, err := q.Query(ctx, query, userID, from, to, sportTypes)
-		if err != nil {
-			return fmt.Errorf("query multi-sport %s: %w", op, err)
-		}
-		defer rows.Close()
-		return scan(rows)
-	})
+	if err := r.queryTenantRows(ctx, userID, op, query, []any{userID, from, to, sportTypes}, scan); err != nil {
+		return fmt.Errorf("query multi-sport %s: %w", op, err)
+	}
+	return nil
 }
 
 // GetMultiSportMetricsByDateRange returns cumulative metrics for multiple sports in a date range.
@@ -482,13 +494,7 @@ func (r *ActivityRepository) GetYearMetadata(ctx context.Context, userID string,
 	totals := make(map[string]*generated.SportTotals)
 	var latestUpdate *time.Time
 
-	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
-		rows, queryErr := q.Query(ctx, query, userID, year)
-		if queryErr != nil {
-			return fmt.Errorf("query year metadata: %w", queryErr)
-		}
-		defer rows.Close()
-
+	retErr = r.queryTenantRows(ctx, userID, "year_metadata", query, []any{userID, year}, func(rows rowScanner) error {
 		for rows.Next() {
 			var sport string
 			var distance, elevation, timeMinutes float64
@@ -519,7 +525,7 @@ func (r *ActivityRepository) GetYearMetadata(ctx context.Context, userID string,
 		return nil
 	})
 	if retErr != nil {
-		return nil, retErr
+		return nil, fmt.Errorf("query year metadata: %w", retErr)
 	}
 
 	// Convert time to ISO string for JSON response
@@ -587,31 +593,32 @@ func (r *ActivityRepository) GetActivityByID(ctx context.Context, userID string,
 	var source, sourceExternalID string
 
 	var found bool
-	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
-		scanErr := q.QueryRow(ctx, query, userID, id).Scan(
-			&activityID,
-			&name,
-			&activityType,
-			&sport,
-			&startDateLocal,
-			&distanceMeters,
-			&movingTime,
-			&elapsedTime,
-			&elevation,
-			&avgSpeed,
-			&maxSpeed,
-			&avgHR,
-			&maxHR,
-			&source,
-			&sourceExternalID,
-		)
-		if errors.Is(scanErr, pgx.ErrNoRows) {
-			return nil
+	retErr = r.queryTenantRows(ctx, userID, "get_by_id", query, []any{userID, id}, func(rows rowScanner) error {
+		if rows.Next() {
+			if scanErr := rows.Scan(
+				&activityID,
+				&name,
+				&activityType,
+				&sport,
+				&startDateLocal,
+				&distanceMeters,
+				&movingTime,
+				&elapsedTime,
+				&elevation,
+				&avgSpeed,
+				&maxSpeed,
+				&avgHR,
+				&maxHR,
+				&source,
+				&sourceExternalID,
+			); scanErr != nil {
+				return fmt.Errorf("scan activity row: %w", scanErr)
+			}
+			found = true
 		}
-		if scanErr != nil {
-			return fmt.Errorf("scan activity row: %w", scanErr)
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate activity row: %w", rowsErr)
 		}
-		found = true
 		return nil
 	})
 
@@ -780,13 +787,7 @@ func (r *ActivityRepository) ListActivities(ctx context.Context, filter reposito
 	qb.AddCondition(" LIMIT $%d", limit+1)
 
 	activities := make([]*activitiesv1.ActivitySummary, 0, limit+1)
-	retErr = r.withTenantTx(ctx, filter.UserID, func(ctx context.Context, q DBQuerier) error {
-		rows, queryErr := q.Query(ctx, qb.query, qb.args...)
-		if queryErr != nil {
-			return fmt.Errorf("query activities list: %w", queryErr)
-		}
-		defer rows.Close()
-
+	retErr = r.queryTenantRows(ctx, filter.UserID, "list", qb.query, qb.args, func(rows rowScanner) error {
 		for rows.Next() {
 			var id int64
 			var name, activityType, sport string
@@ -837,7 +838,7 @@ func (r *ActivityRepository) ListActivities(ctx context.Context, filter reposito
 		return nil
 	})
 	if retErr != nil {
-		return nil, retErr
+		return nil, fmt.Errorf("query activities list: %w", retErr)
 	}
 
 	// Determine if there are more results
@@ -1013,8 +1014,16 @@ func (r *ActivityRepository) GetMapTile(ctx context.Context, userID string, z, x
 		mode = "points"
 	}
 
-	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
-		return q.QueryRow(ctx, query, z, x, y, userID).Scan(&tile)
+	retErr = r.queryTenantRows(ctx, userID, "route_tile", query, []any{z, x, y, userID}, func(rows rowScanner) error {
+		if rows.Next() {
+			if scanErr := rows.Scan(&tile); scanErr != nil {
+				return fmt.Errorf("scan route tile: %w", scanErr)
+			}
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate route tile: %w", rowsErr)
+		}
+		return nil
 	})
 	if retErr != nil {
 		return nil, fmt.Errorf("query route tile: %w", retErr)
@@ -1061,13 +1070,7 @@ func (r *ActivityRepository) GetMapRegionSummary(ctx context.Context, userID str
 	`
 
 	summaries = make([]repository.RegionSummary, 0)
-	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
-		rows, queryErr := q.Query(ctx, query, userID)
-		if queryErr != nil {
-			return fmt.Errorf("query route region summary: %w", queryErr)
-		}
-		defer rows.Close()
-
+	retErr = r.queryTenantRows(ctx, userID, "route_region_summary", query, []any{userID}, func(rows rowScanner) error {
 		for rows.Next() {
 			var s repository.RegionSummary
 			var minLng, minLat, maxLng, maxLat float64
@@ -1086,7 +1089,7 @@ func (r *ActivityRepository) GetMapRegionSummary(ctx context.Context, userID str
 		return nil
 	})
 	if retErr != nil {
-		return nil, retErr
+		return nil, fmt.Errorf("query route region summary: %w", retErr)
 	}
 	return summaries, nil
 }
@@ -1164,13 +1167,7 @@ func (r *ActivityRepository) GetMapDataset(ctx context.Context, userID string) (
 	`
 
 	activities = make([]*activitiesv1.MapActivity, 0)
-	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
-		rows, queryErr := q.Query(ctx, query, userID)
-		if queryErr != nil {
-			return fmt.Errorf("query map dataset: %w", queryErr)
-		}
-		defer rows.Close()
-
+	retErr = r.queryTenantRows(ctx, userID, "map_dataset", query, []any{userID}, func(rows rowScanner) error {
 		for rows.Next() {
 			var (
 				id             int64
@@ -1223,7 +1220,7 @@ func (r *ActivityRepository) GetMapDataset(ctx context.Context, userID string) (
 		return nil
 	})
 	if retErr != nil {
-		return nil, retErr
+		return nil, fmt.Errorf("query map dataset: %w", retErr)
 	}
 	return activities, nil
 }
@@ -1268,13 +1265,7 @@ func (r *ActivityRepository) AggregateActivities(ctx context.Context, filter rep
 
 	qb.append(" GROUP BY 1, 2, 3 ORDER BY 1, 2, 3")
 
-	retErr = r.withTenantTx(ctx, filter.UserID, func(ctx context.Context, q DBQuerier) error {
-		rows, queryErr := q.Query(ctx, qb.query, qb.args...)
-		if queryErr != nil {
-			return fmt.Errorf("query activity aggregate: %w", queryErr)
-		}
-		defer rows.Close()
-
+	retErr = r.queryTenantRows(ctx, filter.UserID, "aggregate", qb.query, qb.args, func(rows rowScanner) error {
 		for rows.Next() {
 			var month, sport string
 			var geographic bool
@@ -1298,7 +1289,7 @@ func (r *ActivityRepository) AggregateActivities(ctx context.Context, filter rep
 		return nil
 	})
 	if retErr != nil {
-		return nil, retErr
+		return nil, fmt.Errorf("query activity aggregate: %w", retErr)
 	}
 	return buckets, nil
 }

@@ -742,7 +742,9 @@ func checkMockAthleteSeedData(ctx context.Context, repo *postgres.ActivityReposi
 	}
 
 	userID := strconv.FormatInt(mockAthleteID, 10)
-	count, err := repo.CountUserActivities(ctx, userID)
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	count, err := repo.CountUserActivities(checkCtx, userID)
 	switch {
 	case err != nil:
 		log.Warn("MOCK_ATHLETE_ID sanity check failed",

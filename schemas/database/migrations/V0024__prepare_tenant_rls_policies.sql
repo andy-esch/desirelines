@@ -10,37 +10,39 @@
 --   app.current_user_id keep serving traffic with zero empty-data window while
 --   the transaction-local context seam rolls out to dev and prod.
 --
---   A follow-up activation migration (stage 2) runs ALTER TABLE ... ENABLE ROW
---   LEVEL SECURITY after compatible apigateway revisions are verified in both
---   environments. See docs/guides/postgres-rls.md for the full role inventory,
---   child-table EXISTS rationale, rollout sequence, and rollback boundary.
+--   It also tightens two defense-in-depth defaults immediately (both safe for
+--   existing revisions):
+--     1. Revokes unused SELECT on activity_deletion_fences and
+--        deleted_activities from desirelines_ro_grp (apigateway never reads
+--        fences or tombstones), so access fails with SQLSTATE 42501 even
+--        before RLS is enabled or during an emergency DISABLE rollback.
+--     2. Revokes default PUBLIC EXECUTE on future functions created by
+--        desirelines_ddl_grp so a new SECURITY DEFINER helper cannot
+--        accidentally become callable by apigateway/reader.
 --
--- Policy design:
---   * desirelines_ro_grp (apigateway, reader):
---       - activities: user_id must match the transaction-local setting
---         app.current_user_id. NULLIF(..., '') ensures missing, unset, or
---         post-transaction empty settings evaluate to NULL (fail closed: 0 rows).
---         Wrapping in a scalar subselect lets PostgreSQL evaluate the STABLE
---         setting once per query as an InitPlan.
---       - activity_routes, activity_regions, activity_external_ids: child
---         tables carry activity_id (no denormalized user_id); policies prove
---         ownership via EXISTS against desirelines.activities (1-hop DAG, zero
---         recursion risk, zero write amplification, PK-indexed lookup).
---       - activity_deletion_fences, deleted_activities,
---         activity_connection_generations: intentionally no ro_grp policy
---         (default-deny: 0 rows visible to API/read-only roles).
---   * desirelines_dml_grp (writer, backfill, deletion):
---       - Explicit per-table full-DML policies on tables dml_grp legitimately
---         writes, avoiding cluster-wide BYPASSRLS attributes.
---   * desirelines_ddl_grp (flyway, admin, table owner, SECURITY DEFINER funcs):
---       - Bypasses RLS as table owner (ENABLE without FORCE), preserving
---         migrations, operator inventories (checkOwnerVisibility), and
---         SECURITY DEFINER connection-fence functions.
---   * regions, activity_connection_write_policy, flyway_schema_history:
---       - Non-tenant global/metadata tables; intentionally exempt from RLS.
+--   Stage 2 (ALTER TABLE ... ENABLE ROW LEVEL SECURITY) is intentionally
+--   deferred until Stage 1 is live in dev and prod AND map-query performance
+--   under RLS (PostGIS non-LEAKPROOF && / child-table EXISTS probes) is
+--   resolved and verified on a prod-sized branch. See docs/guides/postgres-rls.md.
 
 SET ROLE desirelines_ddl_grp;
 SET LOCAL lock_timeout = '5s';
+
+-- =============================================================================
+-- PRIVILEGE HARDENING (safe immediately for all existing services)
+-- =============================================================================
+
+-- apigateway/reader never read deletion fences or legacy tombstones.
+REVOKE SELECT ON TABLE
+    desirelines.activity_deletion_fences,
+    desirelines.deleted_activities
+    FROM desirelines_ro_grp;
+
+-- Prevent future SECURITY DEFINER functions owned by desirelines_ddl_grp from
+-- inheriting PostgreSQL's built-in global PUBLIC EXECUTE grant. (PostgreSQL's
+-- default PUBLIC EXECUTE on functions is global, so REVOKE must omit IN SCHEMA.)
+ALTER DEFAULT PRIVILEGES FOR ROLE desirelines_ddl_grp
+    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- =============================================================================
 -- ACTIVITIES
