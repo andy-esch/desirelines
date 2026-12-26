@@ -85,11 +85,12 @@ const AggregationVersion = "2.0"
 // ActivityRepository implements repository.ActivityRepository for PostgreSQL.
 // This is an adapter in hexagonal architecture - infrastructure layer.
 //
-// The db field satisfies DBQuerier and is used for all query execution.
-// In production, db and pool both point to the connection pool.
-// In tests, db may be a transaction (for rollback isolation) while pool is nil.
+// All tenant-scoped queries run exclusively through withTenantTx via backend,
+// which opens an explicit transaction and sets app.current_user_id locally
+// before executing SQL. In production, backend wraps pool (READ ONLY tx); in
+// integration tests, backend wraps a caller-owned pgx.Tx (nested savepoint).
 type ActivityRepository struct {
-	db        DBQuerier
+	backend   txBackend
 	pool      *Pool
 	histogram metric.Float64Histogram
 	tracer    trace.Tracer
@@ -109,27 +110,52 @@ func NewActivityRepository(pool *Pool, histogram metric.Float64Histogram, tracer
 	if tracer == nil {
 		tracer = tracenoop.NewTracerProvider().Tracer("")
 	}
-	return &ActivityRepository{db: pool, pool: pool, histogram: histogram, tracer: tracer}
+	return &ActivityRepository{
+		backend:   &poolBackend{pool: pool},
+		pool:      pool,
+		histogram: histogram,
+		tracer:    tracer,
+	}
 }
 
-// newActivityRepository creates a repository backed by any DBQuerier.
-// Used in tests to inject a transaction for rollback isolation.
-func newActivityRepository(db DBQuerier) *ActivityRepository {
-	return &ActivityRepository{db: db, tracer: tracenoop.NewTracerProvider().Tracer("")}
+// newActivityRepositoryFromTx creates a repository backed by a caller-owned
+// pgx.Tx (used in integration tests for outer rollback isolation).
+func newActivityRepositoryFromTx(tx pgx.Tx) *ActivityRepository {
+	return newActivityRepositoryWithBackend(&pgxTxBackend{tx: tx})
+}
+
+// newActivityRepositoryWithBackend creates a repository backed by any txBackend
+// (used in unit tests to inject fake transaction backends).
+func newActivityRepositoryWithBackend(backend txBackend) *ActivityRepository {
+	return &ActivityRepository{
+		backend: backend,
+		tracer:  tracenoop.NewTracerProvider().Tracer(""),
+	}
 }
 
 // Ping verifies database connectivity.
 func (r *ActivityRepository) Ping(ctx context.Context) error {
-	if r.pool != nil {
-		if err := r.pool.Ping(ctx); err != nil {
-			return fmt.Errorf("postgres ping: %w", err)
-		}
-		return nil
-	}
-	if _, err := r.db.Exec(ctx, "SELECT 1"); err != nil {
-		return fmt.Errorf("postgres ping exec: %w", err)
+	if err := r.backend.ping(ctx); err != nil {
+		return fmt.Errorf("postgres ping: %w", err)
 	}
 	return nil
+}
+
+// CountUserActivities returns how many activities exist for userID. Used by
+// the local-dev startup sanity check so it shares the same transaction-local
+// tenant context as every API query.
+func (r *ActivityRepository) CountUserActivities(ctx context.Context, userID string) (int, error) {
+	var count int
+	err := r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
+		return q.QueryRow(ctx,
+			"SELECT count(*) FROM desirelines.activities WHERE user_id = $1",
+			userID,
+		).Scan(&count)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count user activities: %w", err)
+	}
+	return count, nil
 }
 
 // Close releases all database resources.
@@ -141,17 +167,25 @@ func (r *ActivityRepository) Close() error {
 	return nil
 }
 
-// queryMultiSportByDateRange is a helper that executes a multi-sport query with a date range
-// and wraps errors. It deliberately does NOT record the query-duration histogram: that timer
-// must outlive the caller's row-scan loop (where a full-year × multi-sport result spends most
-// of its latency), so each caller owns RecordDuration at method scope — like the other
-// repository methods — rather than having it fire here, immediately after Query() returns.
-func (r *ActivityRepository) queryMultiSportByDateRange(ctx context.Context, op, query, userID, from, to string, sportTypes []string) (pgx.Rows, error) {
-	rows, err := r.db.Query(ctx, query, userID, from, to, sportTypes)
-	if err != nil {
-		return nil, fmt.Errorf("query multi-sport %s: %w", op, err)
-	}
-	return rows, nil
+// queryMultiSportByDateRange executes a multi-sport query inside a tenant-scoped
+// transaction and invokes scan before the transaction closes. It deliberately
+// does NOT record the query-duration histogram: each caller owns RecordDuration
+// at method scope so the timer spans transaction setup, query execution, and
+// row scanning.
+func (r *ActivityRepository) queryMultiSportByDateRange(
+	ctx context.Context,
+	op, query, userID, from, to string,
+	sportTypes []string,
+	scan func(rows rowScanner) error,
+) error {
+	return r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
+		rows, err := q.Query(ctx, query, userID, from, to, sportTypes)
+		if err != nil {
+			return fmt.Errorf("query multi-sport %s: %w", op, err)
+		}
+		defer rows.Close()
+		return scan(rows)
+	})
 }
 
 // GetMultiSportMetricsByDateRange returns cumulative metrics for multiple sports in a date range.
@@ -221,13 +255,15 @@ func (r *ActivityRepository) GetMultiSportMetricsByDateRange(ctx context.Context
 		ORDER BY sport, date ASC
 	`
 
-	rows, err := r.queryMultiSportByDateRange(ctx, "multi_sport_metrics_by_date_range", query, userID, from, to, sportTypes)
-	if err != nil {
-		return nil, err
+	retErr = r.queryMultiSportByDateRange(ctx, "multi_sport_metrics_by_date_range", query, userID, from, to, sportTypes, func(rows rowScanner) error {
+		var scanErr error
+		result, scanErr = scanMultiSportMetricsRows(rows)
+		return scanErr
+	})
+	if retErr != nil {
+		return nil, retErr
 	}
-	defer rows.Close()
-
-	return scanMultiSportMetricsRows(rows)
+	return result, nil
 }
 
 // getDateRangeForYear calculates the from and to date strings for a given year,
@@ -352,13 +388,15 @@ func (r *ActivityRepository) GetMultiSportDailySummaryByDateRange(ctx context.Co
 		ORDER BY sport, start_date_local::date ASC
 	`
 
-	rows, err := r.queryMultiSportByDateRange(ctx, "multi_sport_daily_summary_by_date_range", query, userID, from, to, sportTypes)
-	if err != nil {
-		return nil, err
+	retErr = r.queryMultiSportByDateRange(ctx, "multi_sport_daily_summary_by_date_range", query, userID, from, to, sportTypes, func(rows rowScanner) error {
+		var scanErr error
+		result, scanErr = scanMultiSportDailySummaryRows(rows)
+		return scanErr
+	})
+	if retErr != nil {
+		return nil, retErr
 	}
-	defer rows.Close()
-
-	return scanMultiSportDailySummaryRows(rows)
+	return result, nil
 }
 
 // scanMultiSportDailySummaryRows scans database rows into a map of sport → DailySummary.
@@ -440,43 +478,48 @@ func (r *ActivityRepository) GetYearMetadata(ctx context.Context, userID string,
 		ORDER BY sport ASC
 	`
 
-	rows, retErr := r.db.Query(ctx, query, userID, year)
-	if retErr != nil {
-		return nil, fmt.Errorf("query year metadata: %w", retErr)
-	}
-	defer rows.Close()
-
 	sports := make([]string, 0) // Initialize as empty slice, not nil (JSON: [] not null)
 	totals := make(map[string]*generated.SportTotals)
 	var latestUpdate *time.Time
 
-	for rows.Next() {
-		var sport string
-		var distance, elevation, timeMinutes float64
-		var activities int32
-		var lastUpdated *time.Time
+	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
+		rows, queryErr := q.Query(ctx, query, userID, year)
+		if queryErr != nil {
+			return fmt.Errorf("query year metadata: %w", queryErr)
+		}
+		defer rows.Close()
 
-		if scanErr := rows.Scan(&sport, &distance, &elevation, &timeMinutes, &activities, &lastUpdated); scanErr != nil {
-			retErr = scanErr
-			return nil, fmt.Errorf("scan year metadata row: %w", scanErr)
+		for rows.Next() {
+			var sport string
+			var distance, elevation, timeMinutes float64
+			var activities int32
+			var lastUpdated *time.Time
+
+			if scanErr := rows.Scan(&sport, &distance, &elevation, &timeMinutes, &activities, &lastUpdated); scanErr != nil {
+				return fmt.Errorf("scan year metadata row: %w", scanErr)
+			}
+
+			sports = append(sports, sport)
+			totals[sport] = &generated.SportTotals{
+				DistanceMeters:  &distance,
+				ElevationMeters: &elevation,
+				TimeMinutes:     &timeMinutes,
+				Activities:      activities,
+			}
+
+			// Track the most recent update across all sports
+			if lastUpdated != nil && (latestUpdate == nil || lastUpdated.After(*latestUpdate)) {
+				latestUpdate = lastUpdated
+			}
 		}
 
-		sports = append(sports, sport)
-		totals[sport] = &generated.SportTotals{
-			DistanceMeters:  &distance,
-			ElevationMeters: &elevation,
-			TimeMinutes:     &timeMinutes,
-			Activities:      activities,
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate year metadata rows: %w", rowsErr)
 		}
-
-		// Track the most recent update across all sports
-		if lastUpdated != nil && (latestUpdate == nil || lastUpdated.After(*latestUpdate)) {
-			latestUpdate = lastUpdated
-		}
-	}
-
-	if retErr = rows.Err(); retErr != nil {
-		return nil, fmt.Errorf("iterate year metadata rows: %w", retErr)
+		return nil
+	})
+	if retErr != nil {
+		return nil, retErr
 	}
 
 	// Convert time to ISO string for JSON response
@@ -535,8 +578,6 @@ func (r *ActivityRepository) GetActivityByID(ctx context.Context, userID string,
 		WHERE user_id = $1 AND id = $2
 	`
 
-	row := r.db.QueryRow(ctx, query, userID, id)
-
 	var activityID int64
 	var name, activityType, sport string
 	var startDateLocal time.Time
@@ -545,33 +586,40 @@ func (r *ActivityRepository) GetActivityByID(ctx context.Context, userID string,
 	var elevation, avgSpeed, maxSpeed, avgHR, maxHR *float64
 	var source, sourceExternalID string
 
-	retErr = row.Scan(
-		&activityID,
-		&name,
-		&activityType,
-		&sport,
-		&startDateLocal,
-		&distanceMeters,
-		&movingTime,
-		&elapsedTime,
-		&elevation,
-		&avgSpeed,
-		&maxSpeed,
-		&avgHR,
-		&maxHR,
-		&source,
-		&sourceExternalID,
-	)
+	var found bool
+	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
+		scanErr := q.QueryRow(ctx, query, userID, id).Scan(
+			&activityID,
+			&name,
+			&activityType,
+			&sport,
+			&startDateLocal,
+			&distanceMeters,
+			&movingTime,
+			&elapsedTime,
+			&elevation,
+			&avgSpeed,
+			&maxSpeed,
+			&avgHR,
+			&maxHR,
+			&source,
+			&sourceExternalID,
+		)
+		if errors.Is(scanErr, pgx.ErrNoRows) {
+			return nil
+		}
+		if scanErr != nil {
+			return fmt.Errorf("scan activity row: %w", scanErr)
+		}
+		found = true
+		return nil
+	})
 
 	if retErr != nil {
-		// Check for not found - pgx returns specific error.
-		// Clear retErr so the duration metric and span both record this as
-		// success, not error: a missing activity is a normal API response.
-		if errors.Is(retErr, pgx.ErrNoRows) {
-			retErr = nil
-			return nil, nil
-		}
 		return nil, fmt.Errorf("query activity by id: %w", retErr)
+	}
+	if !found {
+		return nil, nil
 	}
 
 	return &activitiesv1.Activity{
@@ -731,59 +779,65 @@ func (r *ActivityRepository) ListActivities(ctx context.Context, filter reposito
 	}
 	qb.AddCondition(" LIMIT $%d", limit+1)
 
-	rows, retErr := r.db.Query(ctx, qb.query, qb.args...)
-	if retErr != nil {
-		return nil, fmt.Errorf("query activities list: %w", retErr)
-	}
-	defer rows.Close()
-
 	activities := make([]*activitiesv1.ActivitySummary, 0, limit+1)
-	for rows.Next() {
-		var id int64
-		var name, activityType, sport string
-		var startDateLocal time.Time
-		var distanceMeters float64
-		var movingTime int32
-		var elevation *float64
-		var hasRoute bool
-		var source, sourceExternalID string
+	retErr = r.withTenantTx(ctx, filter.UserID, func(ctx context.Context, q DBQuerier) error {
+		rows, queryErr := q.Query(ctx, qb.query, qb.args...)
+		if queryErr != nil {
+			return fmt.Errorf("query activities list: %w", queryErr)
+		}
+		defer rows.Close()
 
-		if retErr = rows.Scan(
-			&id,
-			&name,
-			&activityType,
-			&sport,
-			&startDateLocal,
-			&distanceMeters,
-			&movingTime,
-			&elevation,
-			&hasRoute,
-			&source,
-			&sourceExternalID,
-		); retErr != nil {
-			return nil, fmt.Errorf("scan activity row: %w", retErr)
+		for rows.Next() {
+			var id int64
+			var name, activityType, sport string
+			var startDateLocal time.Time
+			var distanceMeters float64
+			var movingTime int32
+			var elevation *float64
+			var hasRoute bool
+			var source, sourceExternalID string
+
+			if scanErr := rows.Scan(
+				&id,
+				&name,
+				&activityType,
+				&sport,
+				&startDateLocal,
+				&distanceMeters,
+				&movingTime,
+				&elevation,
+				&hasRoute,
+				&source,
+				&sourceExternalID,
+			); scanErr != nil {
+				return fmt.Errorf("scan activity row: %w", scanErr)
+			}
+
+			// StartDateLocal uses RFC3339Nano because the next-page cursor below is built from
+			// it: cut to whole seconds, the cursor would skip a row later in the same second.
+			// Whole-second times format exactly as RFC3339 does.
+			activities = append(activities, &activitiesv1.ActivitySummary{
+				Id:                id,
+				Name:              name,
+				Type:              activityType,
+				Sport:             sport,
+				StartDateLocal:    startDateLocal.Format(time.RFC3339Nano),
+				DistanceMeters:    distanceMeters,
+				MovingTimeSeconds: movingTime,
+				ElevationMeters:   elevation,
+				HasRoute:          hasRoute,
+				Source:            source,
+				SourceUrl:         repository.ActivitySourceLink(source, sourceExternalID),
+			})
 		}
 
-		// StartDateLocal uses RFC3339Nano because the next-page cursor below is built from
-		// it: cut to whole seconds, the cursor would skip a row later in the same second.
-		// Whole-second times format exactly as RFC3339 does.
-		activities = append(activities, &activitiesv1.ActivitySummary{
-			Id:                id,
-			Name:              name,
-			Type:              activityType,
-			Sport:             sport,
-			StartDateLocal:    startDateLocal.Format(time.RFC3339Nano),
-			DistanceMeters:    distanceMeters,
-			MovingTimeSeconds: movingTime,
-			ElevationMeters:   elevation,
-			HasRoute:          hasRoute,
-			Source:            source,
-			SourceUrl:         repository.ActivitySourceLink(source, sourceExternalID),
-		})
-	}
-
-	if retErr = rows.Err(); retErr != nil {
-		return nil, fmt.Errorf("iterate activities rows: %w", retErr)
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate activities rows: %w", rowsErr)
+		}
+		return nil
+	})
+	if retErr != nil {
+		return nil, retErr
 	}
 
 	// Determine if there are more results
@@ -959,7 +1013,10 @@ func (r *ActivityRepository) GetMapTile(ctx context.Context, userID string, z, x
 		mode = "points"
 	}
 
-	if retErr = r.db.QueryRow(ctx, query, z, x, y, userID).Scan(&tile); retErr != nil {
+	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
+		return q.QueryRow(ctx, query, z, x, y, userID).Scan(&tile)
+	})
+	if retErr != nil {
 		return nil, fmt.Errorf("query route tile: %w", retErr)
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("desirelines.tile.mode", mode))
@@ -1003,27 +1060,33 @@ func (r *ActivityRepository) GetMapRegionSummary(ctx context.Context, userID str
 		ORDER BY activity_count DESC, re.region_name
 	`
 
-	rows, retErr := r.db.Query(ctx, query, userID)
-	if retErr != nil {
-		return nil, fmt.Errorf("query route region summary: %w", retErr)
-	}
-	defer rows.Close()
-
 	summaries = make([]repository.RegionSummary, 0)
-	for rows.Next() {
-		var s repository.RegionSummary
-		var minLng, minLat, maxLng, maxLat float64
-		if retErr = rows.Scan(
-			&s.RegionID, &s.Name, &s.Kind, &s.ActivityCount,
-			&minLng, &minLat, &maxLng, &maxLat,
-		); retErr != nil {
-			return nil, fmt.Errorf("scan region summary row: %w", retErr)
+	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
+		rows, queryErr := q.Query(ctx, query, userID)
+		if queryErr != nil {
+			return fmt.Errorf("query route region summary: %w", queryErr)
 		}
-		s.BBox = [4]float64{minLng, minLat, maxLng, maxLat}
-		summaries = append(summaries, s)
-	}
-	if retErr = rows.Err(); retErr != nil {
-		return nil, fmt.Errorf("iterate region summary rows: %w", retErr)
+		defer rows.Close()
+
+		for rows.Next() {
+			var s repository.RegionSummary
+			var minLng, minLat, maxLng, maxLat float64
+			if scanErr := rows.Scan(
+				&s.RegionID, &s.Name, &s.Kind, &s.ActivityCount,
+				&minLng, &minLat, &maxLng, &maxLat,
+			); scanErr != nil {
+				return fmt.Errorf("scan region summary row: %w", scanErr)
+			}
+			s.BBox = [4]float64{minLng, minLat, maxLng, maxLat}
+			summaries = append(summaries, s)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate region summary rows: %w", rowsErr)
+		}
+		return nil
+	})
+	if retErr != nil {
+		return nil, retErr
 	}
 	return summaries, nil
 }
@@ -1100,61 +1163,67 @@ func (r *ActivityRepository) GetMapDataset(ctx context.Context, userID string) (
 		ORDER BY a.start_date_local DESC, a.id DESC
 	`
 
-	rows, retErr := r.db.Query(ctx, query, userID)
-	if retErr != nil {
-		return nil, fmt.Errorf("query map dataset: %w", retErr)
-	}
-	defer rows.Close()
-
 	activities = make([]*activitiesv1.MapActivity, 0)
-	for rows.Next() {
-		var (
-			id             int64
-			name           string
-			sport          string
-			distanceMeters float64
-			movingTime     int32
-			elevation      *float64
-			startDateLocal time.Time
-			regionIDs      []int64
-			minLng         *float64
-			minLat         *float64
-			maxLng         *float64
-			maxLat         *float64
-			source         string
-			externalID     string
-		)
+	retErr = r.withTenantTx(ctx, userID, func(ctx context.Context, q DBQuerier) error {
+		rows, queryErr := q.Query(ctx, query, userID)
+		if queryErr != nil {
+			return fmt.Errorf("query map dataset: %w", queryErr)
+		}
+		defer rows.Close()
 
-		if retErr = rows.Scan(
-			&id, &name, &sport, &distanceMeters, &movingTime, &elevation,
-			&startDateLocal, &regionIDs,
-			&minLng, &minLat, &maxLng, &maxLat,
-			&source, &externalID,
-		); retErr != nil {
-			return nil, fmt.Errorf("scan map dataset row: %w", retErr)
+		for rows.Next() {
+			var (
+				id             int64
+				name           string
+				sport          string
+				distanceMeters float64
+				movingTime     int32
+				elevation      *float64
+				startDateLocal time.Time
+				regionIDs      []int64
+				minLng         *float64
+				minLat         *float64
+				maxLng         *float64
+				maxLat         *float64
+				source         string
+				externalID     string
+			)
+
+			if scanErr := rows.Scan(
+				&id, &name, &sport, &distanceMeters, &movingTime, &elevation,
+				&startDateLocal, &regionIDs,
+				&minLng, &minLat, &maxLng, &maxLat,
+				&source, &externalID,
+			); scanErr != nil {
+				return fmt.Errorf("scan map dataset row: %w", scanErr)
+			}
+
+			activity := &activitiesv1.MapActivity{
+				ActivityId:      id,
+				Name:            name,
+				Sport:           sport,
+				DistanceMeters:  distanceMeters,
+				MovingTime:      movingTime,
+				ElevationMeters: elevation,
+				StartDateLocal:  startDateLocal.Format(time.RFC3339),
+				RegionIds:       regionIDs,
+				Source:          source,
+				SourceUrl:       repository.ActivitySourceLink(source, externalID),
+			}
+			if minLng != nil && minLat != nil && maxLng != nil && maxLat != nil {
+				activity.Bbox = []float64{*minLng, *minLat, *maxLng, *maxLat}
+			}
+
+			activities = append(activities, activity)
 		}
 
-		activity := &activitiesv1.MapActivity{
-			ActivityId:      id,
-			Name:            name,
-			Sport:           sport,
-			DistanceMeters:  distanceMeters,
-			MovingTime:      movingTime,
-			ElevationMeters: elevation,
-			StartDateLocal:  startDateLocal.Format(time.RFC3339),
-			RegionIds:       regionIDs,
-			Source:          source,
-			SourceUrl:       repository.ActivitySourceLink(source, externalID),
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate map dataset rows: %w", rowsErr)
 		}
-		if minLng != nil && minLat != nil && maxLng != nil && maxLat != nil {
-			activity.Bbox = []float64{*minLng, *minLat, *maxLng, *maxLat}
-		}
-
-		activities = append(activities, activity)
-	}
-
-	if retErr = rows.Err(); retErr != nil {
-		return nil, fmt.Errorf("iterate map dataset rows: %w", retErr)
+		return nil
+	})
+	if retErr != nil {
+		return nil, retErr
 	}
 	return activities, nil
 }
@@ -1199,31 +1268,37 @@ func (r *ActivityRepository) AggregateActivities(ctx context.Context, filter rep
 
 	qb.append(" GROUP BY 1, 2, 3 ORDER BY 1, 2, 3")
 
-	rows, retErr := r.db.Query(ctx, qb.query, qb.args...)
-	if retErr != nil {
-		return nil, fmt.Errorf("query activity aggregate: %w", retErr)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var month, sport string
-		var geographic bool
-		var count, movingTime int32
-		var distance float64
-		if retErr = rows.Scan(&month, &sport, &geographic, &count, &movingTime, &distance); retErr != nil {
-			return nil, fmt.Errorf("scan aggregate row: %w", retErr)
+	retErr = r.withTenantTx(ctx, filter.UserID, func(ctx context.Context, q DBQuerier) error {
+		rows, queryErr := q.Query(ctx, qb.query, qb.args...)
+		if queryErr != nil {
+			return fmt.Errorf("query activity aggregate: %w", queryErr)
 		}
-		buckets = append(buckets, &activitiesv1.ActivityBucket{
-			Month:             month,
-			Sport:             sport,
-			Geographic:        geographic,
-			Count:             count,
-			MovingTimeSeconds: movingTime,
-			DistanceMeters:    distance,
-		})
-	}
-	if retErr = rows.Err(); retErr != nil {
-		return nil, fmt.Errorf("iterate aggregate rows: %w", retErr)
+		defer rows.Close()
+
+		for rows.Next() {
+			var month, sport string
+			var geographic bool
+			var count, movingTime int32
+			var distance float64
+			if scanErr := rows.Scan(&month, &sport, &geographic, &count, &movingTime, &distance); scanErr != nil {
+				return fmt.Errorf("scan aggregate row: %w", scanErr)
+			}
+			buckets = append(buckets, &activitiesv1.ActivityBucket{
+				Month:             month,
+				Sport:             sport,
+				Geographic:        geographic,
+				Count:             count,
+				MovingTimeSeconds: movingTime,
+				DistanceMeters:    distance,
+			})
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate aggregate rows: %w", rowsErr)
+		}
+		return nil
+	})
+	if retErr != nil {
+		return nil, retErr
 	}
 	return buckets, nil
 }

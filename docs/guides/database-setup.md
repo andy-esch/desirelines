@@ -259,6 +259,11 @@ on the secret:
 
 5. [Check the logins](#check-the-logins), then redeploy the affected workload.
 
+## Related Guides
+
+- **[PostgreSQL Row-Level Security](./postgres-rls.md)** — role/table RLS
+  inventory, PgBouncer transaction-local context, staged rollout, and rollback.
+
 ## Connection Pooling
 
 Neon's `-pooler` endpoints have built-in PgBouncer. The `postgres-writer` service auto-detects this and disables client-side pooling to avoid the "pool on pool" anti-pattern.

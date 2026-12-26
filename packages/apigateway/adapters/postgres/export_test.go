@@ -1,5 +1,6 @@
 package postgres
 
-// NewTestActivityRepository creates a repository backed by any DBQuerier.
-// Exported for use in integration tests (postgres_test package).
-var NewTestActivityRepository = newActivityRepository
+// NewTestActivityRepository creates a repository backed by a caller-managed
+// pgx.Tx (each repository operation runs inside a nested savepoint with
+// transaction-local tenant context). Exported for postgres_test integration tests.
+var NewTestActivityRepository = newActivityRepositoryFromTx

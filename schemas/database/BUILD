@@ -14,7 +14,11 @@ resources(
 
 resources(
     name="login_roles",
-    sources=["local/init-roles.sql", "scripts/grant-activity-connection-access.sql"],
+    sources=[
+        "local/init-roles.sql",
+        "scripts/grant-activity-connection-access.sql",
+        "scripts/verify-rls-readiness.sql",
+    ],
 )
 
 resources(
