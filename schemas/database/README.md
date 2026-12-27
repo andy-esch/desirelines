@@ -175,10 +175,10 @@ covers writes racing a scoped disconnect.
 ### Row-Level Security rollout
 
 [V0024](migrations/V0024__prepare_tenant_rls_policies.sql) prepares tenant-isolation
-RLS policies while leaving RLS disabled so Flyway-before-deploy rollouts never
-hit an empty-data window. Follow the
+RLS policies and [V0025](migrations/V0025__enable_tenant_rls.sql) enables them.
+Read-only logins see zero rows unless they set `app.current_user_id`. See the
 [PostgreSQL RLS guide](../../docs/guides/postgres-rls.md) for the readiness
-check (`scripts/verify-rls-readiness.sql`), stage-2 activation gate, and
+check (`scripts/verify-rls-readiness.sql`), activation prerequisites, and
 rollback procedure.
 
 ## Creating New Migrations

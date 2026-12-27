@@ -1,4 +1,4 @@
-"""Verify V0024 RLS policies, readiness checks, and every non-API login under active RLS."""
+"""Verify tenant RLS policies, readiness checks, and every non-API login under active RLS."""
 
 from datetime import UTC, datetime
 
@@ -67,11 +67,12 @@ def logins(db_session):
     return db_session
 
 
-def enable_rls(session) -> None:
+def set_rls(session, action: str) -> None:
+    """ENABLE or DISABLE RLS on every protected table (DISABLE is the rollback)."""
     session.execute(text("SET LOCAL ROLE desirelines_ddl_grp"))
     for table in PROTECTED_TABLES:
         session.execute(
-            text(f"ALTER TABLE desirelines.{table} ENABLE ROW LEVEL SECURITY")
+            text(f"ALTER TABLE desirelines.{table} {action} ROW LEVEL SECURITY")
         )
     session.execute(text("RESET ROLE"))
 
@@ -120,9 +121,17 @@ def test_readiness_script_passes_prepared_and_active_and_catches_regressions(log
                 logins.execute(readiness)
             sp.rollback()
 
-    # Stage 1 (V0024): policies prepared, RLS disabled. Verify under both search_path
-    # configurations because PostgreSQL deparses child FROM clauses qualified or
-    # unqualified depending on whether desirelines is on search_path.
+    # The migrations alone must leave RLS active.
+    with logins.begin_nested() as sp:
+        logins.execute(text("SET LOCAL app.expected_rls_stage = 'stage2'"))
+        logins.execute(readiness)
+        sp.rollback()
+
+    # Stage 1: policies prepared, RLS disabled (also the emergency-rollback state).
+    # Verify under both search_path configurations because PostgreSQL deparses child
+    # FROM clauses qualified or unqualified depending on whether desirelines is on
+    # search_path.
+    set_rls(logins, "DISABLE")
     logins.execute(readiness)
     for sp_setting in ("desirelines, public", "public"):
         with logins.begin_nested() as sp:
@@ -146,7 +155,7 @@ def test_readiness_script_passes_prepared_and_active_and_catches_regressions(log
     )
 
     # Stage 2: all 7 tables enabled.
-    enable_rls(logins)
+    set_rls(logins, "ENABLE")
     logins.execute(readiness)
     with logins.begin_nested() as sp:
         logins.execute(text("SET LOCAL app.expected_rls_stage = 'stage2'"))
@@ -313,7 +322,7 @@ def test_default_privileges_revoke_public_execute_on_new_functions(logins):
 
 
 def test_writer_and_backfill_keep_full_multi_tenant_operations_under_active_rls(logins):
-    # Seed a legacy tombstone row BEFORE enabling RLS to prove both:
+    # Seed a legacy tombstone row to prove both:
     # (1) writer/backfill still see legacy tombstones under active RLS to block resurrection,
     # (2) apigateway/reader are denied SELECT (42501) on deleted_activities and fences.
     logins.execute(
@@ -323,7 +332,6 @@ def test_writer_and_backfill_keep_full_multi_tenant_operations_under_active_rls(
             VALUES ('strava', '99001', 500)
         """)
     )
-    enable_rls(logins)
 
     # Writer ingests, updates, routes, tags, and deletes for two users without app.current_user_id.
     become(logins, "writer")
@@ -476,7 +484,6 @@ def test_deletion_and_security_definer_purges_work_under_active_rls(logins):
             "UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE"
         )
     )
-    enable_rls(logins)
 
     become(logins, "writer")
     SqlAlchemyActivityRepository(logins, owner=OWNER_A).insert(
