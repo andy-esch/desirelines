@@ -36,6 +36,9 @@ const (
 	// pgErrInsufficientPrivilege is PostgreSQL SQLSTATE 42501, raised on
 	// permission denials including RLS policy violations or SET row_security = off.
 	pgErrInsufficientPrivilege = "42501"
+	// pgErrQueryCanceled is PostgreSQL SQLSTATE 57014, raised on statement_timeout
+	// or client-initiated query cancellation.
+	pgErrQueryCanceled = "57014"
 
 	// tenantRLSErrorLogEvent is the structured slog "event" field matched by
 	// google_logging_metric.postgres_tenant_rls_errors in
@@ -349,7 +352,7 @@ func (r *ActivityRepository) queryTenantRows(
 				"pg_message", pgErr.Message,
 				"table_name", pgErr.TableName,
 			)
-		case errors.Is(err, errSetTenantContext):
+		case errors.Is(err, errSetTenantContext) && !isCanceledErr(ctx, err):
 			logger.ErrorContext(ctx, "failed to set transaction-local tenant context",
 				"event", tenantRLSErrorLogEvent,
 				"reason", tenantRLSReasonSetCtxFailed,
@@ -360,6 +363,18 @@ func (r *ActivityRepository) queryTenantRows(
 		return err
 	}
 	return nil
+}
+
+// isCanceledErr reports whether an error came from request cancellation,
+// deadline expiry, or PostgreSQL query_canceled (SQLSTATE 57014). Excluding
+// these prevents normal client disconnects during set_config from firing the
+// critical RLS alert.
+func isCanceledErr(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == pgErrQueryCanceled
 }
 
 func (r *ActivityRepository) log() *slog.Logger {

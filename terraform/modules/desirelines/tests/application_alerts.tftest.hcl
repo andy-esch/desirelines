@@ -140,7 +140,7 @@ run "dev_application_alerts" {
     condition = (
       strcontains(google_logging_metric.postgres_tenant_rls_errors.filter, "resource.type=\"cloud_run_revision\"") &&
       strcontains(google_logging_metric.postgres_tenant_rls_errors.filter, "resource.labels.service_name=\"desirelines-api-gateway\"") &&
-      strcontains(google_logging_metric.postgres_tenant_rls_errors.filter, "severity=ERROR") &&
+      strcontains(google_logging_metric.postgres_tenant_rls_errors.filter, "severity>=ERROR") &&
       strcontains(google_logging_metric.postgres_tenant_rls_errors.filter, "jsonPayload.event=\"postgres_tenant_rls_error\"") &&
       toset(keys(google_logging_metric.postgres_tenant_rls_errors.label_extractors)) == toset(["reason", "operation"])
     )
@@ -149,12 +149,14 @@ run "dev_application_alerts" {
 
   assert {
     condition = (
+      strcontains(one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).filter, "metric.type=\"logging.googleapis.com/user/desirelines_dev_postgres_tenant_rls_errors\"") &&
+      one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).comparison == "COMPARISON_GT" &&
       one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).threshold_value == 0 &&
       one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).duration == "0s" &&
       toset(one(one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).aggregations).group_by_fields) == toset(["metric.label.reason"]) &&
       one(one(google_monitoring_alert_policy.postgres_tenant_rls_error.alert_strategy).notification_channel_strategy).renotify_interval == "86400s"
     )
-    error_message = "The RLS error alert must page immediately (>0 in 5m) grouped by reason with the critical renotify cadence."
+    error_message = "The RLS error alert must bind to the RLS log-based metric and page immediately (>0 in 5m) grouped by reason with the critical renotify cadence."
   }
 }
 

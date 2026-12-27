@@ -19,6 +19,7 @@ look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.
 - [apigateway /api/health uptime failing](apigateway-uptime-failing.md)
 - [frontend root uptime failing](frontend-uptime-failing.md)
 - [No Strava webhook events received in 24h](webhook-events-absent.md)
+- [apigateway PostgreSQL tenant context / RLS error](postgres-tenant-rls-error.md)
 
 ## High
 

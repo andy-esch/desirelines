@@ -16,6 +16,7 @@
 #
 # What stays here:
 #   - Notification channels (email + Slack composite locals)
+#   - Log-based metrics, their alerts, and log exclusions
 #   - Top-level outputs (dashboard URL + alert policy IDs)
 #
 # Custom OTel metrics from both languages land as
@@ -318,7 +319,7 @@ resource "google_logging_metric" "postgres_tenant_rls_errors" {
   filter = <<-EOT
     resource.type="cloud_run_revision"
     resource.labels.service_name="${google_cloud_run_v2_service.api_gateway.name}"
-    severity=ERROR
+    severity>=ERROR
     jsonPayload.event="postgres_tenant_rls_error"
   EOT
 
@@ -353,21 +354,20 @@ resource "google_monitoring_alert_policy" "postgres_tenant_rls_error" {
 
   documentation {
     content = <<-EOT
-      **Guide & Rollback**: docs/guides/postgres-rls.md
+      **Runbook**: docs/runbooks/postgres-tenant-rls-error.md
 
       **CRITICAL**: `apigateway` emitted a structured `postgres_tenant_rls_error`
       ERROR log (`invalid_tenant_context`, `set_tenant_context_failed`, or
       `postgres_42501`).
 
       **Action Required**:
-      1. Inspect the alert's `reason` and `operation` labels (no user IDs are
-         logged or included in metrics).
+      1. Inspect the alert's `reason` label, then check Cloud Logging (or
+         Metrics Explorer) for the affected `operation`, `table_name`, and
+         `pg_message` (no user IDs are logged or included in metrics).
       2. Run the read-only readiness check to detect grant or policy drift:
          `./scripts/database/connect.sh ${var.environment} --admin < schemas/database/scripts/verify-rls-readiness.sql`
-      3. If `reason=postgres_42501`, check recent migrations and `apigateway`
-         logs for `table_name` and `pg_message`. Never widen `apigateway`
-         grants or add `BYPASSRLS`; follow the emergency rollback procedure in
-         `docs/guides/postgres-rls.md`.
+      3. Never widen `apigateway` grants or add `BYPASSRLS`; follow the
+         emergency rollback procedure in `docs/guides/postgres-rls.md`.
     EOT
   }
 

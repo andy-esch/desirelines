@@ -147,8 +147,9 @@ creates an empty-data window while older revisions run without `set_config`.
    ```
 
    Expect `RLS readiness verified: stage 1`.
-3. Monitor `apigateway` P95 latency, SLO 5 budget, and logs in prod for any
-   `rejected invalid tenant context` or `42501` errors.
+3. Monitor `apigateway` P95 latency, SLO 5 budget, and
+   `jsonPayload.event="postgres_tenant_rls_error"` logs in prod (see
+   [`postgres-tenant-rls-error.md`](../runbooks/postgres-tenant-rls-error.md)).
 
 ### Stage 2 Prerequisites (Before Writing `V0025`)
 
