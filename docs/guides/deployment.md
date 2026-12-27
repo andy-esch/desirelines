@@ -145,8 +145,16 @@ Merge to main triggers automatic dev deployment. No manual terraform needed.
 
 ### Manual recovery
 
-Use the deploy repo's retry or forced-redeploy workflows for backend recovery.
-They require Flyway success for the selected candidate before Terraform apply.
+If verification reports `Build inputs changed`, compare the build log's baseline
+and selected images with the last deployed digest map. A successful dispatch
+followed by a failed deploy can leave an old image in that map. A retry of the
+same candidate cannot build a missing image. Use a new main release that
+rebuilds the affected images. A change to a shared [build input](../../scripts/ci/image-build-inputs.json)
+rebuilds all three. Verify the signed builds before starting a fresh tagged
+dev deployment.
+
+Use the deploy repo's retry or forced-redeploy workflows for backend recovery
+when the images already match. They require Flyway success before Terraform apply.
 Local Terraform apply does not automatically run this gate; follow the deploy
 repo's recovery instructions and migration prerequisites before any local apply.
 

@@ -427,6 +427,31 @@ class TestRelease:
         assert f"git_sha={target}\n" in output
         assert "any=true\n" in output
 
+    def test_shared_release_change_rebuilds_all_after_separate_dispatches(self) -> None:
+        # A Python build can dispatch successfully while dev still has the old
+        # digest. The next Go-only build compares against the dispatch.
+        self.write("packages/stravapipe/tests/integration/test_writer.py")
+        dispatched = self.commit()
+        self.write("packages/shared/allowlist.go")
+        candidate = self.commit()
+        result = self.hosted_matrix(candidate, successful_history(dispatched))
+        assert result.returncode == 0, result.stderr
+        assert {entry["image"] for entry in json.loads(result.stdout)["include"]} == {
+            "dispatcher",
+            "apigateway",
+        }
+        assert f"Build baseline: {dispatched}" in result.stderr
+        assert f"candidate: {candidate}" in result.stderr
+        assert "selected images: dispatcher, apigateway" in result.stderr
+
+        self.write("scripts/ci/image_release.py")
+        recovery = self.commit()
+        result = self.hosted_matrix(recovery, successful_history(candidate))
+        assert result.returncode == 0, result.stderr
+        assert {
+            entry["image"] for entry in json.loads(result.stdout)["include"]
+        } == self.all_images
+
     def test_no_successful_history_builds_all_images(self) -> None:
         result = self.hosted_matrix(
             self.before, {"total_count": 0, "workflow_runs": []}
