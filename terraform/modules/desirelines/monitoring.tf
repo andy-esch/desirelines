@@ -218,6 +218,82 @@ resource "google_monitoring_alert_policy" "unknown_sport_type_detected" {
   }
 }
 
+# ============================================================================
+# Account deleted — log-based metric + alert
+# ============================================================================
+# Strava requires written confirmation once a user's data is deleted, and the app
+# can't send one yet. This tells the operator that a confirmation is due.
+#
+# deletion_service_app.py writes jsonPayload.cleanup_scope only after every store
+# succeeds, so failures and skipped events don't count. "connection" cleanup keeps
+# the account and isn't counted here.
+#
+# The metric has no labels on purpose. A legacy UID is a Strava athlete ID, and
+# alert emails outlive the logs.
+resource "google_logging_metric" "account_deleted" {
+  name        = "${var.project_name}_${var.environment}_account_deleted"
+  description = "Accounts whose cleanup finished in every store after a Strava disconnect."
+
+  filter = <<-EOT
+    resource.type="cloud_run_revision"
+    resource.labels.service_name="${google_cloud_run_v2_service.deletion_service.name}"
+    jsonPayload.cleanup_scope="legacy_account"
+  EOT
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+  }
+}
+
+resource "google_monitoring_alert_policy" "account_deleted" {
+  display_name = "📬 Account deleted: written confirmation due"
+  combiner     = "OR"
+
+  documentation {
+    content = <<-EOT
+      **Runbook**: docs/runbooks/account-deleted.md
+
+      **ACTION NEEDED**: An account was deleted after its owner disconnected
+      Strava. Nothing failed. Strava requires written confirmation to that person,
+      and the app doesn't send one.
+
+      Follow the runbook to find the account, check that nothing is left, and send
+      the message. Don't copy the user ID into email or chat.
+    EOT
+  }
+
+  conditions {
+    display_name = "At least one account deleted"
+
+    condition_threshold {
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.account_deleted.name}\" AND resource.type=\"cloud_run_revision\""
+      duration        = "0s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  notification_channels = local.notification_channels
+
+  alert_strategy {
+    # The shortest allowed. A second deletion while this is open sends no new
+    # notification, so the runbook has the operator check for more than one.
+    auto_close = "1800s"
+  }
+}
+
 # Output the dashboard URL for easy access
 output "monitoring_dashboard_url" {
   description = "URL to the GCP Monitoring Dashboard"
@@ -253,6 +329,7 @@ output "alert_policy_ids" {
     webhook_deauth_cleanup_failing  = one(google_monitoring_alert_policy.webhook_deauth_cleanup_failing[*].id)
     webhook_deauth_incomplete       = one(google_monitoring_alert_policy.webhook_deauth_incomplete[*].id)
     unknown_sport_type_detected     = google_monitoring_alert_policy.unknown_sport_type_detected.id
+    account_deleted                 = google_monitoring_alert_policy.account_deleted.id
   }
 }
 # Cloud Run request logs are created before application middleware runs and
