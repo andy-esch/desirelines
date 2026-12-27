@@ -47,9 +47,6 @@ vi.mock("../components/AuthErrorBanner", () => ({
 vi.mock("../components/PageLoader", () => ({
   default: () => null,
 }));
-vi.mock("../components/PageTransition", () => ({
-  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
 vi.mock("../components/PageErrorFallback", () => ({
   PageErrorFallback: ({ error }: { error: unknown }) => (
     <div data-testid="error-fallback">{error instanceof Error ? error.message : String(error)}</div>
