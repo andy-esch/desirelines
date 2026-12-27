@@ -10,13 +10,13 @@ import (
 func TestStateRoundTrip(t *testing.T) {
 	secret := []byte("test-secret-key-32-bytes-long!!!")
 
-	state, err := generateState(secret)
+	state, err := generateState(secret, testIntent)
 	if err != nil {
 		t.Fatalf("generateState() error = %v", err)
 	}
 
-	if validateErr := validateState(state, secret); validateErr != nil {
-		t.Errorf("validateState() error = %v", validateErr)
+	if intent, validateErr := validateState(state, secret); validateErr != nil || intent != testIntent {
+		t.Errorf("validateState() = %q, %v", intent, validateErr)
 	}
 }
 
@@ -35,7 +35,7 @@ func TestStateExpired(t *testing.T) {
 		t.Fatalf("failed to create expired token: %v", err)
 	}
 
-	if validateErr := validateState(signed, secret); validateErr == nil {
+	if _, validateErr := validateState(signed, secret); validateErr == nil {
 		t.Error("validateState() expected error for expired token, got nil")
 	}
 }
@@ -44,12 +44,12 @@ func TestStateWrongSecret(t *testing.T) {
 	secret := []byte("test-secret-key-32-bytes-long!!!")
 	wrongSecret := []byte("wrong-secret-key-32-bytes-long!!")
 
-	state, err := generateState(secret)
+	state, err := generateState(secret, testIntent)
 	if err != nil {
 		t.Fatalf("generateState() error = %v", err)
 	}
 
-	if validateErr := validateState(state, wrongSecret); validateErr == nil {
+	if _, validateErr := validateState(state, wrongSecret); validateErr == nil {
 		t.Error("validateState() expected error for wrong secret, got nil")
 	}
 }
@@ -57,7 +57,7 @@ func TestStateWrongSecret(t *testing.T) {
 func TestStateTampered(t *testing.T) {
 	secret := []byte("test-secret-key-32-bytes-long!!!")
 
-	state, err := generateState(secret)
+	state, err := generateState(secret, testIntent)
 	if err != nil {
 		t.Fatalf("generateState() error = %v", err)
 	}
@@ -65,7 +65,7 @@ func TestStateTampered(t *testing.T) {
 	// Flip a character in the middle of the token
 	tampered := []byte(state)
 	tampered[len(tampered)/2] ^= 0xFF
-	if validateErr := validateState(string(tampered), secret); validateErr == nil {
+	if _, validateErr := validateState(string(tampered), secret); validateErr == nil {
 		t.Error("validateState() expected error for tampered token, got nil")
 	}
 }
@@ -73,7 +73,7 @@ func TestStateTampered(t *testing.T) {
 func TestStateEmpty(t *testing.T) {
 	secret := []byte("test-secret-key-32-bytes-long!!!")
 
-	if err := validateState("", secret); err == nil {
+	if _, err := validateState("", secret); err == nil {
 		t.Error("validateState() expected error for empty string, got nil")
 	}
 }
@@ -81,7 +81,7 @@ func TestStateEmpty(t *testing.T) {
 func TestStateMalformed(t *testing.T) {
 	secret := []byte("test-secret-key-32-bytes-long!!!")
 
-	if err := validateState("not-a-jwt", secret); err == nil {
+	if _, err := validateState("not-a-jwt", secret); err == nil {
 		t.Error("validateState() expected error for malformed string, got nil")
 	}
 }
@@ -99,7 +99,7 @@ func TestStateRejectsUnexpectedHMACAlgorithm(t *testing.T) {
 		t.Fatalf("failed to sign HS512 state: %v", err)
 	}
 
-	if validateErr := validateState(signed, secret); validateErr == nil {
+	if _, validateErr := validateState(signed, secret); validateErr == nil {
 		t.Error("validateState() accepted HS512 even though the service only signs HS256")
 	}
 }
@@ -113,7 +113,7 @@ func TestStateRequiresExpiryAndNonce(t *testing.T) {
 		t.Fatalf("failed to sign incomplete state: %v", err)
 	}
 
-	if validateErr := validateState(signed, secret); validateErr == nil {
+	if _, validateErr := validateState(signed, secret); validateErr == nil {
 		t.Error("validateState() accepted state without expiry and nonce")
 	}
 }
@@ -121,11 +121,11 @@ func TestStateRequiresExpiryAndNonce(t *testing.T) {
 func TestStateUniqueNonces(t *testing.T) {
 	secret := []byte("test-secret-key-32-bytes-long!!!")
 
-	state1, err := generateState(secret)
+	state1, err := generateState(secret, testIntent)
 	if err != nil {
 		t.Fatalf("generateState() error = %v", err)
 	}
-	state2, err := generateState(secret)
+	state2, err := generateState(secret, testIntent)
 	if err != nil {
 		t.Fatalf("generateState() error = %v", err)
 	}

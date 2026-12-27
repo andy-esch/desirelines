@@ -16,17 +16,16 @@ function AuthComplete() {
     if (signInStarted) return;
     signInStarted = true;
 
-    const hash = window.location.hash; // "#token=abc123"
-    const token = new URLSearchParams(hash.slice(1)).get("token");
+    const hash = window.location.hash;
+    history.replaceState(null, "", window.location.pathname);
+    const tokens = new URLSearchParams(hash.slice(1)).getAll("token");
+    const token = tokens.length === 1 ? tokens[0] : undefined;
 
     if (!token) {
       signInStarted = false;
       void navigate({ to: "/auth/error", search: { error: "missing_token" } });
       return;
     }
-
-    // Clear fragment from URL immediately (defense in depth — prevent token leakage)
-    history.replaceState(null, "", window.location.pathname);
 
     void authService
       .signInWithToken(token)

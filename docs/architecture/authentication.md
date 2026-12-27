@@ -8,12 +8,22 @@ Signed-out users see client-side demo data.
 
 ## Auth Flow
 
-1. The gateway redirects /auth/strava to the callback origin to bind a
-   signed OAuth state token to the browser's Firebase Hosting __session cookie.
-2. /auth/callback validates state and cookie, exchanges the code, resolves the
-   UID and rechecks admission and bridge status in the credential transaction.
-3. The frontend exchanges the Firebase custom token from /auth/complete for
-   the ID token used by the API and Firestore.
+1. The sign-in button calls `/auth/strava`. The gateway redirects to
+   `/auth/start` on the configured frontend so a Hosting alias cannot strand
+   the tab's session storage. The page stores a random, ten-minute intent
+   and sends it to `/auth/strava?intent=…`.
+2. The gateway forwards the intent to `/auth/strava/start` on the configured
+   callback origin. The signed OAuth state carries the intent and is bound
+   to the browser with the `__session` cookie.
+3. `/auth/callback` validates state and cookie before exchanging the code,
+   resolves the app UID through the registry and rechecks admission and
+   bridge status in the credential write transaction. The gateway puts the
+   same intent in the Firebase custom token's signed claims.
+4. [The completion page](../../packages/web/src/routes/auth/complete.tsx)
+   clears the fragment. The [auth service](../../packages/web/src/services/auth/FirebaseAuthService.ts)
+   consumes the initiating tab's intent once. It rejects mismatches and
+   account switches before Firebase accepts the token. Firebase verifies
+   the signature and issues the ID token used by the API and Firestore.
 
 ## Session admission
 
@@ -82,6 +92,8 @@ Config creates and updates also require
 `schemaVersion`, `userId` and `lastUpdated`, with a matching `userId`.
 Publish the rules for the named database using the reviewed GitOps procedure.
 Verify legacy sign-in and denial after admission removal before enabling email.
+Deploy the gateway and frontend together. A browser mid-login during the
+transition may need to restart sign-in.
 
 The gateway requires verified, sealed bootstrap evidence through
 [`identity-rollout.json`](../../scripts/ci/identity-rollout.json). Missing or inactive
@@ -134,7 +146,7 @@ reaching Firestore or the demo's storage around it.
 ```
 Local dev flow:
 1. User clicks "Connect with Strava"
-2. The mock OAuth client redirects to the gateway callback
+2. The normal browser handoff runs with the gateway callback as the mock authorization URL
 3. HandleCallback validates state JWT, calls MockOAuthClient.ExchangeCode → hardcoded athlete
 4. MockAuthStore.WriteAuthData → no-op
 5. Firebase Admin SDK mints custom token against Auth emulator

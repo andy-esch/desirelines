@@ -67,14 +67,18 @@ func (m *mockAllowlist) IsAllowed(_ context.Context, athleteID string) (bool, er
 	return m.allowed, m.err
 }
 
+const testIntent = "0123456789abcdef0123456789abcdef"
+
 type mockFirebase struct {
-	token string
-	err   error
+	intent any
+	token  string
+	err    error
 
 	calledWith string
 }
 
-func (m *mockFirebase) CustomToken(_ context.Context, uid string) (string, error) {
+func (m *mockFirebase) CustomTokenWithClaims(_ context.Context, uid string, claims map[string]any) (string, error) {
+	m.intent = claims["login_intent"]
 	m.calledWith = uid
 	return m.token, m.err
 }
@@ -216,11 +220,36 @@ func TestHandleInitiate_CanonicalizesHostingAlias(t *testing.T) {
 	if w.Code != http.StatusFound {
 		t.Fatalf("status = %d, want 302", w.Code)
 	}
-	if got, want := w.Header().Get("Location"), "https://api.example.com/auth/strava/start"; got != want {
+	if got, want := w.Header().Get("Location"), "https://app.example.com/auth/start"; got != want {
 		t.Errorf("Location = %q, want canonical callback-origin URL %q", got, want)
 	}
 	if got := w.Header().Values("Set-Cookie"); len(got) != 0 {
 		t.Errorf("alias redirect unexpectedly minted state cookie: %v", got)
+	}
+}
+
+func TestHandleInitiateForwardsOnlyValidIntent(t *testing.T) {
+	h := newTestHandler(t, &mockStravaOAuth{}, &mockTokenStore{}, &mockAllowlist{}, &mockFirebase{})
+	for _, tc := range []struct{ intent, want string }{
+		{testIntent, "https://api.example.com/auth/strava/start?intent=" + testIntent},
+		{"bad", "https://app.example.com/auth/error?error=invalid_state"},
+	} {
+		w := httptest.NewRecorder()
+		h.HandleInitiate(w, httptest.NewRequest(http.MethodGet, "/auth/strava?intent="+tc.intent+"&redirect=https://evil.example", nil))
+		if got := w.Header().Get("Location"); got != tc.want {
+			t.Errorf("Location = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestHandleInitiateStartRequiresIntent(t *testing.T) {
+	h := newTestHandler(t, &mockStravaOAuth{}, &mockTokenStore{}, &mockAllowlist{}, &mockFirebase{})
+	for _, suffix := range []string{"", "?intent=bad"} {
+		w := httptest.NewRecorder()
+		h.HandleInitiateStart(w, httptest.NewRequest(http.MethodGet, "/auth/strava/start"+suffix, nil))
+		if !strings.HasSuffix(w.Header().Get("Location"), "error=invalid_state") || len(w.Result().Cookies()) != 0 {
+			t.Fatal("bad intent reached OAuth state issuance")
+		}
 	}
 }
 
@@ -232,7 +261,7 @@ func TestHandleInitiateStart(t *testing.T) {
 		&mockFirebase{},
 	)
 
-	req := httptest.NewRequest(http.MethodGet, "/auth/strava/start", nil)
+	req := httptest.NewRequest(http.MethodGet, "/auth/strava/start?intent="+testIntent, nil)
 	w := httptest.NewRecorder()
 
 	h.HandleInitiateStart(w, req)
@@ -297,7 +326,7 @@ func TestHandleInitiateStart_MergesExistingQueryParams(t *testing.T) {
 		&mockFirebase{},
 	)
 
-	req := httptest.NewRequest(http.MethodGet, "/auth/strava/start", nil)
+	req := httptest.NewRequest(http.MethodGet, "/auth/strava/start?intent="+testIntent, nil)
 	w := httptest.NewRecorder()
 
 	h.HandleInitiateStart(w, req)
@@ -369,7 +398,7 @@ func TestFirebaseHostingStateCookieRoundTrip(t *testing.T) {
 		t.Fatalf("NewHandler: %v", err)
 	}
 
-	startURL, err := url.Parse("http://canonical.example/api/auth/strava/start")
+	startURL, err := url.Parse("http://canonical.example/api/auth/strava/start?intent=" + testIntent)
 	if err != nil {
 		t.Fatalf("parse start URL: %v", err)
 	}
@@ -447,7 +476,7 @@ func TestStateCookieIsSingleUse(t *testing.T) {
 		t.Fatalf("cookiejar.New: %v", err)
 	}
 
-	startURL, err := url.Parse("http://canonical.example/api/auth/strava/start")
+	startURL, err := url.Parse("http://canonical.example/api/auth/strava/start?intent=" + testIntent)
 	if err != nil {
 		t.Fatalf("parse start URL: %v", err)
 	}
@@ -496,7 +525,7 @@ func TestStateCookieIsSingleUse(t *testing.T) {
 func TestHandleCallback(t *testing.T) {
 	stateSecret := []byte("test-secret-key-32-bytes-long!!!")
 
-	validState, err := generateState(stateSecret)
+	validState, err := generateState(stateSecret, testIntent)
 	if err != nil {
 		t.Fatalf("failed to generate state: %v", err)
 	}
@@ -808,7 +837,7 @@ func TestHandleCallback(t *testing.T) {
 // regressions where every login would fail with "insufficient_scope".
 func TestValidateScope_AcceptsBothCommaAndSpaceSeparated(t *testing.T) {
 	stateSecret := []byte("test-secret-key-32-bytes-long!!!")
-	validState, err := generateState(stateSecret)
+	validState, err := generateState(stateSecret, testIntent)
 	if err != nil {
 		t.Fatalf("failed to generate state: %v", err)
 	}
@@ -873,7 +902,7 @@ func TestValidateScope_AcceptsBothCommaAndSpaceSeparated(t *testing.T) {
 func TestHandleCallback_HappyPathVerifiesArguments(t *testing.T) {
 	stateSecret := []byte("test-secret-key-32-bytes-long!!!")
 
-	validState, err := generateState(stateSecret)
+	validState, err := generateState(stateSecret, testIntent)
 	if err != nil {
 		t.Fatalf("failed to generate state: %v", err)
 	}

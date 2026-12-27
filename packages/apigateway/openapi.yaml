@@ -61,20 +61,21 @@ paths:
       tags: [Auth]
       summary: Initiate Strava OAuth flow
       description: |
-        Entry point for login. Redirects to /auth/strava/start on the canonical
-        callback origin so the browser-bound state cookie is always minted on
-        the host Strava returns to, even when a deployment exposes several
-        Firebase Hosting domains. Mints no state and sets no cookie itself.
+        Without an intent, redirect to the canonical frontend /auth/start.
+        With an intent, forward it to /auth/strava/start on the callback origin.
+        Neither redirect sets a cookie.
       operationId: authInitiate
       security: []
+      parameters:
+        - $ref: '#/components/parameters/LoginIntent'
       responses:
         '302':
-          description: Redirect to the canonical state-minting endpoint
+          description: Redirect to the next login step or an error page
           headers:
             Location:
               schema:
                 type: string
-              description: Absolute /auth/strava/start URL on the configured callback origin
+              description: Canonical frontend start page, callback-origin start endpoint or error page
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
@@ -89,6 +90,14 @@ paths:
         Strava's authorization page.
       operationId: authInitiateStart
       security: []
+      parameters:
+        - name: intent
+          in: query
+          required: true
+          description: Single-use browser tab intent from the canonical frontend
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{32}$'
       responses:
         '302':
           description: Redirect to Strava authorization page
@@ -110,8 +119,9 @@ paths:
       summary: Handle Strava OAuth callback
       description: |
         Receives the authorization code from Strava, exchanges it for tokens,
-        validates the athlete against the allowlist, stores tokens and profile,
-        creates a Firebase custom token, and redirects to the frontend.
+        checks admission and the sign-in bridge for the resolved UID, then
+        stores the grant and profile. Returns a Firebase custom token with
+        the signed state's tab intent in its claims.
       operationId: authCallback
       security: []
       parameters:
@@ -703,6 +713,13 @@ components:
         authorize this endpoint. This check is omitted in local development.
 
   parameters:
+    LoginIntent:
+      name: intent
+      in: query
+      description: Single-use browser tab intent from the canonical frontend
+      schema:
+        type: string
+        pattern: '^[a-f0-9]{32}$'
     year:
       name: year
       in: path

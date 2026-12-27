@@ -38,6 +38,7 @@ const (
 	approvalPromptAuto   = "auto"
 	paramState           = "state"
 	paramCode            = "code"
+	paramIntent          = "intent"
 )
 
 // HandlerConfig holds configuration for the OAuth auth handler.
@@ -144,19 +145,34 @@ func validateExternalURL(label, raw string, requireHTTPS bool, leakReason string
 	return u, nil
 }
 
-// HandleInitiate handles GET /auth/strava by redirecting the browser to the
-// canonical state-minting endpoint on the configured callback origin. It must
-// not set the state cookie itself: Firebase Hosting strips every rewritten
-// Set-Cookie except __session, and a cookie minted on a non-canonical Hosting
-// alias would not be sent to the configured callback host.
+// HandleInitiate first puts the browser on the canonical frontend to create a
+// tab intent. The return trip sends that intent to the canonical cookie host.
 func (h *Handler) HandleInitiate(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, h.initiateURL, http.StatusFound)
+	// The first hop canonicalizes the frontend too. An alias cannot share
+	// sessionStorage with the origin that receives the Firebase token.
+	intent := r.URL.Query().Get(paramIntent)
+	if intent == "" {
+		http.Redirect(w, r, h.frontendURL.JoinPath("auth", "start").String(), http.StatusFound)
+		return
+	}
+	if !loginIntent.MatchString(intent) {
+		h.redirectError(w, r, "invalid_state")
+		return
+	}
+	// #nosec G710 -- The target is configured at startup. Only the validated
+	// 32-character hex intent can enter the query.
+	http.Redirect(w, r, h.initiateURL+"?intent="+intent, http.StatusFound)
 }
 
 // HandleInitiateStart handles GET /auth/strava/start on the canonical callback
 // origin. It generates the browser-bound state and then redirects to Strava.
 func (h *Handler) HandleInitiateStart(w http.ResponseWriter, r *http.Request) {
-	state, err := generateState(h.stateSecret)
+	intent := r.URL.Query().Get(paramIntent)
+	if !loginIntent.MatchString(intent) {
+		h.redirectError(w, r, "invalid_state")
+		return
+	}
+	state, err := generateState(h.stateSecret, intent)
 	if err != nil {
 		h.logger.Error("Failed to generate state token", "error", err)
 		h.redirectError(w, r, "server_error")
@@ -234,7 +250,7 @@ func (h *Handler) clearStateCookie(w http.ResponseWriter) {
 
 // validateAndConsumeState authenticates the callback against the browser that
 // initiated the flow and clears the one-shot binding on every path.
-func (h *Handler) validateAndConsumeState(w http.ResponseWriter, r *http.Request) bool {
+func (h *Handler) validateAndConsumeState(w http.ResponseWriter, r *http.Request) string {
 	state := r.URL.Query().Get(paramState)
 	stateCookie, cookieErr := r.Cookie(h.stateCookie)
 	h.clearStateCookie(w)
@@ -243,14 +259,15 @@ func (h *Handler) validateAndConsumeState(w http.ResponseWriter, r *http.Request
 		subtle.ConstantTimeCompare([]byte(state), []byte(stateCookie.Value)) != 1 {
 		h.logger.Warn("Missing or mismatched OAuth state cookie")
 		h.redirectError(w, r, "invalid_state")
-		return false
+		return ""
 	}
-	if err := validateState(state, h.stateSecret); err != nil {
+	intent, err := validateState(state, h.stateSecret)
+	if err != nil {
 		h.logger.Warn("Invalid state token", "error", err)
 		h.redirectError(w, r, "invalid_state")
-		return false
+		return ""
 	}
-	return true
+	return intent
 }
 
 // HandleCallback handles GET /auth/callback.
@@ -261,7 +278,8 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// success or error callback. Otherwise an attacker can forge an error
 	// callback to disrupt a victim's login, and a signed-but-unbound state still
 	// permits login CSRF/session swapping.
-	if !h.validateAndConsumeState(w, r) {
+	intent := h.validateAndConsumeState(w, r)
+	if intent == "" {
 		return
 	}
 
@@ -354,7 +372,7 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create Firebase custom token
-	customToken, err := h.firebase.CustomToken(ctx, owner.UID)
+	customToken, err := h.firebase.CustomTokenWithClaims(ctx, owner.UID, map[string]any{"login_intent": intent})
 	if err != nil {
 		h.logger.Error("Failed to create Firebase custom token", "error", err, "athlete_id", athleteID)
 		h.redirectError(w, r, "server_error")

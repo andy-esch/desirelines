@@ -38,5 +38,5 @@ type TokenStore interface {
 // updates so that provider profile data cannot reach the Auth user record.
 // firebase.google.com/go/v4/auth.Client satisfies this interface directly.
 type FirebaseAuthClient interface {
-	CustomToken(ctx context.Context, uid string) (string, error)
+	CustomTokenWithClaims(ctx context.Context, uid string, claims map[string]any) (string, error)
 }
