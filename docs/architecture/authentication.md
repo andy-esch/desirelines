@@ -61,6 +61,7 @@ in the [ownership handoff](../guides/deauthorization-cleanup.md).
 | Signed in and admitted | Real data from PostgreSQL via API Gateway |
 | Not on allowlist | Redirect to `/auth/error?error=not_invited` |
 | OAuth denied | Redirect to `/auth/error?error=access_denied` |
+| Activity permission not granted | Redirect to `/auth/error?error=insufficient_scope` |
 | Retired Strava sign-in | Redirect to `/auth/error?error=sign_in_moved` |
 
 ## Security Properties

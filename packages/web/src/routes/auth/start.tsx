@@ -22,7 +22,11 @@ function AuthStart() {
     }
   }, [loading, user, navigate]);
 
-  return <p className="text-text-muted">Starting sign-in…</p>;
+  return (
+    <div className="flex items-center justify-center grow">
+      <p className="text-text-muted">Starting sign-in...</p>
+    </div>
+  );
 }
 
 export const Route = createFileRoute("/auth/start")({ component: AuthStart });

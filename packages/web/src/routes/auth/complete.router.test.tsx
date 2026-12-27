@@ -2,6 +2,7 @@ import { StrictMode, useEffect } from "react";
 import { act, render, screen } from "@testing-library/react";
 import { RouterProvider } from "@tanstack/react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { logger } from "../../lib/logger";
 import { createAppRouter } from "../../router";
 
 // The real router, root layout and page transition: a remount of the callback page
@@ -59,11 +60,14 @@ describe("Strava callback in the app router", () => {
   });
 
   it("keeps the reason when the sign-in is rejected", async () => {
+    const logged = vi.spyOn(logger, "error").mockImplementation(() => {});
     mocks.signInWithToken.mockRejectedValue(new Error("rejected"));
     const { router, view } = await returnFromStrava("#token=abc");
     expect(await screen.findByText(/Couldn't complete sign-in/)).toBeInTheDocument();
     await settle();
     expect(router.state.location.search).toEqual({ error: "sign_in_failed" });
+    expect(logged).toHaveBeenCalledExactlyOnceWith("Sign-in failed:", "rejected");
+    logged.mockRestore();
     expect(mocks.signInWithToken).toHaveBeenCalledOnce();
     view.unmount();
   });
