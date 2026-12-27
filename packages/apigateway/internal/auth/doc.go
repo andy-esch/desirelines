@@ -36,6 +36,7 @@
 //   - invalid_state: CSRF state token invalid or expired
 //   - missing_code: No authorization code in callback
 //   - exchange_failed: Strava token exchange failed or returned invalid data
+//   - insufficient_scope: The user did not grant activity:read_all
 //   - not_invited: No active mapping or the app UID is not admitted
 //   - sign_in_moved: This account retired Strava sign-in
 //   - server_error: Internal error (Firestore, Firebase, etc.)
