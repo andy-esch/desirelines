@@ -46,6 +46,27 @@ afterAll(async () => {
 });
 
 describe("direct Firestore admission", () => {
+  it("keeps invitations and feature gates server-only, even for an admitted owner", async () => {
+    await seedFirestoreFixture("invitations/test-invitation");
+    await seedFirestoreFixture("identity_migration/independent_accounts");
+    try {
+      for (const path of [
+        "invitations/test-invitation",
+        "identity_migration/independent_accounts",
+      ]) {
+        await expect(getDocFromServer(doc(db, path))).rejects.toMatchObject({
+          code: "permission-denied",
+        });
+        await expect(setDoc(doc(db, path), { invitations: true })).rejects.toMatchObject({
+          code: "permission-denied",
+        });
+      }
+    } finally {
+      await deleteFirestoreFixture("invitations/test-invitation");
+      await deleteFirestoreFixture("identity_migration/independent_accounts");
+    }
+  });
+
   it("denies config and profile access to an authenticated, never-admitted UID", async () => {
     const unadmittedUid = (await signInAnonymously(testAuth)).user.uid;
     try {

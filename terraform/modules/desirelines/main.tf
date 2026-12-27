@@ -605,6 +605,14 @@ resource "google_service_account_iam_member" "api_gateway_token_creator" {
   member             = "serviceAccount:${google_service_account.api_gateway.email}"
 }
 
+# The admission check for email sign-in reads the caller's current login. This is
+# the narrowest predefined role that can, and it can't change logins.
+resource "google_project_iam_member" "api_gateway_firebase_auth_viewer" {
+  project = var.gcp_project_id
+  role    = "roles/firebaseauth.viewer"
+  member  = "serviceAccount:${google_service_account.api_gateway.email}"
+}
+
 # API Gateway needs Firestore access to check the athlete allowlist and
 # store OAuth tokens/profiles during the Strava auth callback.
 # Server SDK authorization uses IAM and bypasses client Security Rules.

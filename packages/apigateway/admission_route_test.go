@@ -1,0 +1,87 @@
+package apigateway_test
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"firebase.google.com/go/v4/auth"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/server"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
+	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
+	"github.com/andy-esch/desirelines/packages/apigateway/pkg/cors"
+	"github.com/andy-esch/desirelines/packages/shared/ratelimit"
+)
+
+type unadmittedLogin struct{}
+
+func (unadmittedLogin) VerifyIDTokenAndCheckRevoked(context.Context, string) (*auth.Token, error) {
+	return &auth.Token{UID: "unadmitted"}, nil
+}
+
+// The admission route sits outside the app-access check, so it must bring its own
+// login check, cache policy and rate limit.
+func TestAdmissionRouteProtections(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	identity, err := middleware.NewIdentityMiddleware(unadmittedLogin{}, logger, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corsHandler, err := cors.NewHandler([]string{"https://app.example.com"}, logger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	calls := 0
+	router := server.NewRouter(
+		server.RouterConfig{
+			CORSHandler:        corsHandler,
+			AuthMiddleware:     &testutil.AuthMiddleware{UserID: "admitted"},
+			IdentityMiddleware: identity,
+			AuthRateLimiter:    ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 2}, logger),
+		},
+		server.PublicRoutes{Health: ok, Ready: ok, SportConfig: ok, AuthInitiate: ok, AuthInitiateStart: ok, AuthCallback: ok},
+		server.AuthenticatedRoutes{
+			GetMetadata: ok, GetMetrics: ok, GetSource: ok,
+			GetMapTile: ok, GetMapTileJSON: ok, GetMapRegions: ok, GetMapDataset: ok,
+			ListActivities: ok, GetActivitySummary: ok, GetActivityByID: ok,
+			Admission: func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(http.StatusOK) },
+		},
+		logger,
+	)
+	for _, step := range []struct {
+		name, method, token string
+		status, calls       int
+	}{
+		{"wrong method", http.MethodGet, "token", http.StatusMethodNotAllowed, 0},
+		{"no token", http.MethodPost, "", http.StatusUnauthorized, 0},
+		{"verified login", http.MethodPost, "token", http.StatusOK, 1},
+		{"over the limit", http.MethodPost, "token", http.StatusTooManyRequests, 1},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), step.method, "/v1/identity/admission", http.NoBody)
+		r.RemoteAddr = "10.0.0.1:1234"
+		if step.token != "" {
+			r.Header.Set("Authorization", "Bearer "+step.token)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != step.status || calls != step.calls {
+			t.Errorf("%s: status %d with %d handler calls, want %d with %d", step.name, w.Code, calls, step.status, step.calls)
+		}
+		if step.method == http.MethodPost && w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: response can be cached", step.name)
+		}
+	}
+
+	preflight := httptest.NewRequestWithContext(t.Context(), http.MethodOptions, "/v1/identity/admission", http.NoBody)
+	preflight.Header.Set("Origin", "https://app.example.com")
+	preflight.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, preflight)
+	if !strings.Contains(w.Header().Get("Access-Control-Allow-Methods"), http.MethodPost) {
+		t.Errorf("browser preflight = %d %v", w.Code, w.Header())
+	}
+}

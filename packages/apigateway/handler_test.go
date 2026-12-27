@@ -88,6 +88,7 @@ func newTestRouterWithReadiness(activityRepo repository.ActivityRepository, auth
 	routerCfg := server.RouterConfig{
 		CORSHandler:           corsHandler,
 		AuthMiddleware:        authMW,
+		IdentityMiddleware:    &testutil.AuthMiddleware{UserID: "unadmitted"},
 		ReadinessMiddleware:   readinessMW,
 		EnableSyntheticFaults: enableSynthetic,
 	}
@@ -114,6 +115,7 @@ func newTestRouterWithReadiness(activityRepo repository.ActivityRepository, auth
 		GetActivitySummary: activitiesHandler.HandleActivitySummary,
 		GetActivityByID:    activitiesHandler.HandleGetActivity,
 		SyntheticFault:     syntheticHandler.Fault,
+		Admission:          noopHandler,
 	}
 
 	return server.NewRouter(routerCfg, publicRoutes, authRoutes, logger)
@@ -481,8 +483,8 @@ func TestHandlerCORS(t *testing.T) {
 		}
 
 		allowMethods := w.Header().Get("Access-Control-Allow-Methods")
-		if allowMethods != "GET, OPTIONS" {
-			t.Errorf("expected Allow-Methods to be GET, OPTIONS, got %s", allowMethods)
+		if allowMethods != "GET, POST, OPTIONS" {
+			t.Errorf("expected Allow-Methods to be GET, POST, OPTIONS, got %s", allowMethods)
 		}
 	})
 

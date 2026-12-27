@@ -398,6 +398,9 @@ class TestDeauthorizationStoreInventoryDrift:
             (root / "packages/shared/activityconnection/types.go").read_text(
                 encoding="utf-8"
             ),
+            (root / "packages/apigateway/internal/invitation/invitation.go").read_text(
+                encoding="utf-8"
+            ),
         ]
         collections = extract_firestore_collections(py_sources, go_sources)
         assert_matches_inventory(

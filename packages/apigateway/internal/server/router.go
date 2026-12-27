@@ -1,8 +1,9 @@
 // Package server provides HTTP server setup, middleware, and response helpers.
 //
-// This is a read-only API - all endpoints are GET requests. Request body size limits
-// are not needed because GET requests don't have bodies. Query parameters are validated
-// individually with length limits (see pkg/validate).
+// Every endpoint is a GET except POST /v1/identity/admission, which reads only the
+// verified token. No handler reads a request body, so no body size limits are
+// needed. Query parameters are validated individually with length limits (see
+// pkg/validate).
 package server
 
 import (
@@ -27,11 +28,14 @@ type AuthMiddleware interface {
 type RouterConfig struct {
 	CORSHandler    *cors.Handler
 	AuthMiddleware AuthMiddleware
+	// IdentityMiddleware verifies the login but not app access. It guards only
+	// the admission endpoint, which is what grants access.
+	IdentityMiddleware AuthMiddleware
 	// ReadinessMiddleware protects the DB-touching /ready endpoint with
 	// service-to-service OIDC. It may be nil only in local development/tests.
 	ReadinessMiddleware AuthMiddleware
 	RateLimiter         *ratelimit.Limiter // per-IP fallback for public/unauthenticated routes
-	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state and callback
+	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state, callback and admission
 	UserRateLimiter     *ratelimit.Limiter // per-UID limiter on authenticated non-tile routes
 	TileRateLimiter     *ratelimit.Limiter // higher-burst per-UID limiter on the MVT tile route
 	HTTPMetrics         gcplog.RequestMetrics
@@ -67,6 +71,10 @@ type AuthenticatedRoutes struct {
 	ListActivities     http.HandlerFunc
 	GetActivitySummary http.HandlerFunc // GET /activities/summary
 	GetActivityByID    http.HandlerFunc
+
+	// Admission is POST /identity/admission, behind IdentityMiddleware instead of
+	// AuthMiddleware. It is registered only when both are set.
+	Admission http.HandlerFunc
 
 	// SyntheticFault is registered only when EnableSyntheticFaults is
 	// true (typically: any non-production environment). When non-nil
@@ -180,6 +188,19 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 	r.Route("/v1", func(r chi.Router) {
 		// Public endpoints (no auth required)
 		r.Get("/sports/config", public.SportConfig)
+
+		// A verified login asks for access here, before AuthMiddleware would let
+		// it in. The per-IP limiter runs first because verification calls Firebase.
+		if cfg.IdentityMiddleware != nil && auth.Admission != nil {
+			r.Group(func(r chi.Router) {
+				r.Use(NoCacheHeaders)
+				if cfg.AuthRateLimiter != nil {
+					r.Use(cfg.AuthRateLimiter.Middleware)
+				}
+				r.Use(cfg.IdentityMiddleware.Middleware)
+				r.Post("/identity/admission", auth.Admission)
+			})
+		}
 
 		// Authenticated route group
 		r.Group(func(r chi.Router) {

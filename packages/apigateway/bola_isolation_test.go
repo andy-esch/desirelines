@@ -40,7 +40,7 @@ const (
 )
 
 type routeSpec struct {
-	class      string // "public", "operational-iam", "oauth", "authenticated-user", "authenticated-dev-only"
+	class      string // "public", "operational-iam", "oauth", "identity-only", "authenticated-user", "authenticated-dev-only"
 	samplePath string // concrete GET path for auth/allowlist enforcement checks
 }
 
@@ -55,6 +55,7 @@ var routeInventory = map[string]routeSpec{
 	"GET /auth/strava/start":                   {class: "oauth"},
 	"GET /auth/callback":                       {class: "oauth"},
 	"GET /v1/sports/config":                    {class: "public"},
+	"POST /v1/identity/admission":              {class: "identity-only"},
 	"GET /v1/activities/{year}/metadata":       {class: "authenticated-user", samplePath: "/v1/activities/2024/metadata"},
 	"GET /v1/activities/{year}/metrics":        {class: "authenticated-user", samplePath: "/v1/activities/2024/metrics?sport=cycling"},
 	"GET /v1/activities/{year}/source":         {class: "authenticated-user", samplePath: "/v1/activities/2024/source?sport=cycling"},

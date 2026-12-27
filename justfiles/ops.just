@@ -47,3 +47,7 @@ test-flow:
 # Explicit-target account registry inventory/bootstrap. No default project/database.
 connection-registry +args:
     cd packages/apigateway && go run ./cmd/connection-registry {{args}}
+
+# Invite people by email: issue, revoke or list. No default project/database.
+identity-invite +args:
+    cd packages/apigateway && go run ./cmd/identity-invite {{args}}

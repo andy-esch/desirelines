@@ -112,7 +112,7 @@ func (h *Handler) SetHeaders(w http.ResponseWriter, r *http.Request) bool {
 // and allowed.
 func (h *Handler) HandlePreflight(w http.ResponseWriter, r *http.Request) {
 	if h.SetHeaders(w, r) && w.Header().Get("Access-Control-Allow-Origin") != "" {
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		// traceparent/tracestate/baggage allow the browser to propagate W3C
 		// trace context for browser→apigateway correlation. apigateway is
 		// public-endpoint-mode (main.go) so it *links*, never parents, on

@@ -696,6 +696,8 @@ jobs:
           REGISTRY_TEST_POSTGRES_URL: "postgresql://registry:registry-test@localhost:5432/registry_test"
         run: |
           (cd packages/apigateway && go test -tags=integration -v -race -coverpkg=./... -coverprofile=coverage.firestore.out ./adapters/firestore/... ./cmd/connection-registry/... ./internal/connectionbootstrap/...)
+          # Runs alone: its logins would appear in the connection-registry inventories.
+          (cd packages/apigateway && go test -tags=integration -v -race -coverpkg=./... -coverprofile=coverage.firestore-invite.out ./cmd/identity-invite/...)
           (cd packages/dispatcher && go test -tags=integration -v -race -coverpkg=./... -coverprofile=coverage.firestore.out ./adapters/firestore/...)
           (cd packages/shared && go test -tags=integration -v -race -coverpkg=./... -coverprofile=coverage.firestore.out ./allowlist/... ./activityconnection/...)
 
@@ -706,7 +708,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./packages/apigateway/coverage.firestore.out
+          files: ./packages/apigateway/coverage.firestore.out,./packages/apigateway/coverage.firestore-invite.out
           flags: go-apigateway,go-firestore-integration
           name: go-apigateway-firestore-integration-coverage
           fail_ci_if_error: false
