@@ -120,12 +120,16 @@ def test_readiness_script_passes_prepared_and_active_and_catches_regressions(log
                 logins.execute(readiness)
             sp.rollback()
 
-    # Stage 1 (V0024): policies prepared, RLS disabled.
+    # Stage 1 (V0024): policies prepared, RLS disabled. Verify under both search_path
+    # configurations because PostgreSQL deparses child FROM clauses qualified or
+    # unqualified depending on whether desirelines is on search_path.
     logins.execute(readiness)
-    with logins.begin_nested() as sp:
-        logins.execute(text("SET LOCAL app.expected_rls_stage = 'stage1'"))
-        logins.execute(readiness)
-        sp.rollback()
+    for sp_setting in ("desirelines, public", "public"):
+        with logins.begin_nested() as sp:
+            logins.execute(text(f"SET LOCAL search_path = {sp_setting}"))
+            logins.execute(text("SET LOCAL app.expected_rls_stage = 'stage1'"))
+            logins.execute(readiness)
+            sp.rollback()
     assert_rejected(
         ("SET LOCAL app.expected_rls_stage = 'stage2'",),
         "expected stage2",
@@ -173,15 +177,36 @@ def test_readiness_script_passes_prepared_and_active_and_catches_regressions(log
         "unexpected total policy count",
     )
 
-    # Weakening an existing ro_grp policy predicate (ALTER POLICY ... USING (true)) must fail.
-    assert_rejected(
+    # Weakening an existing ro_grp policy predicate — including tautologies, inverted
+    # comparisons, and child policies that drop the tenant filter — must all fail.
+    for weakened_alter in (
+        "ALTER POLICY activities_ro_tenant_isolation ON desirelines.activities USING (true)",
         (
-            "SET LOCAL ROLE desirelines_ddl_grp",
-            "ALTER POLICY activities_ro_tenant_isolation ON desirelines.activities USING (true)",
-            "RESET ROLE",
+            "ALTER POLICY activities_ro_tenant_isolation ON desirelines.activities "
+            "USING (user_id = (SELECT NULLIF(current_setting('app.current_user_id', true), '')) OR true)"
         ),
-        "weakened or unexpected predicate",
-    )
+        (
+            "ALTER POLICY activities_ro_tenant_isolation ON desirelines.activities "
+            "USING (user_id = (SELECT NULLIF(current_setting('app.current_user_id', true), '')) OR user_id IS NOT NULL)"
+        ),
+        (
+            "ALTER POLICY activities_ro_tenant_isolation ON desirelines.activities "
+            "USING (user_id <> (SELECT NULLIF(current_setting('app.current_user_id', true), '')))"
+        ),
+        (
+            "ALTER POLICY activity_routes_ro_tenant_isolation ON desirelines.activity_routes "
+            "USING (EXISTS (SELECT 1 FROM desirelines.activities a WHERE a.id = activity_routes.activity_id) "
+            "OR (SELECT NULLIF(current_setting('app.current_user_id', true), '')) IS NOT NULL)"
+        ),
+    ):
+        assert_rejected(
+            (
+                "SET LOCAL ROLE desirelines_ddl_grp",
+                weakened_alter,
+                "RESET ROLE",
+            ),
+            "weakened or unexpected predicate",
+        )
 
     # Adding an extra permissive policy on a tenant table (OR'd with tenant policy) must fail.
     assert_rejected(

@@ -48,8 +48,16 @@ DECLARE
     bad_func RECORD;
     expected_policy RECORD;
     actual_policy RECORD;
+    normalized_qual TEXT;
+    expected_unqualified TEXT;
+    expected_qualified TEXT;
     total_policy_count INTEGER;
     enabled_count INTEGER := 0;
+
+    -- Canonical PostgreSQL 17 pg_policies.qual fragment (verified on Neon PG 17.12).
+    -- Exact matching prevents substring bypasses such as `... OR true` or `user_id <> ...`.
+    ro_tenant_predicate CONSTANT TEXT :=
+        '( SELECT NULLIF(current_setting(''app.current_user_id''::text, true), ''''::text) AS "nullif")';
 
     protected_tables CONSTANT TEXT[] := ARRAY[
         'activities',
@@ -328,22 +336,33 @@ BEGIN
         END IF;
 
         IF expected_policy.is_ro_tenant THEN
+            normalized_qual := regexp_replace(btrim(COALESCE(actual_policy.qual, '')), '\s+', ' ', 'g');
+            IF expected_policy.is_child_table THEN
+                expected_unqualified := '(EXISTS ( SELECT 1 FROM activities a WHERE ((a.id = '
+                    || expected_policy.tablename
+                    || '.activity_id) AND ((a.user_id)::text = '
+                    || ro_tenant_predicate || '))))';
+                expected_qualified := '(EXISTS ( SELECT 1 FROM desirelines.activities a WHERE ((a.id = '
+                    || expected_policy.tablename
+                    || '.activity_id) AND ((a.user_id)::text = '
+                    || ro_tenant_predicate || '))))';
+            ELSE
+                expected_unqualified := '((user_id)::text = ' || ro_tenant_predicate || ')';
+                expected_qualified := expected_unqualified;
+            END IF;
+
             IF actual_policy.qual IS NULL
                OR actual_policy.with_check IS NOT NULL
-               OR position('current_setting(''app.current_user_id''::text, true)' IN actual_policy.qual) = 0
-               OR position('NULLIF(' IN actual_policy.qual) = 0
-               OR position('user_id' IN actual_policy.qual) = 0
-               OR (expected_policy.is_child_table AND (
-                   position('EXISTS (' IN actual_policy.qual) = 0
-                   OR actual_policy.qual !~ 'FROM (desirelines\.)?activities '
-               ))
+               OR normalized_qual NOT IN (expected_unqualified, expected_qualified)
             THEN
                 RAISE EXCEPTION 'policy %.% has weakened or unexpected predicate: qual=% with_check=%',
                     expected_policy.tablename, expected_policy.policyname,
                     actual_policy.qual, actual_policy.with_check;
             END IF;
         ELSE
-            IF actual_policy.qual <> 'true' OR actual_policy.with_check <> 'true' THEN
+            IF actual_policy.qual IS DISTINCT FROM 'true'
+               OR actual_policy.with_check IS DISTINCT FROM 'true'
+            THEN
                 RAISE EXCEPTION 'DML policy %.% has unexpected predicate: qual=% with_check=%',
                     expected_policy.tablename, expected_policy.policyname,
                     actual_policy.qual, actual_policy.with_check;
