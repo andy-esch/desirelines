@@ -1,0 +1,272 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/andy-esch/desirelines/packages/apigateway/repository"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestValidateTenantID(t *testing.T) {
+	valid := []string{
+		"123456789",
+		"uid-indep-nonnumeric-b9f2",
+		strings.Repeat("a", maxTenantIDRunes),
+	}
+	for _, id := range valid {
+		if err := validateTenantID(id); err != nil {
+			t.Errorf("validateTenantID(%q) = %v, want nil", id, err)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		id   string
+	}{
+		{"empty", ""},
+		{"spaces only", "   "},
+		{"leading space", " user-1"},
+		{"trailing space", "user-1 "},
+		{"newline", "user-1\n"},
+		{"tab", "user\t1"},
+		{"nul byte", "user\x001"},
+		{"del char", "user\x7f1"},
+		{"invalid utf8", string([]byte{0xff, 0xfe})},
+		{"too long", strings.Repeat("a", maxTenantIDRunes+1)},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateTenantID(tc.id); !errors.Is(err, ErrInvalidTenantID) {
+				t.Errorf("validateTenantID(%q) = %v, want ErrInvalidTenantID", tc.id, err)
+			}
+		})
+	}
+}
+
+func TestBuildSetConfigQuery(t *testing.T) {
+	t.Run("tenant and both timeouts", func(t *testing.T) {
+		sql, args := buildSetConfigQuery("uid-1", 30000, 60000)
+		wantSQL := "SELECT set_config('app.current_user_id', $1, true), set_config('statement_timeout', $2, true), set_config('idle_in_transaction_session_timeout', $3, true)"
+		if sql != wantSQL {
+			t.Errorf("sql = %q, want %q", sql, wantSQL)
+		}
+		if !slices.Equal(args, []any{"uid-1", "30000", "60000"}) {
+			t.Errorf("args = %v, want [uid-1 30000 60000]", args)
+		}
+	})
+
+	t.Run("timeouts disabled", func(t *testing.T) {
+		sql, args := buildSetConfigQuery("uid-1", 0, 0)
+		if sql != setTenantConfigBaseSQL {
+			t.Errorf("sql = %q, want %q", sql, setTenantConfigBaseSQL)
+		}
+		if !slices.Equal(args, []any{"uid-1"}) {
+			t.Errorf("args = %v, want [uid-1]", args)
+		}
+	})
+
+	t.Run("idle timeout only", func(t *testing.T) {
+		sql, args := buildSetConfigQuery("uid-1", 0, 45000)
+		wantSQL := "SELECT set_config('app.current_user_id', $1, true), set_config('idle_in_transaction_session_timeout', $2, true)"
+		if sql != wantSQL {
+			t.Errorf("sql = %q, want %q", sql, wantSQL)
+		}
+		if !slices.Equal(args, []any{"uid-1", "45000"}) {
+			t.Errorf("args = %v, want [uid-1 45000]", args)
+		}
+	})
+}
+
+func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
+	t.Run("rejects invalid tenant ID before touching backend and omits raw value from logs", func(t *testing.T) {
+		logger, buf := newRecordingLogger(t)
+		backend := &fakeBackend{}
+		repo := newActivityRepositoryWithBackend(backend)
+		repo.logger = logger
+
+		paddedBadUID := " canary-bad-uid "
+		err := repo.queryTenantRows(context.Background(), paddedBadUID, "test_op", "SELECT 1", nil, func(_ rowScanner) error {
+			t.Fatal("scan must not run for invalid tenant ID")
+			return nil
+		})
+		if !errors.Is(err, ErrInvalidTenantID) {
+			t.Fatalf("err = %v, want ErrInvalidTenantID", err)
+		}
+		if len(backend.calls) != 0 {
+			t.Errorf("backend called %d times, want 0", len(backend.calls))
+		}
+		if strings.Contains(buf.String(), "canary-bad-uid") {
+			t.Errorf("log output leaked raw tenant ID: %s", buf.String())
+		}
+		records := decodeRecords(t, buf)
+		if len(records) != 1 || records[0]["operation"] != "test_op" {
+			t.Errorf("unexpected log records: %+v", records)
+		}
+	})
+
+	t.Run("logs SQLSTATE 42501 with table and message without leaking tenant ID", func(t *testing.T) {
+		logger, buf := newRecordingLogger(t)
+		wantErr := &pgconn.PgError{
+			Code:      pgErrInsufficientPrivilege,
+			Message:   "permission denied for table deleted_activities",
+			TableName: "deleted_activities",
+		}
+		backend := &fakeBackend{
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
+				return nil, wantErr
+			},
+		}
+		repo := newActivityRepositoryWithBackend(backend)
+		repo.logger = logger
+
+		err := repo.queryTenantRows(context.Background(), "uid-secret-alpha", "test_rls", "SELECT 1", nil, func(_ rowScanner) error {
+			return nil
+		})
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+		if strings.Contains(buf.String(), "uid-secret-alpha") {
+			t.Errorf("42501 log leaked tenant ID: %s", buf.String())
+		}
+		records := decodeRecords(t, buf)
+		if len(records) != 1 {
+			t.Fatalf("expected 1 log record, got %d", len(records))
+		}
+		rec := records[0]
+		if rec["pg_code"] != "42501" || rec["table_name"] != "deleted_activities" || rec["operation"] != "test_rls" {
+			t.Errorf("unexpected 42501 log fields: %+v", rec)
+		}
+	})
+
+	t.Run("Ping propagates backend error", func(t *testing.T) {
+		want := errors.New("connection refused")
+		repo := newActivityRepositoryWithBackend(&fakeBackend{pingErr: want})
+		if err := repo.Ping(context.Background()); !errors.Is(err, want) {
+			t.Fatalf("Ping() = %v, want wrapped %v", err, want)
+		}
+	})
+}
+
+// TestAllRepositoryMethods_RouteThroughTenantSeam proves every read method on
+// ActivityRepository routes through queryTenantRows with the exact caller
+// userID and a non-empty SQL query.
+func TestAllRepositoryMethods_RouteThroughTenantSeam(t *testing.T) {
+	const uid = "uid-tenant-seam-check"
+
+	cases := []struct {
+		name string
+		call func(r *ActivityRepository) error
+	}{
+		{
+			name: "GetMultiSportMetrics",
+			call: func(r *ActivityRepository) error {
+				_, err := r.GetMultiSportMetrics(context.Background(), uid, 2024, []string{"Run"}, time.UTC)
+				return err
+			},
+		},
+		{
+			name: "GetMultiSportMetricsByDateRange",
+			call: func(r *ActivityRepository) error {
+				_, err := r.GetMultiSportMetricsByDateRange(context.Background(), uid, "2024-01-01", "2024-12-31", []string{"Run"})
+				return err
+			},
+		},
+		{
+			name: "GetMultiSportDailySummary",
+			call: func(r *ActivityRepository) error {
+				_, err := r.GetMultiSportDailySummary(context.Background(), uid, 2024, []string{"Run"}, time.UTC)
+				return err
+			},
+		},
+		{
+			name: "GetMultiSportDailySummaryByDateRange",
+			call: func(r *ActivityRepository) error {
+				_, err := r.GetMultiSportDailySummaryByDateRange(context.Background(), uid, "2024-01-01", "2024-12-31", []string{"Run"})
+				return err
+			},
+		},
+		{
+			name: "GetYearMetadata",
+			call: func(r *ActivityRepository) error {
+				_, err := r.GetYearMetadata(context.Background(), uid, 2024)
+				return err
+			},
+		},
+		{
+			name: "GetActivityByID",
+			call: func(r *ActivityRepository) error {
+				_, err := r.GetActivityByID(context.Background(), uid, 42)
+				return err
+			},
+		},
+		{
+			name: "ListActivities",
+			call: func(r *ActivityRepository) error {
+				_, err := r.ListActivities(context.Background(), repository.ActivityListFilter{UserID: uid, Limit: 10})
+				return err
+			},
+		},
+		{
+			name: "AggregateActivities",
+			call: func(r *ActivityRepository) error {
+				_, err := r.AggregateActivities(context.Background(), repository.ActivityAggregateFilter{UserID: uid})
+				return err
+			},
+		},
+		{
+			name: "GetMapTile",
+			call: func(r *ActivityRepository) error {
+				_, err := r.GetMapTile(context.Background(), uid, 10, 100, 100)
+				return err
+			},
+		},
+		{
+			name: "GetMapRegionSummary",
+			call: func(r *ActivityRepository) error {
+				_, err := r.GetMapRegionSummary(context.Background(), uid)
+				return err
+			},
+		},
+		{
+			name: "GetMapDataset",
+			call: func(r *ActivityRepository) error {
+				_, err := r.GetMapDataset(context.Background(), uid)
+				return err
+			},
+		},
+		{
+			name: "CountUserActivities",
+			call: func(r *ActivityRepository) error {
+				_, err := r.CountUserActivities(context.Background(), uid)
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeBackend{}
+			repo := newActivityRepositoryWithBackend(backend)
+
+			if err := tc.call(repo); err != nil {
+				t.Fatalf("%s returned unexpected error: %v", tc.name, err)
+			}
+			if len(backend.calls) != 1 {
+				t.Fatalf("%s made %d tenant backend calls, want 1", tc.name, len(backend.calls))
+			}
+			call := backend.calls[0]
+			if call.userID != uid {
+				t.Errorf("%s userID = %q, want %q", tc.name, call.userID, uid)
+			}
+			if strings.TrimSpace(call.sql) == "" {
+				t.Errorf("%s sent empty SQL", tc.name)
+			}
+		})
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestValidateConnectionString(t *testing.T) {
@@ -317,5 +319,14 @@ func TestServerTimeoutsRideRuntimeParams(t *testing.T) {
 
 	if got, ok := params["options"]; ok {
 		t.Errorf("RuntimeParams[\"options\"] = %q: a pooler rejects GUCs sent this way", got)
+	}
+
+	if got := pool.Config().ConnConfig.DefaultQueryExecMode; got != pgx.QueryExecModeCacheDescribe {
+		t.Errorf("DefaultQueryExecMode = %v, want QueryExecModeCacheDescribe (PgBouncer-safe unnamed ExecParams)", got)
+	}
+	if pool.statementTimeoutMs != defaultStatementTimeoutMs || pool.idleInTxnTimeoutMs != defaultIdleInTxnTimeoutMs {
+		t.Errorf("stored timeouts = (%d, %d), want (%d, %d)",
+			pool.statementTimeoutMs, pool.idleInTxnTimeoutMs,
+			defaultStatementTimeoutMs, defaultIdleInTxnTimeoutMs)
 	}
 }
