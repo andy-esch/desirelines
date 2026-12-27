@@ -151,22 +151,43 @@ creates an empty-data window while older revisions run without `set_config`.
    `jsonPayload.event="postgres_tenant_rls_error"` logs in prod (see
    [`postgres-tenant-rls-error.md`](../runbooks/postgres-tenant-rls-error.md)).
 
-### Stage 2 Prerequisites (Before Writing `V0025`)
+### Stage 2 Prerequisites (Before Enabling RLS)
 
-Do **not** ship `V0025` (`ALTER TABLE ... ENABLE ROW LEVEL SECURITY`) until all
-prerequisites are complete:
+Stage 2 rolls out in three migrations so child-table denormalization, writer
+compatibility, and RLS activation stay independently verifiable and reversible:
 
-1. **Prod deployed on Stage 1**: Confirm both dev and prod serve the Stage 1
-   `apigateway` revision (never skip Stage 1 in a single prod promotion).
+- **`V0025` (Expand)**: Add nullable `user_id` to `activity_routes`,
+  `activity_regions`, and `activity_external_ids`, backfill existing rows, and
+  deploy `writer_protocol: 3` `stravapipe` writers that populate child `user_id`
+  on every insert.
+- **`V0026` (Contract + dormant policies)**: Gated by
+  `required_writer_protocol: 3` once the live `activity_writers` floor is raised
+  to `3`. Backfill any remaining `NULL` child rows, add `UNIQUE (id, user_id)`
+  on `activities`, enforce `NOT NULL` and deferrable composite FKs
+  `(activity_id, user_id)`, replace dormant child `EXISTS` policies with direct
+  `user_id` equality, and ship the benchmarked map-tile strategy.
+- **`V0027` (Enable RLS)**: Run `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` on
+  all 7 protected tables only after `V0026`'s dormant policies are verified in
+  production.
+
+Do **not** ship `V0027` until all prerequisites are complete:
+
+1. **Prod deployed on Stage 1 + `#1355`**: Confirm both dev and prod serve
+   `apigateway` builds at or above `c16eeed6` (Stage 1 `set_config` plus
+   qualified `activities.user_id`).
 2. **Map-query performance resolved & benchmarked**: Measure `GetMapTile` (z14
    lines and low-zoom points) and `GetMapDataset` with `EXPLAIN (ANALYZE, BUFFERS)`
    as `apigateway` on a Neon branch of prod with RLS on vs. off.
-3. **Rollback guard**: Confirm `APIGATEWAY_RLS_BASELINE` in
-   `desirelines-deploy/.github/scripts/identity-rollout-guard.js` pins
-   `apigateway` at or above Stage 1 (`c2589693`, bumped to `#1355` `c16eeed6`
-   before adding child-table `user_id`) so rollbacks, retries, and forced
-   rollouts cannot deploy an incompatible `apigateway` image (which would pass
-   `/api/ready` while silently returning empty data).
+3. **Rollback guards**:
+   - `apigateway`: Confirm `APIGATEWAY_RLS_BASELINE` in
+     `desirelines-deploy/.github/scripts/identity-rollout-guard.js` pins
+     `apigateway` at or above `c16eeed6` so rollbacks, retries, and forced
+     rollouts cannot deploy an incompatible `apigateway` image. Never re-run a
+     workflow created before that floor merged (reruns reuse their original
+     checkout).
+   - `stravapipe`: Gate `V0026` with `writer_protocol: 3` /
+     `required_writer_protocol: 3` in `scripts/ci/identity-rollout.json` so
+     pre-`V0025` writers cannot run against `NOT NULL` child `user_id` columns.
 4. **Alerts & live verification**: Confirm the log-based alert
    `postgres_tenant_rls_error` (backed by
    `google_logging_metric.postgres_tenant_rls_errors` matching
@@ -174,7 +195,9 @@ prerequisites are complete:
    `terraform/modules/desirelines/monitoring.tf`) is applied, run
    `verify-rls-readiness.sql` with `SET LOCAL app.expected_rls_stage = 'stage2'`,
    and run `python3 scripts/ops/bola_smoke.py --env dev` against the deployed
-   dev environment.
+   dev environment (the alert catches `42501` and `set_config` errors, not
+   silent 0-row responses under missing context, so the live smoke run remains
+   the empty-data check).
 
 ### Emergency Rollback
 
