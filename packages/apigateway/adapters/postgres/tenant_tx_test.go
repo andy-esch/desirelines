@@ -1,14 +1,18 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/andy-esch/desirelines/packages/apigateway/repository"
+	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -83,9 +87,35 @@ func TestBuildSetConfigQuery(t *testing.T) {
 	})
 }
 
+func newGCPRecordingLogger(t *testing.T) (*slog.Logger, *bytes.Buffer) {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	return gcplog.NewWithOptions(gcplog.Options{
+		Level:  slog.LevelDebug,
+		Writer: buf,
+	}), buf
+}
+
+func assertSingleRLSErrorRecord(t *testing.T, buf *bytes.Buffer, secretUID, wantReason, wantOp string) map[string]any {
+	t.Helper()
+	if strings.Contains(buf.String(), secretUID) {
+		t.Errorf("log output leaked raw tenant ID %q: %s", secretUID, buf.String())
+	}
+	records := decodeRecords(t, buf)
+	if len(records) != 1 {
+		t.Fatalf("expected 1 log record, got %d: %+v", len(records), records)
+	}
+	rec := records[0]
+	if rec["severity"] != "ERROR" || rec["event"] != tenantRLSErrorLogEvent || rec["reason"] != wantReason || rec["operation"] != wantOp {
+		t.Errorf("unexpected RLS error log contract: got %+v, want severity=ERROR event=%q reason=%q operation=%q",
+			rec, tenantRLSErrorLogEvent, wantReason, wantOp)
+	}
+	return rec
+}
+
 func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
-	t.Run("rejects invalid tenant ID before touching backend and omits raw value from logs", func(t *testing.T) {
-		logger, buf := newRecordingLogger(t)
+	t.Run("rejects invalid tenant ID before touching backend and emits monitored event without PII", func(t *testing.T) {
+		logger, buf := newGCPRecordingLogger(t)
 		backend := &fakeBackend{}
 		repo := newActivityRepositoryWithBackend(backend)
 		repo.logger = logger
@@ -101,17 +131,114 @@ func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
 		if len(backend.calls) != 0 {
 			t.Errorf("backend called %d times, want 0", len(backend.calls))
 		}
-		if strings.Contains(buf.String(), "canary-bad-uid") {
-			t.Errorf("log output leaked raw tenant ID: %s", buf.String())
+		assertSingleRLSErrorRecord(t, buf, "canary-bad-uid", tenantRLSReasonInvalidCtx, "test_op")
+	})
+
+	t.Run("logs set_config failure with monitored event contract without leaking tenant ID", func(t *testing.T) {
+		logger, buf := newGCPRecordingLogger(t)
+		wantErr := fmt.Errorf("%w: %w", errSetTenantContext, &pgconn.PgError{
+			Code:    "22023",
+			Message: "invalid value for parameter",
+		})
+		backend := &fakeBackend{
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
+				return nil, wantErr
+			},
 		}
-		records := decodeRecords(t, buf)
-		if len(records) != 1 || records[0]["operation"] != "test_op" {
-			t.Errorf("unexpected log records: %+v", records)
+		repo := newActivityRepositoryWithBackend(backend)
+		repo.logger = logger
+
+		err := repo.queryTenantRows(context.Background(), "uid-secret-setcfg", "test_setcfg", "SELECT 1", nil, func(_ rowScanner) error {
+			return nil
+		})
+		if !errors.Is(err, errSetTenantContext) {
+			t.Fatalf("err = %v, want errSetTenantContext", err)
+		}
+		assertSingleRLSErrorRecord(t, buf, "uid-secret-setcfg", tenantRLSReasonSetCtxFailed, "test_setcfg")
+	})
+
+	t.Run("does not emit RLS error alert when set_config fails due to cancellation or timeout", func(t *testing.T) {
+		cases := []struct {
+			name string
+			ctx  func() context.Context
+			err  error
+		}{
+			{
+				name: "context canceled",
+				ctx: func() context.Context {
+					ctx, cancel := context.WithCancel(context.Background())
+					cancel()
+					return ctx
+				},
+				err: fmt.Errorf("%w: %w", errSetTenantContext, context.Canceled),
+			},
+			{
+				name: "deadline exceeded",
+				ctx:  context.Background,
+				err:  fmt.Errorf("%w: %w", errSetTenantContext, context.DeadlineExceeded),
+			},
+			{
+				name: "postgres query_canceled 57014",
+				ctx:  context.Background,
+				err: fmt.Errorf("%w: %w", errSetTenantContext, &pgconn.PgError{
+					Code:    pgErrQueryCanceled,
+					Message: "canceling statement due to statement timeout",
+				}),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				logger, buf := newGCPRecordingLogger(t)
+				backend := &fakeBackend{
+					rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
+						return nil, tc.err
+					},
+				}
+				repo := newActivityRepositoryWithBackend(backend)
+				repo.logger = logger
+
+				if err := repo.queryTenantRows(tc.ctx(), "uid-cancel-test", "route_tile", "SELECT 1", nil, func(_ rowScanner) error {
+					return nil
+				}); !errors.Is(err, errSetTenantContext) {
+					t.Fatalf("err = %v, want errSetTenantContext", err)
+				}
+				if buf.Len() != 0 {
+					t.Errorf("expected no RLS error log on %s, got: %s", tc.name, buf.String())
+				}
+			})
 		}
 	})
 
-	t.Run("logs SQLSTATE 42501 with table and message without leaking tenant ID", func(t *testing.T) {
-		logger, buf := newRecordingLogger(t)
+	t.Run("logs SQLSTATE 42501 once even when wrapped in errSetTenantContext", func(t *testing.T) {
+		logger, buf := newGCPRecordingLogger(t)
+		pg42501 := &pgconn.PgError{
+			Code:      pgErrInsufficientPrivilege,
+			Message:   "permission denied for function set_config",
+			TableName: "",
+		}
+		wantErr := fmt.Errorf("%w: %w", errSetTenantContext, pg42501)
+		backend := &fakeBackend{
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
+				return nil, wantErr
+			},
+		}
+		repo := newActivityRepositoryWithBackend(backend)
+		repo.logger = logger
+
+		err := repo.queryTenantRows(context.Background(), "uid-secret-42501-setcfg", "list", "SELECT 1", nil, func(_ rowScanner) error {
+			return nil
+		})
+		if !errors.Is(err, pg42501) {
+			t.Fatalf("err = %v, want %v", err, pg42501)
+		}
+		rec := assertSingleRLSErrorRecord(t, buf, "uid-secret-42501-setcfg", tenantRLSReasonPostgres42501, "list")
+		if rec["pg_code"] != "42501" {
+			t.Errorf("unexpected pg_code: %+v", rec)
+		}
+	})
+
+	t.Run("logs SQLSTATE 42501 with monitored event contract and table metadata without leaking tenant ID", func(t *testing.T) {
+		logger, buf := newGCPRecordingLogger(t)
 		wantErr := &pgconn.PgError{
 			Code:      pgErrInsufficientPrivilege,
 			Message:   "permission denied for table deleted_activities",
@@ -131,16 +258,30 @@ func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
-		if strings.Contains(buf.String(), "uid-secret-alpha") {
-			t.Errorf("42501 log leaked tenant ID: %s", buf.String())
+		rec := assertSingleRLSErrorRecord(t, buf, "uid-secret-alpha", tenantRLSReasonPostgres42501, "test_rls")
+		if rec["pg_code"] != "42501" || rec["table_name"] != "deleted_activities" {
+			t.Errorf("unexpected 42501 metadata fields: %+v", rec)
 		}
-		records := decodeRecords(t, buf)
-		if len(records) != 1 {
-			t.Fatalf("expected 1 log record, got %d", len(records))
+	})
+
+	t.Run("does not emit RLS error log on ordinary non-42501 query errors", func(t *testing.T) {
+		logger, buf := newGCPRecordingLogger(t)
+		wantErr := errors.New("connection refused")
+		backend := &fakeBackend{
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
+				return nil, wantErr
+			},
 		}
-		rec := records[0]
-		if rec["pg_code"] != "42501" || rec["table_name"] != "deleted_activities" || rec["operation"] != "test_rls" {
-			t.Errorf("unexpected 42501 log fields: %+v", rec)
+		repo := newActivityRepositoryWithBackend(backend)
+		repo.logger = logger
+
+		if err := repo.queryTenantRows(context.Background(), "uid-ordinary-err", "list", "SELECT 1", nil, func(_ rowScanner) error {
+			return nil
+		}); !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("expected no RLS error log for ordinary query error, got: %s", buf.String())
 		}
 	})
 
