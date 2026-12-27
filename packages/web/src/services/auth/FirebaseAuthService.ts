@@ -47,7 +47,7 @@ export class FirebaseAuthService implements AuthService {
     await firebaseWaitForAuthReady();
     if (auth.currentUser) throw new Error("Already signed in");
 
-    // Another tab can sign in while Firebase is exchanging the custom token.
+    // Recheck the session visible in this tab when Firebase applies the exchange.
     const unsubscribe = beforeAuthStateChanged(auth, (next) => {
       if (next && (auth.currentUser || next.uid !== uid)) {
         throw new Error("Account changed during sign-in");

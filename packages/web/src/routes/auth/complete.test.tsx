@@ -57,6 +57,7 @@ async function complete(value: string, destination: string) {
   await waitFor(() =>
     expect(mocks.navigate).toHaveBeenCalledWith(expect.objectContaining({ to: destination }))
   );
+  expect(mocks.navigate).toHaveBeenCalledOnce();
   expect(window.location.hash).toBe("");
   view.unmount();
   mocks.navigate.mockClear();
@@ -82,7 +83,10 @@ describe("Strava login handoff", () => {
   it("rejects ambiguous or empty fragments before attempting sign-in", async () => {
     const value = token(start());
     await complete(`${value}&token=${value}`, "/auth/error");
+    await complete(value, "/auth/error");
+    const other = token(start());
     await complete("", "/auth/error");
+    await complete(other, "/auth/error");
     expect(mocks.signIn).not.toHaveBeenCalled();
   });
 
@@ -112,6 +116,23 @@ describe("Strava login handoff", () => {
     mocks.auth.currentUser = { uid: "owner" };
     await complete(value, "/auth/error");
     expect(mocks.signIn).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unsigned token outside the emulator", async () => {
+    const value = token(start()).replace("signature", "");
+    await complete(value, "/auth/error");
+    expect(mocks.signIn).not.toHaveBeenCalled();
+  });
+
+  it("blocks an existing session that appears during the exchange", async () => {
+    mocks.signIn.mockImplementationOnce(async () => {
+      mocks.auth.currentUser = { uid: "other-user" };
+      const onChange = mocks.beforeChange.mock.calls[0]?.[1];
+      onChange({ uid: "owner" });
+    });
+    await complete(token(start()), "/auth/error");
+    expect(mocks.auth.currentUser?.uid).toBe("other-user");
+    expect(mocks.unsubscribe).toHaveBeenCalledOnce();
   });
 
   it("blocks a different UID at Firebase's state transition", async () => {

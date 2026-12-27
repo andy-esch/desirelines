@@ -1,20 +1,18 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useAuthService } from "../../contexts/ServiceContext";
 import { useToast } from "../../contexts/ToastContext";
-
-// Module-level flag to survive component remounts during React StrictMode
-// double-mounting in development. Prevents duplicate signInWithToken calls.
-let signInStarted = false;
+import { discardStravaIntent } from "../../services/auth/stravaIntent";
 
 function AuthComplete() {
   const navigate = useNavigate();
   const authService = useAuthService();
   const { showToast } = useToast();
+  const started = useRef(false);
 
   useEffect(() => {
-    if (signInStarted) return;
-    signInStarted = true;
+    if (started.current) return;
+    started.current = true;
 
     const hash = window.location.hash;
     history.replaceState(null, "", window.location.pathname);
@@ -22,7 +20,7 @@ function AuthComplete() {
     const token = tokens.length === 1 ? tokens[0] : undefined;
 
     if (!token) {
-      signInStarted = false;
+      discardStravaIntent();
       void navigate({ to: "/auth/error", search: { error: "missing_token" } });
       return;
     }
@@ -35,9 +33,6 @@ function AuthComplete() {
       })
       .catch(() => {
         void navigate({ to: "/auth/error", search: { error: "sign_in_failed" } });
-      })
-      .finally(() => {
-        signInStarted = false;
       });
 
     // No isMounted cleanup needed — navigate() and showToast() are

@@ -8,7 +8,9 @@ vi.mock("../../lib/firebase", () => ({
   auth: testAuth,
   waitForAuthReady: () => testAuth.authStateReady(),
 }));
-vi.mock("../../lib/config", () => ({ getConfig: () => ({ apiGatewayUrl: "/api" }) }));
+vi.mock("../../lib/config", () => ({
+  getConfig: () => ({ apiGatewayUrl: "/api", emulators: { enabled: true } }),
+}));
 
 // The Auth emulator accepts a synthetic JWT. Production uses the gateway's signed token.
 function emulatorToken(uid: string, intent: string) {
@@ -19,7 +21,8 @@ function emulatorToken(uid: string, intent: string) {
     uid,
     claims: { login_intent: intent },
   });
-  return `${header}.${payload}.fixture`;
+  // The Go Admin SDK emulator signer leaves the signature empty.
+  return `${header}.${payload}.`;
 }
 
 afterEach(async () => {

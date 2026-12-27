@@ -393,7 +393,7 @@ func initRateLimiters(ctx context.Context, deps *Dependencies, log *slog.Logger,
 		Meter: meter,
 	}, log)
 
-	// Stricter per-IP limiter on /auth/* (Strava API + Firestore + custom token mint).
+	// Stricter per-IP limiter for OAuth state issuance and the callback.
 	deps.authRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
 		Rate:  10.0 / 60.0, // 10 per minute
 		Burst: 5,           // small burst for retries

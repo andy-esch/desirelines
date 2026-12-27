@@ -12,18 +12,28 @@ export function startStravaLogin(): string {
   return `${apiGatewayUrl}/auth/strava?intent=${intent}`;
 }
 
+export function discardStravaIntent(): void {
+  sessionStorage.removeItem(key);
+}
+
 // This is a preflight check only. Firebase verifies the token's signature before
 // accepting it. Consume the intent even on failure so a callback cannot retry it.
 export function consumeStravaIntent(token: string): string {
   const pending = sessionStorage.getItem(key);
-  sessionStorage.removeItem(key);
+  discardStravaIntent();
   const [created, intent] = pending?.split(":") ?? [];
   const age = Date.now() - Number(created);
   if (!intent || !(age >= 0 && age < lifetimeMs)) throw new Error("Expired sign-in");
 
   const parts = token.split(".");
   const encoded = parts[1];
-  if (parts.length !== 3 || !parts[0] || !encoded || !parts[2]) {
+  // The Admin SDK's local emulator signer leaves the signature empty.
+  if (
+    parts.length !== 3 ||
+    !parts[0] ||
+    !encoded ||
+    (!parts[2] && !getConfig().emulators.enabled)
+  ) {
     throw new Error("Invalid sign-in token");
   }
   const bytes = atob(encoded.replaceAll("-", "+").replaceAll("_", "/"));

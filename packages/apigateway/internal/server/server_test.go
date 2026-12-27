@@ -502,10 +502,8 @@ func TestIsAuthenticatedActivityRequest(t *testing.T) {
 	}
 }
 
-// TestNewRouter_AuthRateLimiterScopedToAuth asserts that the auth-scoped rate
-// limiter applies only to /auth/* routes and does NOT additionally gate /v1/*.
-// Built with very low rates so that the second /auth/* hit must be rejected,
-// while same-pattern hits to /v1/sports/config remain allowed.
+// The auth limiter protects state issuance and callback, leaving the cheap
+// redirects and public config under the global limiter.
 func TestNewRouter_AuthRateLimiterScopedToAuth(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -554,23 +552,24 @@ func TestNewRouter_AuthRateLimiterScopedToAuth(t *testing.T) {
 
 	const clientIP = "9.9.9.9:5555"
 
-	t.Run("auth limiter gates /auth/strava", func(t *testing.T) {
-		// First request: allowed (within burst).
-		req1 := corsRequest(http.MethodGet, "/auth/strava")
-		req1.RemoteAddr = clientIP
-		w1 := httptest.NewRecorder()
-		router.ServeHTTP(w1, req1)
-		if w1.Code != http.StatusOK {
-			t.Fatalf("first /auth/strava: status = %d, want 200", w1.Code)
+	t.Run("redirects leave capacity to issue state", func(t *testing.T) {
+		// A retry traverses both redirects before requesting a new state cookie.
+		for _, path := range []string{"/auth/strava", "/auth/strava?intent=abc", "/auth/strava/start"} {
+			req := corsRequest(http.MethodGet, path)
+			req.RemoteAddr = clientIP
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s: status = %d, want 200", path, w.Code)
+			}
 		}
 
-		// Second request in quick succession: rejected with 429.
-		req2 := corsRequest(http.MethodGet, "/auth/strava")
-		req2.RemoteAddr = clientIP
-		w2 := httptest.NewRecorder()
-		router.ServeHTTP(w2, req2)
-		if w2.Code != http.StatusTooManyRequests {
-			t.Errorf("second /auth/strava: status = %d, want 429", w2.Code)
+		req := corsRequest(http.MethodGet, "/auth/strava/start")
+		req.RemoteAddr = clientIP
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusTooManyRequests {
+			t.Errorf("second state request: status = %d, want 429", w.Code)
 		}
 	})
 
@@ -602,15 +601,14 @@ func TestNewRouter_AuthRateLimiterScopedToAuth(t *testing.T) {
 		// rejected here.
 		const v1IP = "9.9.9.11:5555"
 
-		// Burn the auth-limiter burst for v1IP via /auth/strava — first hit
-		// allowed, second 429.
+		// Exhaust the auth bucket for this IP.
 		for i := range 2 {
-			req := corsRequest(http.MethodGet, "/auth/strava")
+			req := corsRequest(http.MethodGet, "/auth/strava/start")
 			req.RemoteAddr = v1IP
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
 			if i == 1 && w.Code != http.StatusTooManyRequests {
-				t.Fatalf("expected /auth/strava to be throttled for v1IP after first hit, got %d", w.Code)
+				t.Fatalf("expected state issuance to be throttled for v1IP after first hit, got %d", w.Code)
 			}
 		}
 

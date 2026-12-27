@@ -142,7 +142,7 @@ Notes:
 |------------|--------|-------------|
 | Not signed in | Full access (all public routes) | Generated demo data |
 | Signed in (authorized) | Full access | API (PostgreSQL) |
-| Signed in (unauthorized) | Auto sign-out | Generated demo data |
+| Signed in (unauthorized) | [Access denied banner](../../packages/web/src/components/AuthErrorBanner.tsx) | Protected requests denied |
 
 ## Invalid Route Handling
 

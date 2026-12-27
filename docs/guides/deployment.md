@@ -225,8 +225,26 @@ from provenance/readiness checks.
 
 ## Web Frontend
 
-`deploy-web.yml` in the deploy repo publishes to Firebase Hosting after each backend
-deploy. It does not publish the Firestore security rules.
+`deploy-web.yml` builds app `main` for Firebase Hosting after a tagged dev deploy
+or prod apply. A dev configuration-only push skips Hosting. The web job does
+not publish Firestore rules or pin its checkout to the gateway image.
+
+### Sign-in rollout
+
+The [browser handoff](../architecture/authentication.md#auth-flow) requires both
+the `/auth/start` page and the gateway's signed intent. Avoid web-only redeploys
+and older gateway promotions across this boundary.
+
+1. Publish only the [reviewed rules](../../firestore.rules) for the named
+   database from the release checkout. Verify the published source and update
+   the GitOps checkpoint's ruleset ID and SHA-256. Keep the existing registry
+   receipt if its target is unchanged.
+2. Start a fresh tagged dev deploy after the checkpoint merges. Check the
+   gateway build source and the browser's `window.DESIRELINES_VERSION` against
+   the intended release. Repeat the rules and checkpoint steps for prod before
+   promotion.
+3. Verify legacy sign-in, config access and denial after admission removal
+   in dev before enabling email. A login spanning the release may need a retry.
 
 ### Local Deploy
 

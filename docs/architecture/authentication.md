@@ -21,18 +21,20 @@ Signed-out users see client-side demo data.
    same intent in the Firebase custom token's signed claims.
 4. [The completion page](../../packages/web/src/routes/auth/complete.tsx)
    clears the fragment. The [auth service](../../packages/web/src/services/auth/FirebaseAuthService.ts)
-   consumes the initiating tab's intent once. It rejects mismatches and
-   account switches before Firebase accepts the token. Firebase verifies
-   the signature and issues the ID token used by the API and Firestore.
+   consumes the tab's intent once and rejects mismatches. It checks for an
+   existing session before and during the exchange. Concurrent logins can race
+   before Firebase synchronizes tabs. Firebase verifies the signature and
+   issues the ID token used by the API and Firestore.
 
 ## Session admission
 
 [The API](../../packages/apigateway/internal/auth/session.go) and
 [Firestore rules](../../firestore.rules) require `allowlist/{uid}` and an
-active account. A custom session needs an unretired Strava bridge. A verified
-email session needs the exact server-recorded address. Firebase uses
-`password` for email-link sessions too, so that claim alone cannot prove
-how the user signed in. Independent enrollment remains disabled.
+active account. A seeded Strava bridge requires an explicit null
+`bridge_retired_at` and no `sign_in_email`. Email sessions require the verified
+address to match `sign_in_email` exactly. Firebase uses `password` for email links
+too, so the provider alone cannot prove how a user signed in. Independent
+enrollment remains disabled.
 
 Existing accounts may have no `users/{uid}` parent. Only a custom session
 with an active `legacy_uid` connection matching both UID and subject can use that
@@ -90,10 +92,8 @@ User settings (preferences, goals, annotations) stored in Firestore at `users/{u
 policy. Profile reads and config access require the [admitted session](#session-admission).
 Config creates and updates also require
 `schemaVersion`, `userId` and `lastUpdated`, with a matching `userId`.
-Publish the rules for the named database using the reviewed GitOps procedure.
-Verify legacy sign-in and denial after admission removal before enabling email.
-Deploy the gateway and frontend together. A browser mid-login during the
-transition may need to restart sign-in.
+Follow the [sign-in rollout](../guides/deployment.md#sign-in-rollout) before
+enabling email.
 
 The gateway requires verified, sealed bootstrap evidence through
 [`identity-rollout.json`](../../scripts/ci/identity-rollout.json). Missing or inactive
@@ -140,7 +140,9 @@ reaching Firestore or the demo's storage around it.
 - A mock Strava adapter (`MockOAuthClient`) replaces the real Strava OAuth redirect — clicking "Connect with Strava" instantly completes the OAuth flow via the gateway's own callback URL
 - A mock auth store discards credential writes and accepts local custom sessions. An
   explicit connection fixture resolves only the configured `MOCK_ATHLETE_ID`.
-- The middleware verifies Firebase ID tokens against the emulator. Direct Firestore access still needs admission and a matching legacy connection or active account.
+- The middleware verifies Firebase ID tokens against the emulator. The
+  [Compose emulator](../../local-dev/containers/firebase-emulators/README.md#files)
+  runs open. CI mounts the actual Firestore rules.
 - Firebase Emulator UI available at `http://localhost:4000`
 
 ```
@@ -170,6 +172,7 @@ See the [local frontend setup](../guides/frontend-local-dev.md).
 | Firebase init | `packages/web/src/lib/firebase.ts` |
 | Auth service | `packages/web/src/services/auth/FirebaseAuthService.ts` |
 | Auth context | `packages/web/src/contexts/AuthContext.tsx` |
+| Auth start route | `packages/web/src/routes/auth/start.tsx` |
 | Auth complete route | `packages/web/src/routes/auth/complete.tsx` |
 | Auth error route | `packages/web/src/routes/auth/error.tsx` |
 | API client | `packages/web/src/api/client.ts` |

@@ -27,7 +27,7 @@ go build ./cmd/apigateway
 See [`openapi.yaml`](./openapi.yaml) for the full API specification — endpoints, query parameters, request/response schemas, and status codes. This is the canonical contract, validated in CI.
 
 All documented operations can return a `429` JSON error with `Retry-After` in
-seconds. OAuth routes have an additional stricter rate limiter; vector tiles
+seconds. OAuth state issuance and callback have a stricter rate limiter. Vector tiles
 use a dedicated limiter. Deployed `/ready` probes require a Google-signed ID
 token for the configured service-account subject and audience; Firebase ID
 tokens do not authorize this probe. Local development omits readiness
