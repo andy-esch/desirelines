@@ -57,6 +57,10 @@ SELECT (SELECT count(*) FROM desirelines.activities WHERE user_id = '<uid>') AS 
        (SELECT count(*) FROM desirelines.activity_connection_generations WHERE user_id = '<uid>') AS connections;
 ```
 
+One leftover is expected. `deleted_activities` keeps the Strava IDs of activities
+that were deleted one at a time before `activity_deletion_fences` replaced it. Its
+rows have no user ID, so account deletion can't tell whose they are.
+
 **BigQuery.** The count must be 0:
 
 ```bash

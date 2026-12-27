@@ -292,7 +292,7 @@ class ActivityRepository(ABC):
         """Delete activity by ID and record a deletion tombstone.
 
         Used for DELETE webhooks - hard delete of the activity row plus an
-        upsert into ``deleted_activities`` carrying the delete's ``event_time``.
+        upsert into ``activity_deletion_fences`` carrying its ``event_time``.
         The tombstone is written even when no live row exists (a DELETE that
         arrives before its CREATE), so a later CREATE not strictly newer than
         ``event_time`` is rejected by ``insert`` and cannot resurrect the
