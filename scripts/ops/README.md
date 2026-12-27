@@ -18,6 +18,7 @@ Operational scripts for setup, deployment, data management, and webhook administ
 | `webhook-management.sh` | Manage Strava webhook subscriptions (create, view, delete) |
 | `dlq-replay.sh` / `dlq_replay.py` | Replay JSON or BINARY dead-lettered messages onto their source topic |
 | `count-unstamped-goals.py` | Read-only: count stored goal sections without the canonical-units stamp (`storageVersion: 2`) |
+| `bola_smoke.py` | Dev-only two-identity live BOLA smoke runner (numeric + independent `dev_fixture` + empty + unallowlisted UIDs, decoded MVT tiles, deterministic cleanup) |
 | `_gcp_env.sh` | Sourced helper: environment/project guards and destructive-action confirmation |
 
 The webhook and DLQ scripts are invoked via just: `just webhook <action> <env>` and

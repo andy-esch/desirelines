@@ -1,0 +1,400 @@
+"""Unit tests for the dev-only live BOLA smoke runner."""
+
+from __future__ import annotations
+
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import struct
+import threading
+from typing import Any
+
+from ops import bola_smoke as smoke
+import pytest
+
+_MIN_EXPECTED_CHECKS = 40
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _ld_field(field_num: int, payload: bytes) -> bytes:
+    return _varint((field_num << 3) | 2) + _varint(len(payload)) + payload
+
+
+def _varint_field(field_num: int, value: int) -> bytes:
+    return _varint((field_num << 3) | 0) + _varint(value)
+
+
+def _mvt_value(v: Any) -> bytes:
+    if isinstance(v, str):
+        return _ld_field(1, v.encode())
+    if isinstance(v, bool):
+        return _varint_field(7, int(v))
+    if isinstance(v, int):
+        if v >= 0:
+            return _varint_field(5, v)  # uint_value (matches PostGIS ST_AsMVT)
+        zz = (v << 1) ^ (v >> 63)
+        return _varint_field(6, zz & ((1 << 64) - 1))  # sint_value
+    if isinstance(v, float):
+        return _varint((3 << 3) | 1) + struct.pack("<d", v)
+    raise TypeError(type(v))
+
+
+def _encode_mvt_layer(
+    name: str, features: list[dict[str, Any]], *, packed: bool = True
+) -> bytes:
+    keys: list[str] = []
+    values: list[bytes] = []
+    raw_features: list[bytes] = []
+    for props in features:
+        tags: list[int] = []
+        for k, v in props.items():
+            if k not in keys:
+                keys.append(k)
+            ki = keys.index(k)
+            vi = len(values)
+            values.append(_mvt_value(v))
+            tags.extend((ki, vi))
+        if packed:
+            packed_tags = b"".join(_varint(t) for t in tags)
+            raw_features.append(_ld_field(2, packed_tags))
+        else:
+            raw_features.append(b"".join(_varint_field(2, t) for t in tags))
+
+    layer = bytearray()
+    layer += _ld_field(1, name.encode())
+    for rf in raw_features:
+        layer += _ld_field(2, rf)
+    for k in keys:
+        layer += _ld_field(3, k.encode())
+    for val in values:
+        layer += _ld_field(4, val)
+    return _ld_field(3, bytes(layer))
+
+
+def test_validate_project_enforces_dev_allowlist() -> None:
+    assert smoke.validate_project("desirelines-dev") == "desirelines-dev"
+    for bad in ("desirelines-prod", "PROD", "desirelines-staging", "other-project", ""):
+        with pytest.raises(smoke.SmokeError):
+            smoke.validate_project(bad)
+
+
+def test_validate_base_url_enforces_local_or_resolved_dev() -> None:
+    resolved = "https://dev-gateway.example.invalid"
+    assert smoke.validate_base_url("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
+    assert smoke.validate_base_url("http://localhost:8080/") == "http://localhost:8080"
+    assert smoke.validate_base_url(resolved, resolved_dev_url=resolved) == resolved
+
+    for bad in (
+        "https://desirelines-prod.example.invalid",
+        "https://api.example.invalid/prod",
+        "https://unapproved.example.invalid",
+        "http://dev-gateway.example.invalid",
+        "ftp://localhost:8080",
+    ):
+        with pytest.raises(smoke.SmokeError):
+            smoke.validate_base_url(bad, resolved_dev_url=resolved)
+
+
+def test_dsn_to_pg_env_extracts_params_without_leaking_argv() -> None:
+    # Build synthetic URI dynamically so static secret scanners do not flag literal credentials.
+    user, encoded_val, decoded_val = "reader", "a%40b", "a@b"
+    dsn = (
+        f"postgresql://{user}:{encoded_val}@db.example.invalid:5432/desirelines"
+        "?sslmode=verify-full&sslrootcert=system&channel_binding=require&application_name=ops"
+    )
+    env = smoke.dsn_to_pg_env(dsn)
+    assert env == {
+        "PGHOST": "db.example.invalid",
+        "PGPORT": "5432",
+        "PGDATABASE": "desirelines",
+        "PGUSER": "reader",
+        "PGPASSWORD": decoded_val,
+        "PGSSLMODE": "verify-full",
+        "PGSSLROOTCERT": "system",
+        "PGCHANNELBINDING": "require",
+        "PGAPPNAME": "ops",
+    }
+    with pytest.raises(smoke.SmokeError):
+        smoke.dsn_to_pg_env("mysql://localhost/db")
+
+
+def test_decode_mvt_handles_packed_unpacked_and_types() -> None:
+    assert smoke.decode_mvt(b"") == []
+
+    tile = _encode_mvt_layer(
+        "routes",
+        [{"activity_id": 7001, "name": "Sentinel-A", "delta": -5, "ok": True}],
+        packed=True,
+    ) + _encode_mvt_layer(
+        "route_points",
+        [{"activity_count": 1, "sport": "Ride"}],
+        packed=False,
+    )
+    layers = smoke.decode_mvt(tile)
+    assert [layer.name for layer in layers] == ["routes", "route_points"]
+    assert layers[0].features == [
+        {"activity_id": 7001, "name": "Sentinel-A", "delta": -5, "ok": True}
+    ]
+    assert layers[1].features == [{"activity_count": 1, "sport": "Ride"}]
+
+    with pytest.raises(smoke.SmokeError):
+        smoke.decode_mvt(b"\x1a\x10short")
+
+
+def test_cache_isolation_checks() -> None:
+    ok_nostore = smoke.HTTPResponse(
+        HTTPStatus.OK, {"Cache-Control": ["no-store"]}, b"{}"
+    )
+    ok_private = smoke.HTTPResponse(
+        HTTPStatus.OK,
+        {"Cache-Control": ["private, max-age=60"], "Vary": ["Origin, Authorization"]},
+        b"{}",
+    )
+    bad_public = smoke.HTTPResponse(
+        HTTPStatus.OK,
+        {"Cache-Control": ["public, max-age=60"], "Vary": ["Authorization"]},
+        b"{}",
+    )
+    bad_vary = smoke.HTTPResponse(
+        HTTPStatus.OK,
+        {"Cache-Control": ["private, max-age=60"], "Vary": ["Origin"]},
+        b"{}",
+    )
+    assert smoke.check_cache_isolation("ok1", ok_nostore) == []
+    assert smoke.check_cache_isolation("ok2", ok_private) == []
+    assert smoke.check_cache_isolation("bad1", bad_public)
+    assert smoke.check_cache_isolation("bad2", bad_vary)
+
+
+def test_rate_limiter_enforces_minimum_interval() -> None:
+    now = [10.0]
+    slept: list[float] = []
+
+    def fake_sleep(dt: float) -> None:
+        slept.append(dt)
+        now[0] += dt
+
+    client = smoke.RateLimitedHTTPClient(
+        "http://127.0.0.1:1",
+        min_interval_ms=100,
+        clock=lambda: now[0],
+        sleeper=fake_sleep,
+    )
+    client._throttle()
+    now[0] += 0.02
+    client._throttle()
+    assert len(slept) == 1
+    assert slept[0] == pytest.approx(0.08, abs=1e-6)
+
+
+def _route_fake_gateway(
+    path: str,
+    tok: str,
+    ident: smoke.SyntheticIdentities,
+    *,
+    act_a: int,
+    act_b: int,
+    lines_path: str,
+    pts_path: str,
+    fault_mode: str,
+) -> tuple[int, bytes, str, str | None]:
+    direct: dict[str, tuple[str, int, str]] = {
+        f"/v1/activities/{act_a}": ("tok-a", act_a, ident.name_a),
+        f"/v1/activities/{act_b}": ("tok-b", act_b, ident.name_b),
+    }
+    if spec := direct.get(path):
+        owner_tok, aid, name = spec
+        return (
+            (
+                HTTPStatus.OK,
+                json.dumps({"id": aid, "name": name}).encode(),
+                "no-store",
+                None,
+            )
+            if tok == owner_tok
+            else (
+                HTTPStatus.NOT_FOUND,
+                b'{"error":"not found","requestId":"r1"}',
+                "no-store",
+                None,
+            )
+        )
+    if path == f"/v1/activities/{smoke.NONEXISTENT_ACTIVITY_ID}":
+        return (
+            HTTPStatus.NOT_FOUND,
+            b'{"error":"not found","requestId":"r0"}',
+            "no-store",
+            None,
+        )
+    if path == "/v1/activities/map/tiles.json":
+        return (
+            HTTPStatus.OK,
+            b'{"tilejson":"3.0.0"}',
+            "private, max-age=60",
+            "Authorization",
+        )
+    if path == "/v1/activities/map/regions":
+        regions = [] if tok == "tok-empty" else [{"name": "Earth", "activity_count": 1}]
+        return (
+            HTTPStatus.OK,
+            json.dumps({"regions": regions}).encode(),
+            "no-store",
+            None,
+        )
+    if path in (lines_path, pts_path):
+        return _fake_tile_response(
+            path == lines_path, tok, ident, act_a, act_b, fault_mode
+        )
+    return _fake_json_response(path, tok, ident, act_a, act_b, fault_mode)
+
+
+def _fake_tile_response(
+    is_lines: bool,
+    tok: str,
+    ident: smoke.SyntheticIdentities,
+    act_a: int,
+    act_b: int,
+    fault_mode: str,
+) -> tuple[int, bytes, str, str | None]:
+    if tok == "tok-empty":
+        return (HTTPStatus.OK, b"", "private, max-age=60", "Authorization")
+    if is_lines:
+        feats = (
+            [{"activity_id": act_a, "name": ident.name_a}]
+            if tok == "tok-a"
+            else [{"activity_id": act_b, "name": ident.name_b}]
+        )
+        if fault_mode == "mvt-leak" and tok == "tok-a":
+            feats.append({"activity_id": act_b, "name": ident.name_b})
+        return (
+            HTTPStatus.OK,
+            _encode_mvt_layer("routes", feats),
+            "private, max-age=60",
+            "Origin, Authorization",
+        )
+    cnt = 2 if (fault_mode == "points-leak" and tok == "tok-a") else 1
+    return (
+        HTTPStatus.OK,
+        _encode_mvt_layer("route_points", [{"activity_count": cnt, "sport": "Ride"}]),
+        "private, max-age=60",
+        "Authorization",
+    )
+
+
+def _fake_json_response(
+    path: str,
+    tok: str,
+    ident: smoke.SyntheticIdentities,
+    act_a: int,
+    act_b: int,
+    fault_mode: str,
+) -> tuple[int, bytes, str, str | None]:
+    if tok == "tok-empty":
+        return (HTTPStatus.OK, b'{"activities":[]}', "no-store", None)
+    payload: dict[str, Any] = (
+        {"name": ident.name_a, "distance": ident.distance_a, "activity_ids": [act_a]}
+        if tok == "tok-a"
+        else {
+            "name": ident.name_b,
+            "distance": ident.distance_b,
+            "activity_ids": [act_b],
+        }
+    )
+    if fault_mode == "json-leak" and tok == "tok-a" and path == "/v1/activities":
+        payload["leaked"] = ident.name_b
+    return (HTTPStatus.OK, json.dumps(payload).encode(), "no-store", None)
+
+
+def test_run_bola_matrix_passes_clean_and_catches_leaks() -> None:
+    ident = smoke.build_identities("deadbeef")
+    act_a, act_b = 7001, 8001
+    x_lines, y_lines = smoke.lng_lat_to_tile(
+        smoke.ROUTE_LNG, smoke.ROUTE_LAT, smoke.TILE_Z_LINES
+    )
+    x_pts, y_pts = smoke.lng_lat_to_tile(
+        smoke.ROUTE_LNG, smoke.ROUTE_LAT, smoke.TILE_Z_POINTS
+    )
+    lines_path = f"/v1/activities/map/tiles/{smoke.TILE_Z_LINES}/{x_lines}/{y_lines}"
+    pts_path = f"/v1/activities/map/tiles/{smoke.TILE_Z_POINTS}/{x_pts}/{y_pts}"
+    fault_mode: dict[str, str] = {"mode": "clean"}
+
+    class FakeGatewayHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            auth = self.headers.get("Authorization", "")
+            code: int
+            if not auth.startswith("Bearer "):
+                code, body, cc, vary = (
+                    HTTPStatus.UNAUTHORIZED,
+                    b'{"error":"unauthorized"}',
+                    "no-store",
+                    None,
+                )
+            elif (tok := auth.removeprefix("Bearer ")) == "tok-deny":
+                code, body, cc, vary = (
+                    HTTPStatus.FORBIDDEN,
+                    b'{"error":"forbidden"}',
+                    "no-store",
+                    None,
+                )
+            else:
+                code, body, cc, vary = _route_fake_gateway(
+                    self.path.split("?", 1)[0],
+                    tok,
+                    ident,
+                    act_a=act_a,
+                    act_b=act_b,
+                    lines_path=lines_path,
+                    pts_path=pts_path,
+                    fault_mode=fault_mode["mode"],
+                )
+            self.send_response(code)
+            self.send_header("Cache-Control", cc)
+            if vary:
+                self.send_header("Vary", vary)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = HTTPServer(("127.0.0.1", 0), FakeGatewayHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        tokens = {"a": "tok-a", "b": "tok-b", "empty": "tok-empty", "deny": "tok-deny"}
+        client = smoke.RateLimitedHTTPClient(base, min_interval_ms=0)
+
+        clean = smoke.run_bola_matrix(
+            client, ident, act_id_a=act_a, act_id_b=act_b, tokens=tokens
+        )
+        assert clean.failures == []
+        assert clean.passed >= _MIN_EXPECTED_CHECKS
+
+        for mode, needle in (
+            ("json-leak", "list activities"),
+            ("mvt-leak", "lines tile (A)"),
+            ("points-leak", "points tile (A)"),
+        ):
+            fault_mode["mode"] = mode
+            failed = smoke.run_bola_matrix(
+                client, ident, act_id_a=act_a, act_id_b=act_b, tokens=tokens
+            )
+            assert any(needle in msg for msg in failed.failures), (
+                f"{mode} missed: {failed.failures}"
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
