@@ -10,6 +10,8 @@ export interface User {
   email: string | null;
   displayName: string | null;
   photoURL?: string | null;
+  /** Signed in by email, so app access must be confirmed before loading anything. */
+  viaEmail?: boolean;
 }
 
 export interface AuthService {
@@ -28,6 +30,19 @@ export interface AuthService {
    * Complete sign-in using a Firebase custom token (from OAuth callback).
    */
   signInWithToken(customToken: string): Promise<void>;
+
+  /**
+   * Email a sign-in link that returns to this site's /auth/email.
+   */
+  sendSignInLink(email: string): Promise<void>;
+
+  /** Whether a URL is an emailed sign-in link. */
+  isSignInLink(url: string): boolean;
+
+  /**
+   * Complete sign-in from an emailed link. Rejects if someone is already signed in.
+   */
+  signInWithLink(email: string, link: string): Promise<void>;
 
   /**
    * Sign out current user

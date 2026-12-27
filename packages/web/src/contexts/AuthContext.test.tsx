@@ -12,6 +12,8 @@ import { MockAuthService } from "../services/auth/MockAuthService";
 vi.mock("../api/client", () => ({
   configureClientAuth: vi.fn(),
 }));
+const requestAdmission = vi.hoisted(() => vi.fn<() => Promise<string | null>>());
+vi.mock("../api/identity", () => ({ requestAdmission }));
 
 // Silence logger during tests
 vi.mock("../lib/logger", () => ({
@@ -65,6 +67,24 @@ describe("AuthProvider", () => {
     expect(result.current.loading).toBe(true);
     expect(result.current.user).toBeNull();
   });
+
+  // Hooks treat "no user, not loading" as a guest and would load demo data and settings.
+  it.each([null, "NOT_INVITED"])(
+    "keeps loading until an email login is admitted",
+    async (denial) => {
+      let answer!: (denial: string | null) => void;
+      requestAdmission.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const user = MockAuthService.createMockUser({ viaEmail: true });
+      const { result } = renderHook(() => useAuthContext(), {
+        wrapper: createWrapper(new MockAuthService(user)),
+      });
+      expect(result.current).toMatchObject({ user: null, loading: true });
+      await act(async () => answer(denial));
+      expect(result.current).toMatchObject(
+        denial ? { user: null, loading: true } : { user, loading: false }
+      );
+    }
+  );
 
   it("resolves to unauthenticated when no user", async () => {
     const { result } = renderHook(() => useAuthContext(), {

@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, lazy } from "react";
+import { Suspense, use, useEffect, useRef, lazy } from "react";
 import {
   createRootRoute,
   type ErrorComponentProps,
@@ -10,9 +10,11 @@ import {
 import Header from "../components/layout/Header";
 import { Footer } from "../components/layout/Footer";
 import { AuthErrorBanner } from "../components/AuthErrorBanner";
+import { AdmissionNotice } from "../components/AdmissionNotice";
 import PageLoader from "../components/PageLoader";
 import PageTransition from "../components/PageTransition";
 import { PageErrorFallback } from "../components/PageErrorFallback";
+import { AdmissionContext } from "../contexts/AuthContext";
 import { useScrolled } from "../hooks/useScrolled";
 import { handleChunkLoadError } from "../utils/chunkLoadHandler";
 
@@ -34,6 +36,7 @@ const FOOTERLESS_ROUTES = ["/routes"];
 function RootLayout() {
   const scrolled = useScrolled(4);
   const location = useLocation();
+  const admission = use(AdmissionContext);
   const mainRef = useRef<HTMLElement>(null);
   const isFirstRender = useRef(true);
   const hideFooter = FOOTERLESS_ROUTES.includes(location.pathname);
@@ -64,11 +67,16 @@ function RootLayout() {
         className="grow flex flex-col outline-none"
       >
         {!isDemoRoute && <AuthErrorBanner />}
-        <Suspense fallback={<PageLoader />}>
-          <PageTransition>
-            <Outlet />
-          </PageTransition>
-        </Suspense>
+        {admission ? (
+          // No page mounts for a login without confirmed access.
+          <AdmissionNotice admission={admission} />
+        ) : (
+          <Suspense fallback={<PageLoader />}>
+            <PageTransition>
+              <Outlet />
+            </PageTransition>
+          </Suspense>
+        )}
       </main>
       {!hideFooter && <Footer />}
 

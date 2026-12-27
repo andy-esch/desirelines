@@ -6,6 +6,10 @@
  *
  * - No user (null) → Unauthenticated mode (localStorage for config)
  * - With user → Authenticated mode (Firestore for config, API with auth token)
+ *
+ * An email login isn't a user until the server confirms its access. Until then
+ * `user` is null, `loading` stays true and AdmissionContext says why, so nothing queries,
+ * listens or saves for it.
  */
 
 import React, { createContext, useState, useEffect, useCallback, useMemo, useRef } from "react";
@@ -14,9 +18,18 @@ import { useAuthService } from "./ServiceContext";
 import { useToast } from "./ToastContext";
 import type { User } from "../services/auth/AuthService";
 import { configureClientAuth } from "../api/client";
+import { requestAdmission, type AdmissionDenial } from "../api/identity";
 import { logger } from "../lib/logger";
 
 export type { User };
+
+/** An email login whose access isn't confirmed. */
+export interface PendingAdmission {
+  user: User;
+  state: "checking" | "unavailable" | AdmissionDenial;
+  /** Ask the server again. */
+  retry: () => void;
+}
 
 export interface AuthState {
   user: User | null;
@@ -27,6 +40,9 @@ export interface AuthState {
 }
 
 export const AuthContext = createContext<AuthState | null>(null);
+
+/** Null unless someone is signed in by email without confirmed access. */
+export const AdmissionContext = createContext<PendingAdmission | null>(null);
 
 /**
  * Shallow-compare two User objects by value.
@@ -53,6 +69,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+  const [admission, setAdmission] = useState<PendingAdmission | null>(null);
   const previousUidRef = useRef<string | null>(null);
 
   // Configure API client auth interceptor.
@@ -65,6 +82,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [authService]);
 
   useEffect(() => {
+    // The email login being checked or already admitted, and its request.
+    let check: { uid: string; request: AbortController } | null = null;
+    const cancelCheck = () => {
+      check?.request.abort();
+      check = null;
+    };
+    const checkAdmission = (candidate: User) => {
+      cancelCheck();
+      const request = new AbortController();
+      check = { uid: candidate.uid, request };
+      const retry = () => checkAdmission(candidate);
+      // An answer that arrives after the session changed belongs to someone else.
+      const settle = (state: PendingAdmission["state"] | null) => {
+        if (request.signal.aborted) return;
+        setAdmission(state && { user: candidate, state, retry });
+        if (!state) setUser(candidate);
+      };
+      setUser(null);
+      settle("checking");
+      requestAdmission(request.signal).then(settle, () => settle("unavailable"));
+    };
+
     const unsubscribe = authService.onAuthStateChanged((newUser) => {
       const prevUid = previousUidRef.current;
       const nextUid = newUser?.uid ?? null;
@@ -75,10 +114,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (prevUid !== null && prevUid !== nextUid) {
         queryClient.clear();
       }
-      setUser((prev) => (usersEqual(prev, newUser) ? prev : newUser));
       setLoading(false);
+      if (newUser?.viaEmail) {
+        if (check?.uid !== newUser.uid) checkAdmission(newUser);
+        return;
+      }
+      cancelCheck();
+      setAdmission(null);
+      setUser((prev) => (usersEqual(prev, newUser) ? prev : newUser));
     });
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      cancelCheck();
+    };
   }, [authService, queryClient]);
 
   const signIn = useCallback(async () => {
@@ -107,11 +155,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [authService, showToast]);
 
   const value = useMemo(
-    () => ({ user, loading, error, signIn, signOut }),
-    [user, loading, error, signIn, signOut]
+    () => ({
+      user,
+      loading: loading || admission !== null,
+      error,
+      signIn,
+      signOut,
+    }),
+    [user, loading, admission, error, signIn, signOut]
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      <AdmissionContext.Provider value={admission}>{children}</AdmissionContext.Provider>
+    </AuthContext.Provider>
+  );
 }
 
 /**

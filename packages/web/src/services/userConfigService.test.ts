@@ -18,7 +18,11 @@ vi.mock("firebase/app", () => ({
 vi.mock("firebase/auth", () => ({
   getAuth: vi.fn(() => ({
     app: { name: "[DEFAULT]" },
-    currentUser: { uid: "test-user", getIdToken: vi.fn().mockResolvedValue("mock-token") },
+    currentUser: {
+      uid: "test-user",
+      providerData: [],
+      getIdToken: vi.fn().mockResolvedValue("mock-token"),
+    },
   })),
   onAuthStateChanged: vi.fn((_auth, callback) => {
     callback({ uid: "test-user", email: "test@example.com", displayName: "Test User" });

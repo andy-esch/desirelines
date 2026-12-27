@@ -7,6 +7,9 @@
 
 import {
   beforeAuthStateChanged,
+  isSignInWithEmailLink,
+  sendSignInLinkToEmail,
+  signInWithEmailLink,
   signInWithCustomToken,
   signOut as firebaseSignOut,
   onAuthStateChanged as firebaseOnAuthStateChanged,
@@ -14,6 +17,7 @@ import {
 } from "firebase/auth";
 import { auth, waitForAuthReady as firebaseWaitForAuthReady } from "../../lib/firebase";
 import type { AuthService, User } from "./AuthService";
+import { forgetEmail, rememberEmail } from "./emailLink";
 import { consumeStravaIntent } from "./stravaIntent";
 
 /**
@@ -25,7 +29,30 @@ function toUser(firebaseUser: FirebaseUser): User {
     email: firebaseUser.email,
     displayName: firebaseUser.displayName,
     photoURL: firebaseUser.photoURL,
+    // Firebase lists email links as "password". Strava sign-ins list no provider.
+    viaEmail: firebaseUser.providerData.some(({ providerId }) => providerId === "password"),
   };
+}
+
+/** Run a sign-in that must start signed out and end as the expected account. */
+async function withoutReplacingSession(
+  expected: (next: FirebaseUser) => boolean,
+  signIn: () => Promise<unknown>
+): Promise<void> {
+  await firebaseWaitForAuthReady();
+  if (auth.currentUser) throw new Error("Already signed in");
+
+  // Recheck the session visible in this tab when Firebase applies the exchange.
+  const unsubscribe = beforeAuthStateChanged(auth, (next) => {
+    if (next && (auth.currentUser || !expected(next))) {
+      throw new Error("Account changed during sign-in");
+    }
+  });
+  try {
+    await signIn();
+  } finally {
+    unsubscribe();
+  }
 }
 
 export class FirebaseAuthService implements AuthService {
@@ -44,20 +71,30 @@ export class FirebaseAuthService implements AuthService {
 
   async signInWithToken(customToken: string): Promise<void> {
     const uid = consumeStravaIntent(customToken);
-    await firebaseWaitForAuthReady();
-    if (auth.currentUser) throw new Error("Already signed in");
+    await withoutReplacingSession(
+      (next) => next.uid === uid,
+      () => signInWithCustomToken(auth, customToken)
+    );
+  }
 
-    // Recheck the session visible in this tab when Firebase applies the exchange.
-    const unsubscribe = beforeAuthStateChanged(auth, (next) => {
-      if (next && (auth.currentUser || next.uid !== uid)) {
-        throw new Error("Account changed during sign-in");
-      }
+  async sendSignInLink(email: string): Promise<void> {
+    await sendSignInLinkToEmail(auth, email, {
+      url: `${window.location.origin}/auth/email`,
+      handleCodeInApp: true,
     });
-    try {
-      await signInWithCustomToken(auth, customToken);
-    } finally {
-      unsubscribe();
-    }
+    rememberEmail(email);
+  }
+
+  isSignInLink(url: string): boolean {
+    return isSignInWithEmailLink(auth, url);
+  }
+
+  async signInWithLink(email: string, link: string): Promise<void> {
+    await withoutReplacingSession(
+      (next) => next.email?.toLowerCase() === email.toLowerCase(),
+      () => signInWithEmailLink(auth, email, link)
+    );
+    forgetEmail();
   }
 
   async signOut(): Promise<void> {
