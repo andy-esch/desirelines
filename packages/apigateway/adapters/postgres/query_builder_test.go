@@ -149,7 +149,7 @@ func TestAddActivityFilters_AllFilters(t *testing.T) {
 	addActivityFilters(qb, "user-1", &from, &to, sports)
 
 	want := "SELECT 1 WHERE 1=1" +
-		" AND user_id = $1" +
+		" AND activities.user_id = $1" +
 		" AND start_date_local >= $2::date" +
 		" AND start_date_local < ($3::date + interval '1 day')" +
 		" AND sport = ANY($4)"
@@ -169,7 +169,7 @@ func TestAddActivityFilters_UserOnly(t *testing.T) {
 
 	addActivityFilters(qb, "user-1", nil, nil, nil)
 
-	if want := "SELECT 1 WHERE 1=1 AND user_id = $1"; qb.query != want {
+	if want := "SELECT 1 WHERE 1=1 AND activities.user_id = $1"; qb.query != want {
 		t.Errorf("query = %q, want %q", qb.query, want)
 	}
 	if len(qb.args) != 1 || qb.args[0] != "user-1" {

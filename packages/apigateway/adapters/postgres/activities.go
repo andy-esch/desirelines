@@ -698,8 +698,9 @@ func (qb *queryBuilder) append(s string) {
 // its aggregate share, so the two can't drift on the inclusive `to` boundary or the sport
 // column. It takes the fields rather than either filter type, so it serves both.
 func addActivityFilters(qb *queryBuilder, userID string, from, to *string, sportTypes []string) {
-	// Filter by user ID (required for query isolation)
-	qb.AddCondition(" AND user_id = $%d", userID)
+	// Qualify with activities.user_id so joins with child tables carrying user_id
+	// (e.g. AggregateActivities LEFT JOIN activity_routes) never hit AmbiguousColumn.
+	qb.AddCondition(" AND activities.user_id = $%d", userID)
 
 	if from != nil {
 		qb.AddCondition(" AND start_date_local >= $%d::date", *from)
