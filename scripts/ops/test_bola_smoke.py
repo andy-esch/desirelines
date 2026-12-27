@@ -7,8 +7,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import struct
 import threading
-import urllib.parse
 from typing import Any
+import urllib.parse
 
 from ops import bola_smoke as smoke
 import pytest
