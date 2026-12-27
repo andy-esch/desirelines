@@ -30,6 +30,11 @@ def _ownership(uid: str = "app-user", subject: str = "98765") -> dict[str, str]:
     }
 
 
+def _finished_scopes(caplog: pytest.LogCaptureFixture) -> list[str]:
+    fields = [getattr(record, "json_fields", {}) for record in caplog.records]
+    return [f["cleanup_scope"] for f in fields if "cleanup_scope" in f]
+
+
 def _make_deauth_payload(owner_id: int = 98765) -> dict:
     """Create a deauth event payload matching what the dispatcher publishes."""
     return {
@@ -228,7 +233,7 @@ class TestReadyEndpoint:
 class TestDeauthEndpoint:
     @pytest.mark.parametrize("aspect_type", ["update", "delete"])
     @pytest.mark.parametrize("uid", ["98765", "app-user"])
-    def test_successful_deletion(self, client, mock_services, uid, aspect_type):
+    def test_successful_deletion(self, client, mock_services, caplog, uid, aspect_type):
         """Full deletion across all stores returns 200."""
         # Mock BQ deletion
         mock_services["bq_deletion_service"].run.return_value = 2
@@ -258,6 +263,8 @@ class TestDeauthEndpoint:
         data = response.json()
         assert data["status"] == "deleted"
         assert data["user_id"] == uid
+        # Terraform's account_deleted metric counts this field.
+        assert _finished_scopes(caplog) == ["legacy_account"]
         assert data["pg_deleted"] == 3
         assert data["bq_live_deleted"] == 2
         mock_uow.activities.delete_by_user.assert_called_once_with(
@@ -405,7 +412,7 @@ class TestDeauthEndpoint:
     )
     @pytest.mark.parametrize("version", ["1", "2"])
     def test_partial_failure_retries_the_captured_owner(
-        self, client, mock_services, failed_store, version
+        self, client, mock_services, caplog, failed_store, version
     ):
         """Every retry uses the same pair, even when Firestore already completed."""
         mock_uow = MagicMock()
@@ -432,6 +439,7 @@ class TestDeauthEndpoint:
             return_value=mock_uow,
         ):
             response = client.post("/", headers=make_cloudevent_headers(), json=body)
+            assert _finished_scopes(caplog) == []
             failed.side_effect = None
             retry = client.post("/", headers=make_cloudevent_headers(), json=body)
 

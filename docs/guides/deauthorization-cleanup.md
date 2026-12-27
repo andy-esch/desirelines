@@ -46,6 +46,8 @@ older UIDs are Strava athlete IDs. The login goes before the Firestore step, so
 that a failure is retried like any other store's. Terraform sets
 `ENABLE_LEGACY_LOGIN_DELETION` together with the role it needs. Scoped cleanup
 keeps the login.
+Each finished legacy cleanup alerts the operator to
+[confirm it in writing](../runbooks/account-deleted.md).
 
 The [BigQuery purge](../../packages/stravapipe/src/stravapipe/application/deletion/bq_user_deletion_service.py)
 attempts a subject-scoped delete on `activities_live`. BigQuery blocks it while

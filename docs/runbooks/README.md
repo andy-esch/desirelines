@@ -34,6 +34,7 @@ look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.
 - [Webhook for allowlisted athlete whose Strava refresh token is rejected](webhook-owner-check-auth-failed.md)
 - [Dispatcher deauthorization confirmation, cleanup, or forgery](webhook-deauth-cleanup.md)
 - [Strava sport_type with no registry mapping](unknown-sport-type-detected.md)
+- [Account deleted, written confirmation due](account-deleted.md)
 
 ## Medium
 
