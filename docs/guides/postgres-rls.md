@@ -84,20 +84,17 @@ so future `SECURITY DEFINER` functions do not inherit PostgreSQL's default
 - **Strengths**: Single source of truth (`activities.user_id`), 1-hop DAG (no
   recursion), zero write amplification in `stravapipe`, unchanged cascades, and
   inline `(SELECT NULLIF(...))` evaluates once per query as an `InitPlan`.
-- **Known performance blocker for Stage 2**:
+- **Known performance cost under RLS** (local, emulated PostgreSQL 17 with a
+  5,000-activity tenant; treat absolute times as indicative):
   - PostGIS `&&` (`geometry_overlaps`) and `ST_Intersects` are not marked
     `LEAKPROOF`, so when RLS is active on `activity_routes`, PostgreSQL refuses
     to push spatial predicates into `idx_activity_routes_geom`. High-zoom tile
     queries scan all of the tenant's routes instead of using the GiST index
-    (measured at ~0.8 ms / 50 buffers → ~22 ms / 55k buffers for a 5,000-activity
-    tenant).
-  - Correlated `EXISTS` child policies across `activity_regions`,
-    `activity_routes`, and `activity_external_ids` push `GetMapDataset` from
-    hash joins to per-row nested loops (~35 ms → ~281 ms at 5,000 activities).
-  - **Stage 2 must not ship** until this regression is resolved (e.g.,
-    denormalizing `user_id` onto child tables, serving tiles through a
-    tenant-filtering owner view, or measuring acceptable headroom on a Neon
-    branch of prod).
+    (under 1 ms / ~20 to 50 buffers without RLS, ~22 to 26 ms / 55k buffers with it).
+  - Correlated `EXISTS` child policies push `GetMapDataset` toward per-row
+    probes. Runs varied widely: ~26 to 56 ms in one, ~35 to 281 ms in another.
+  - **Do not enable RLS** until these costs are measured on a Neon branch of
+    prod. See [Stage 2](#stage-2-enable-rls).
 
 ## PgBouncer-Safe 1-RTT Transaction Seam (`apigateway`)
 
@@ -151,53 +148,51 @@ creates an empty-data window while older revisions run without `set_config`.
    `jsonPayload.event="postgres_tenant_rls_error"` logs in prod (see
    [`postgres-tenant-rls-error.md`](../runbooks/postgres-tenant-rls-error.md)).
 
-### Stage 2 Prerequisites (Before Enabling RLS)
+### Stage 2: Enable RLS
 
-Stage 2 rolls out in three migrations so child-table denormalization, writer
-compatibility, and RLS activation stay independently verifiable and reversible:
+Choose the smallest change that meets an agreed latency limit. Set the limit
+first, then run `GetMapTile` (z14 lines and low-zoom points), `GetMapDataset`
+and `GetMapRegionSummary` with `EXPLAIN (ANALYZE, BUFFERS)` as `apigateway` on a
+Neon branch of prod. Compare RLS off with RLS on using the V0024 policies
+unchanged, and include cold-cache runs.
 
-- **`V0025` (Expand)**: Add nullable `user_id` to `activity_routes`,
-  `activity_regions`, and `activity_external_ids`, backfill existing rows, and
-  deploy `writer_protocol: 3` `stravapipe` writers that populate child `user_id`
-  on every insert.
-- **`V0026` (Contract + dormant policies)**: Gated by
-  `required_writer_protocol: 3` once the live `activity_writers` floor is raised
-  to `3`. Backfill any remaining `NULL` child rows, add `UNIQUE (id, user_id)`
-  on `activities`, enforce `NOT NULL` and deferrable composite FKs
-  `(activity_id, user_id)`, replace dormant child `EXISTS` policies with direct
-  `user_id` equality, and ship the benchmarked map-tile strategy.
-- **`V0027` (Enable RLS)**: Run `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` on
-  all 7 protected tables only after `V0026`'s dormant policies are verified in
-  production.
+| Benchmark result | Change |
+| --- | --- |
+| All queries within the limit | One migration that enables RLS |
+| Only tiles exceed it | Add tile functions, deploy the `apigateway` that calls them, then enable RLS in a later migration |
+| Other queries exceed it | Design a child-table `user_id` rollout before enabling RLS |
 
-Do **not** ship `V0027` until all prerequisites are complete:
+**Tile functions** would be `SECURITY DEFINER`, so they bypass RLS and must
+filter by tenant themselves. Read the tenant only from `app.current_user_id`,
+never from a parameter, and return an empty tile when it is unset. Pin
+`search_path`, and account for PostGIS living in `public` locally and
+`extensions` on Neon. Grant `EXECUTE` to `desirelines_ro_grp` explicitly, and
+allowlist only those functions in `verify-rls-readiness.sql`, which otherwise
+rejects them.
 
-1. **Prod deployed on Stage 1 + `#1355`**: Confirm both dev and prod serve
-   `apigateway` builds at or above `c16eeed6` (Stage 1 `set_config` plus
-   qualified `activities.user_id`).
-2. **Map-query performance resolved & benchmarked**: Measure `GetMapTile` (z14
-   lines and low-zoom points) and `GetMapDataset` with `EXPLAIN (ANALYZE, BUFFERS)`
-   as `apigateway` on a Neon branch of prod with RLS on vs. off.
-3. **Rollback guards**:
-   - `apigateway`: Confirm `APIGATEWAY_RLS_BASELINE` in
-     `desirelines-deploy/.github/scripts/identity-rollout-guard.js` pins
-     `apigateway` at or above `c16eeed6` so rollbacks, retries, and forced
-     rollouts cannot deploy an incompatible `apigateway` image. Never re-run a
-     workflow created before that floor merged (reruns reuse their original
-     checkout).
-   - `stravapipe`: Gate `V0026` with `writer_protocol: 3` /
-     `required_writer_protocol: 3` in `scripts/ci/identity-rollout.json` so
-     pre-`V0025` writers cannot run against `NOT NULL` child `user_id` columns.
-4. **Alerts & live verification**: Confirm the log-based alert
-   `postgres_tenant_rls_error` (backed by
-   `google_logging_metric.postgres_tenant_rls_errors` matching
-   `jsonPayload.event="postgres_tenant_rls_error"` in
-   `terraform/modules/desirelines/monitoring.tf`) is applied, run
-   `verify-rls-readiness.sql` with `SET LOCAL app.expected_rls_stage = 'stage2'`,
-   and run `python3 scripts/ops/bola_smoke.py --env dev` against the deployed
-   dev environment (the alert catches `42501` and `set_config` errors, not
-   silent 0-row responses under missing context, so the live smoke run remains
-   the empty-data check).
+**Child-table `user_id`** is the fallback because it also changes every
+`stravapipe` insert and makes older writers incompatible once the column is
+`NOT NULL`. It needs its own staged plan and a writer compatibility floor.
+
+Before enabling RLS in either environment:
+
+1. **Compatible gateway**: Confirm dev and prod both serve `apigateway` builds at
+   or above `c16eeed6` (`#1355`).
+2. **Rollback guard**: Confirm `APIGATEWAY_RLS_BASELINE` in
+   `desirelines-deploy/.github/scripts/identity-rollout-guard.js` pins
+   `apigateway` at or above `c16eeed6`. Older images could pass `/api/ready` while
+   silently returning empty data. Never re-run a workflow created before that
+   floor merged, because reruns use their original checkout.
+3. **Alert**: Confirm `postgres_tenant_rls_error` (backed by
+   `google_logging_metric.postgres_tenant_rls_errors` in
+   `terraform/modules/desirelines/monitoring.tf`) is applied. It catches `42501`
+   and `set_config` errors, not a missing tenant context that returns zero rows.
+
+Enable dev first. Then run `verify-rls-readiness.sql` with
+`SET LOCAL app.expected_rls_stage = 'stage2'` and
+`python3 scripts/ops/bola_smoke.py --env dev`, which is the check for silently
+empty data. Promote to prod only after both pass, then repeat the readiness
+check there.
 
 ### Emergency Rollback
 
