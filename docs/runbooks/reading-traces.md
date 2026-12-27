@@ -51,8 +51,9 @@ WHERE source = 'strava' AND external_id = '12345678';
 ```
 
 After deletion the mapping is gone. Look up the deletion fence by the original
-`(source, external_id)` in `desirelines.deleted_activities`; that table has no
-internal activity ID or legacy Strava `id` column after V0015.
+`(source, external_id)` in `desirelines.activity_deletion_fences`, or in
+`desirelines.deleted_activities` for deletions from before that table was in use.
+Neither has the internal activity ID. Deleting an account clears its fences.
 
 Cloud Trace doesn't index by either directly, but spans carry them as attributes. Two ways to find the trace:
 
