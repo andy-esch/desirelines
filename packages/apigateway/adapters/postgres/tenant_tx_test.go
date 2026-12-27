@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -83,8 +84,25 @@ func TestBuildSetConfigQuery(t *testing.T) {
 	})
 }
 
+func assertSingleRLSErrorRecord(t *testing.T, buf *bytes.Buffer, secretUID, wantReason, wantOp string) map[string]any {
+	t.Helper()
+	if strings.Contains(buf.String(), secretUID) {
+		t.Errorf("log output leaked raw tenant ID %q: %s", secretUID, buf.String())
+	}
+	records := decodeRecords(t, buf)
+	if len(records) != 1 {
+		t.Fatalf("expected 1 log record, got %d: %+v", len(records), records)
+	}
+	rec := records[0]
+	if rec["event"] != tenantRLSErrorLogEvent || rec["reason"] != wantReason || rec["operation"] != wantOp {
+		t.Errorf("unexpected RLS error log contract: got %+v, want event=%q reason=%q operation=%q",
+			rec, tenantRLSErrorLogEvent, wantReason, wantOp)
+	}
+	return rec
+}
+
 func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
-	t.Run("rejects invalid tenant ID before touching backend and omits raw value from logs", func(t *testing.T) {
+	t.Run("rejects invalid tenant ID before touching backend and emits monitored event without PII", func(t *testing.T) {
 		logger, buf := newRecordingLogger(t)
 		backend := &fakeBackend{}
 		repo := newActivityRepositoryWithBackend(backend)
@@ -101,16 +119,30 @@ func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
 		if len(backend.calls) != 0 {
 			t.Errorf("backend called %d times, want 0", len(backend.calls))
 		}
-		if strings.Contains(buf.String(), "canary-bad-uid") {
-			t.Errorf("log output leaked raw tenant ID: %s", buf.String())
-		}
-		records := decodeRecords(t, buf)
-		if len(records) != 1 || records[0]["operation"] != "test_op" {
-			t.Errorf("unexpected log records: %+v", records)
-		}
+		assertSingleRLSErrorRecord(t, buf, "canary-bad-uid", tenantRLSReasonInvalidCtx, "test_op")
 	})
 
-	t.Run("logs SQLSTATE 42501 with table and message without leaking tenant ID", func(t *testing.T) {
+	t.Run("logs set_config failure with monitored event contract without leaking tenant ID", func(t *testing.T) {
+		logger, buf := newRecordingLogger(t)
+		wantErr := errors.Join(errSetTenantContext, errors.New("connection reset"))
+		backend := &fakeBackend{
+			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
+				return nil, wantErr
+			},
+		}
+		repo := newActivityRepositoryWithBackend(backend)
+		repo.logger = logger
+
+		err := repo.queryTenantRows(context.Background(), "uid-secret-setcfg", "test_setcfg", "SELECT 1", nil, func(_ rowScanner) error {
+			return nil
+		})
+		if !errors.Is(err, errSetTenantContext) {
+			t.Fatalf("err = %v, want errSetTenantContext", err)
+		}
+		assertSingleRLSErrorRecord(t, buf, "uid-secret-setcfg", tenantRLSReasonSetCtxFailed, "test_setcfg")
+	})
+
+	t.Run("logs SQLSTATE 42501 with monitored event contract and table metadata without leaking tenant ID", func(t *testing.T) {
 		logger, buf := newRecordingLogger(t)
 		wantErr := &pgconn.PgError{
 			Code:      pgErrInsufficientPrivilege,
@@ -131,16 +163,9 @@ func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
-		if strings.Contains(buf.String(), "uid-secret-alpha") {
-			t.Errorf("42501 log leaked tenant ID: %s", buf.String())
-		}
-		records := decodeRecords(t, buf)
-		if len(records) != 1 {
-			t.Fatalf("expected 1 log record, got %d", len(records))
-		}
-		rec := records[0]
-		if rec["pg_code"] != "42501" || rec["table_name"] != "deleted_activities" || rec["operation"] != "test_rls" {
-			t.Errorf("unexpected 42501 log fields: %+v", rec)
+		rec := assertSingleRLSErrorRecord(t, buf, "uid-secret-alpha", tenantRLSReasonPostgres42501, "test_rls")
+		if rec["pg_code"] != "42501" || rec["table_name"] != "deleted_activities" {
+			t.Errorf("unexpected 42501 metadata fields: %+v", rec)
 		}
 	})
 

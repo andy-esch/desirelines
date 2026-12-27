@@ -135,6 +135,27 @@ run "dev_application_alerts" {
     ])
     error_message = "With SLO 4 on the /v1 counter, the 5xx alert watches the apigateway's request_count too, so 5xx outside /v1 and ones Cloud Run returns still page."
   }
+
+  assert {
+    condition = (
+      strcontains(google_logging_metric.postgres_tenant_rls_errors.filter, "resource.type=\"cloud_run_revision\"") &&
+      strcontains(google_logging_metric.postgres_tenant_rls_errors.filter, "resource.labels.service_name=\"desirelines-api-gateway\"") &&
+      strcontains(google_logging_metric.postgres_tenant_rls_errors.filter, "severity=ERROR") &&
+      strcontains(google_logging_metric.postgres_tenant_rls_errors.filter, "jsonPayload.event=\"postgres_tenant_rls_error\"") &&
+      toset(keys(google_logging_metric.postgres_tenant_rls_errors.label_extractors)) == toset(["reason", "operation"])
+    )
+    error_message = "The RLS log-based metric must match apigateway's structured postgres_tenant_rls_error event and extract only PII-free reason and operation labels."
+  }
+
+  assert {
+    condition = (
+      one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).threshold_value == 0 &&
+      one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).duration == "0s" &&
+      toset(one(one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).aggregations).group_by_fields) == toset(["metric.label.reason"]) &&
+      one(one(google_monitoring_alert_policy.postgres_tenant_rls_error.alert_strategy).notification_channel_strategy).renotify_interval == "86400s"
+    )
+    error_message = "The RLS error alert must page immediately (>0 in 5m) grouped by reason with the critical renotify cadence."
+  }
 }
 
 run "slos_without_application_metrics" {

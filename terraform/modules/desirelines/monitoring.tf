@@ -294,6 +294,118 @@ resource "google_monitoring_alert_policy" "account_deleted" {
   }
 }
 
+# ============================================================================
+# PostgreSQL tenant context / RLS errors — log-based metric + alert
+# ============================================================================
+# Fires on any apigateway ERROR emitted by packages/apigateway/adapters/postgres/
+# tenant_tx.go when:
+#   - reason="invalid_tenant_context": empty/malformed/oversized userID rejected
+#     fail-closed before opening a DB transaction
+#   - reason="set_tenant_context_failed": set_config('app.current_user_id', ...)
+#     failed inside the tenant transaction
+#   - reason="postgres_42501": PostgreSQL raised SQLSTATE 42501 (permission or
+#     RLS policy denial)
+#
+# Keyed on the structured jsonPayload.event="postgres_tenant_rls_error" field
+# (pinned by TestQueryTenantRows_ValidationAndStructuredLogging) rather than
+# the human-readable log message. Labels are bounded and PII-free (no user IDs
+# or SQL parameters). Not gated on enable_application_metric_alerts because
+# log-based metric descriptors exist on first apply.
+resource "google_logging_metric" "postgres_tenant_rls_errors" {
+  name        = "${var.project_name}_${var.environment}_postgres_tenant_rls_errors"
+  description = "apigateway PostgreSQL tenant-context validation, set_config, and SQLSTATE 42501 RLS enforcement errors (PII-free labels)."
+
+  filter = <<-EOT
+    resource.type="cloud_run_revision"
+    resource.labels.service_name="${google_cloud_run_v2_service.api_gateway.name}"
+    severity=ERROR
+    jsonPayload.event="postgres_tenant_rls_error"
+  EOT
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+    labels {
+      key         = "reason"
+      value_type  = "STRING"
+      description = "Bounded failure class: invalid_tenant_context, set_tenant_context_failed, or postgres_42501."
+    }
+    labels {
+      key         = "operation"
+      value_type  = "STRING"
+      description = "Repository read operation name (e.g., list, route_tile, get_by_id)."
+    }
+  }
+
+  label_extractors = {
+    "reason"    = "EXTRACT(jsonPayload.reason)"
+    "operation" = "EXTRACT(jsonPayload.operation)"
+  }
+}
+
+# CRITICAL: Any apigateway tenant-context or PostgreSQL 42501 RLS error means
+# either auth/context wiring regressed, role grants drifted, or an RLS policy
+# is rejecting legitimate reads. Page immediately on the first occurrence.
+resource "google_monitoring_alert_policy" "postgres_tenant_rls_error" {
+  display_name = "🚨 apigateway: PostgreSQL tenant context / RLS error"
+  combiner     = "OR"
+
+  documentation {
+    content = <<-EOT
+      **Guide & Rollback**: docs/guides/postgres-rls.md
+
+      **CRITICAL**: `apigateway` emitted a structured `postgres_tenant_rls_error`
+      ERROR log (`invalid_tenant_context`, `set_tenant_context_failed`, or
+      `postgres_42501`).
+
+      **Action Required**:
+      1. Inspect the alert's `reason` and `operation` labels (no user IDs are
+         logged or included in metrics).
+      2. Run the read-only readiness check to detect grant or policy drift:
+         `./scripts/database/connect.sh ${var.environment} --admin < schemas/database/scripts/verify-rls-readiness.sql`
+      3. If `reason=postgres_42501`, check recent migrations and `apigateway`
+         logs for `table_name` and `pg_message`. Never widen `apigateway`
+         grants or add `BYPASSRLS`; follow the emergency rollback procedure in
+         `docs/guides/postgres-rls.md`.
+    EOT
+  }
+
+  conditions {
+    display_name = "PostgreSQL tenant context or 42501 RLS error in 5m"
+
+    condition_threshold {
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.postgres_tenant_rls_errors.name}\" AND resource.type=\"cloud_run_revision\""
+      duration        = "0s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+        group_by_fields      = ["metric.label.reason"]
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  notification_channels = local.notification_channels
+
+  alert_strategy {
+    auto_close = "3600s"
+    dynamic "notification_channel_strategy" {
+      for_each = length(local.notification_channels) > 0 ? [1] : []
+      content {
+        notification_channel_names = local.notification_channels
+        renotify_interval          = local.critical_renotify_interval
+      }
+    }
+  }
+}
 # Output the dashboard URL for easy access
 output "monitoring_dashboard_url" {
   description = "URL to the GCP Monitoring Dashboard"
@@ -330,6 +442,7 @@ output "alert_policy_ids" {
     webhook_deauth_incomplete       = one(google_monitoring_alert_policy.webhook_deauth_incomplete[*].id)
     unknown_sport_type_detected     = google_monitoring_alert_policy.unknown_sport_type_detected.id
     account_deleted                 = google_monitoring_alert_policy.account_deleted.id
+    postgres_tenant_rls_error       = google_monitoring_alert_policy.postgres_tenant_rls_error.id
   }
 }
 # Cloud Run request logs are created before application middleware runs and

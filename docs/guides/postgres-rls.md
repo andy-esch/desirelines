@@ -164,10 +164,14 @@ prerequisites are complete:
    `writer_protocol` in `scripts/ci/identity-rollout.json`) so post-Stage-2
    rollbacks cannot redeploy a pre-Stage-1 `apigateway` image (which would pass
    `/api/ready` while silently returning empty data).
-4. **Alerts & live verification**: Add log-based alerts for `rejected invalid
-   tenant context` and `42501` RLS errors, run `verify-rls-readiness.sql` with
-   `SET LOCAL app.expected_rls_stage = 'stage2'`, and verify two-user read
-   isolation against the deployed dev environment.
+4. **Alerts & live verification**: Confirm the log-based alert
+   `postgres_tenant_rls_error` (backed by
+   `google_logging_metric.postgres_tenant_rls_errors` matching
+   `jsonPayload.event="postgres_tenant_rls_error"` in
+   `terraform/modules/desirelines/monitoring.tf`) is applied, run
+   `verify-rls-readiness.sql` with `SET LOCAL app.expected_rls_stage = 'stage2'`,
+   and run `python3 scripts/ops/bola_smoke.py --env dev` against the deployed
+   dev environment.
 
 ### Emergency Rollback
 

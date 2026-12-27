@@ -36,12 +36,23 @@ const (
 	// pgErrInsufficientPrivilege is PostgreSQL SQLSTATE 42501, raised on
 	// permission denials including RLS policy violations or SET row_security = off.
 	pgErrInsufficientPrivilege = "42501"
+
+	// tenantRLSErrorLogEvent is the structured slog "event" field matched by
+	// google_logging_metric.postgres_tenant_rls_errors in
+	// terraform/modules/desirelines/monitoring.tf. Update both in lockstep.
+	tenantRLSErrorLogEvent       = "postgres_tenant_rls_error"
+	tenantRLSReasonInvalidCtx    = "invalid_tenant_context"
+	tenantRLSReasonSetCtxFailed  = "set_tenant_context_failed"
+	tenantRLSReasonPostgres42501 = "postgres_42501"
 )
 
 // ErrInvalidTenantID is returned when a repository call receives an empty,
 // malformed, or oversized tenant identifier. It fails closed before opening a
 // database transaction.
-var ErrInvalidTenantID = errors.New("invalid tenant ID")
+var (
+	ErrInvalidTenantID  = errors.New("invalid tenant ID")
+	errSetTenantContext = errors.New("set tenant context")
+)
 
 // tenantBackend is the narrow transaction-capable database boundary owned by
 // ActivityRepository. Keeping all tenant-scoped SQL behind queryTenant ensures
@@ -155,8 +166,7 @@ func (b *poolBackend) queryTenant(
 		return fmt.Errorf("begin tenant transaction: %w", err)
 	}
 	if _, err = br.Exec(); err != nil {
-		logger.ErrorContext(ctx, "failed to set transaction-local tenant context", "error", err)
-		return fmt.Errorf("set tenant context: %w", err)
+		return fmt.Errorf("%w: %w", errSetTenantContext, err)
 	}
 
 	rows, err := br.Query()
@@ -241,8 +251,7 @@ func (b *pgxTxBackend) queryTenant(
 	}()
 
 	if _, err = subTx.Exec(ctx, setTenantConfigBaseSQL, userID); err != nil {
-		logger.ErrorContext(ctx, "failed to set transaction-local tenant context", "error", err)
-		return fmt.Errorf("set tenant context: %w", err)
+		return fmt.Errorf("%w: %w", errSetTenantContext, err)
 	}
 
 	rows, err := subTx.Query(ctx, sql, args...)
@@ -317,6 +326,8 @@ func (r *ActivityRepository) queryTenantRows(
 	logger := r.log()
 	if err := validateTenantID(userID); err != nil {
 		logger.ErrorContext(ctx, "rejected invalid tenant context before database query",
+			"event", tenantRLSErrorLogEvent,
+			"reason", tenantRLSReasonInvalidCtx,
 			"operation", op,
 			"tenant_id_len", len(userID),
 		)
@@ -328,12 +339,22 @@ func (r *ActivityRepository) queryTenantRows(
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == pgErrInsufficientPrivilege {
+		switch {
+		case errors.As(err, &pgErr) && pgErr.Code == pgErrInsufficientPrivilege:
 			logger.ErrorContext(ctx, "postgres permission or RLS enforcement error",
+				"event", tenantRLSErrorLogEvent,
+				"reason", tenantRLSReasonPostgres42501,
 				"operation", op,
 				"pg_code", pgErr.Code,
 				"pg_message", pgErr.Message,
 				"table_name", pgErr.TableName,
+			)
+		case errors.Is(err, errSetTenantContext):
+			logger.ErrorContext(ctx, "failed to set transaction-local tenant context",
+				"event", tenantRLSErrorLogEvent,
+				"reason", tenantRLSReasonSetCtxFailed,
+				"operation", op,
+				"error", err,
 			)
 		}
 		return err
