@@ -163,10 +163,10 @@ prerequisites are complete:
    as `apigateway` on a Neon branch of prod with RLS on vs. off.
 3. **Rollback guard**: Confirm `APIGATEWAY_RLS_BASELINE` in
    `desirelines-deploy/.github/scripts/identity-rollout-guard.js` pins
-   `apigateway` at or above the Stage 1 + qualified `activities.user_id` floor
-   so rollbacks, retries, and forced rollouts cannot deploy a pre-Stage-1
-   `apigateway` image (which would pass `/api/ready` while silently returning
-   empty data).
+   `apigateway` at or above Stage 1 (`c2589693`, bumped to `#1355` `c16eeed6`
+   before adding child-table `user_id`) so rollbacks, retries, and forced
+   rollouts cannot deploy an incompatible `apigateway` image (which would pass
+   `/api/ready` while silently returning empty data).
 4. **Alerts & live verification**: Confirm the log-based alert
    `postgres_tenant_rls_error` (backed by
    `google_logging_metric.postgres_tenant_rls_errors` matching
