@@ -351,6 +351,15 @@ def main() -> int:
                 else last_successful_release(args.repository)
             )
             matrix_result = release_matrix(Path.cwd(), before, args.after)
+            # Keep stdout machine-readable. A successful dispatch can precede a
+            # failed deploy, so make the producer baseline visible in the log.
+            baseline_sha = before if before != ZERO_SHA else "no successful build"
+            selected = ", ".join(item["image"] for item in matrix_result["include"])
+            print(
+                f"Build baseline: {baseline_sha}; candidate: {args.after}; "
+                f"selected images: {selected or 'none'}",
+                file=sys.stderr,
+            )
             matrix_json = json.dumps(matrix_result, separators=(",", ":"))
             any_images = bool(matrix_result["include"])
             if args.github_output:
