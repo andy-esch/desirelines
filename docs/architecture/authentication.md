@@ -2,51 +2,37 @@
 
 ## Overview
 
-Strava OAuth with Firebase Custom Auth protects personal activity data. Users sign in with their Strava account; the API gateway exchanges the OAuth code for a Firebase custom token. Access is controlled by a Firestore app UID allowlist. Unauthenticated users see client-side generated demo data.
+Strava OAuth signs users in through Firebase Custom Auth. The API and Firestore
+check [session admission](#session-admission) before serving personal data.
+Signed-out users see client-side demo data.
 
 ## Auth Flow
 
-```
-User → Strava sign-in → API Gateway /auth/strava → Strava OAuth
-     → /auth/callback → Connection registry → App admission → Firebase Custom Token
-     → Frontend /auth/complete → signInWithCustomToken → Session established
-```
+1. The gateway redirects /auth/strava to the callback origin to bind a
+   signed OAuth state token to the browser's Firebase Hosting __session cookie.
+2. /auth/callback validates state and cookie, exchanges the code, resolves the
+   UID and rechecks admission and bridge status in the credential transaction.
+3. The frontend exchanges the Firebase custom token from /auth/complete for
+   the ID token used by the API and Firestore.
 
-**Frontend** (`packages/web/`):
+## Session admission
 
-1. The sign-in controls and retry screen explain [what revoking Strava access deletes](../guides/deauthorization-cleanup.md#consumer-behavior). Sign-in redirects to `{API_GATEWAY_URL}/auth/strava`.
-2. After Strava approval, gateway redirects to `/auth/complete#token={custom_token}`
-3. `/auth/complete` route reads token from URL fragment, calls `signInWithCustomToken()`
-4. Firebase issues JWT ID token (1 hour validity, auto-refreshed)
-5. Token sent in `Authorization: Bearer <token>` header via Axios interceptor
-6. On auth error: redirect to `/auth/error` with error code
+[The API](../../packages/apigateway/internal/auth/session.go) and
+[Firestore rules](../../firestore.rules) require `allowlist/{uid}` and an
+active account. A custom session needs an unretired Strava bridge. A verified
+email session needs the exact server-recorded address. Firebase uses
+`password` for email-link sessions too, so that claim alone cannot prove
+how the user signed in. Independent enrollment remains disabled.
 
-**Backend** (`packages/apigateway/`):
+Existing accounts may have no `users/{uid}` parent. Only a custom session
+with an active `legacy_uid` connection matching both UID and subject can use that
+compatibility path. Seed and verify the account state before removing it.
 
-OAuth endpoints (`internal/auth/`):
-
-1. `GET /auth/strava` — redirects to `/auth/strava/start` on the configured
-   callback origin, canonicalizing Firebase Hosting aliases before any cookie is
-   minted.
-2. `GET /auth/strava/start` — generates a signed CSRF state token, binds it to
-   the browser in the Firebase Hosting-reserved `__session` cookie, and redirects
-   to `StravaOAuthClient.AuthorizeURL()` (Strava in production, gateway's own
-   callback in local dev).
-3. `GET /auth/callback` — validates state and the browser-bound cookie,
-   exchanges the code via `StravaOAuthClient.ExchangeCode()`, resolves the Strava
-   subject through the active registry pair, and checks the resolved app UID
-   against the allowlist. Credential/profile writes recheck that exact UID/subject
-   pair and admission inside their transaction. Firebase profile sync and custom
-   token creation use the resolved UID after commit.
-
-Auth middleware (`middleware/auth.go`):
-
-1. Validates JWT using Firebase Admin SDK.
-2. Re-checks the app UID allowlist, using a short positive-only cache to
-   coalesce map-tile bursts while bounding revocation staleness.
-3. Injects the app UID from `token.UID` into request context.
-4. Returns 401 for invalid identity, 403 for removal, or 503 when authorization
-   cannot be checked.
+The gateway checks the verified session on each request. Its positive cache
+keys on UID, provider, email and verification status. Removal can take up to
+the configured TTL to reach a warm instance. The OAuth callback checks
+admission without that cache. Invalid tokens return 401, denied sessions 403
+and unavailable checks 503. A retired Strava session gets `SIGN_IN_RETIRED`.
 
 **Identity model**: the Firebase UID identifies app data and PostgreSQL `user_id`.
 The registry maps a Strava subject to that UID; existing users retain their
@@ -60,9 +46,10 @@ in the [ownership handoff](../guides/deauthorization-cleanup.md).
 | State | Result |
 |-------|--------|
 | Not signed in | Client-side generated demo data (no API calls) |
-| Signed in (on allowlist) | Real data from PostgreSQL via API Gateway |
+| Signed in and admitted | Real data from PostgreSQL via API Gateway |
 | Not on allowlist | Redirect to `/auth/error?error=not_invited` |
 | OAuth denied | Redirect to `/auth/error?error=access_denied` |
+| Retired Strava sign-in | Redirect to `/auth/error?error=sign_in_moved` |
 
 ## Security Properties
 
@@ -72,15 +59,13 @@ in the [ownership handoff](../guides/deauthorization-cleanup.md).
 - OAuth callback CSRF protection via an expiring signed state token (exact HS256)
   bound to a Secure, HttpOnly, SameSite=Lax, host-only `__session` cookie
 - Custom token delivered via URL fragment (never sent to server in logs or Referer headers)
-- Firestore allowlist checked during OAuth callback and protected API requests
 - `Cache-Control: no-store` by default on authenticated responses (including
   auth rejections), with `Cache-Control: private, max-age=...` and
   `Vary: Authorization` on immutable past-year activity and routes-map reads
 
 **Access control**:
 
-- Firestore `allowlist/{uid}` — must exist for OAuth to succeed
-- Managed via Admin SDK (not client-accessible)
+- Admission and account state are server-owned.
 - Strava tokens at `users/{uid}/private/strava_tokens` are denied to client SDKs
   by [Firestore rules](../../firestore.rules). Admitted owners can read profile
   metadata. Profile writes are server-only. The
@@ -92,16 +77,15 @@ in the [ownership handoff](../guides/deauthorization-cleanup.md).
 User settings (preferences, goals, annotations) stored in Firestore at `users/{userId}/config/v1`.
 
 **Security rules**: [firestore.rules](../../firestore.rules) owns the executable
-policy. Profile reads and config access require the matching Firebase UID and a
-server-owned admission document. Config creates and updates also require
+policy. Profile reads and config access require the [admitted session](#session-admission).
+Config creates and updates also require
 `schemaVersion`, `userId` and `lastUpdated`, with a matching `userId`.
-Verify the published rules in the named database, including denial after admission
-removal, before enabling independent sign-in.
+Publish the rules for the named database using the reviewed GitOps procedure.
+Verify legacy sign-in and denial after admission removal before enabling email.
 
 The gateway requires verified, sealed bootstrap evidence through
-[`identity-rollout.json`](../../scripts/ci/identity-rollout.json). New independent
-enrollment remains disabled. Missing/inactive ownership or removed admission
-returns `not_invited`; conflicting ownership or backend failures return
+[`identity-rollout.json`](../../scripts/ci/identity-rollout.json). Missing or inactive
+ownership or removed admission returns `not_invited`. Conflicting ownership or backend failures return
 `server_error`. Retry OAuth after transient failures; an in-flight grant is never
 retargeted to a newly resolved UID. OAuth exchanges and Firebase Auth calls stay
 outside Firestore transaction retries. Rollback must retain registry-aware
@@ -142,23 +126,23 @@ reaching Firestore or the demo's storage around it.
 - Run `just start-frontend` to start Firebase emulators + API Gateway + PostgreSQL
 - Uses Firebase Auth Emulator for real JWT minting/verification
 - A mock Strava adapter (`MockOAuthClient`) replaces the real Strava OAuth redirect — clicking "Connect with Strava" instantly completes the OAuth flow via the gateway's own callback URL
-- A mock auth store discards credential writes; local admission always allows. An
+- A mock auth store discards credential writes and accepts local custom sessions. An
   explicit connection fixture resolves only the configured `MOCK_ATHLETE_ID`.
-- The full auth middleware runs on every request, verifying real Firebase JWTs against the emulator — identical to production
+- The middleware verifies Firebase ID tokens against the emulator. Direct Firestore access still needs admission and a matching legacy connection or active account.
 - Firebase Emulator UI available at `http://localhost:4000`
 
 ```
 Local dev flow:
 1. User clicks "Connect with Strava"
-2. HandleInitiate redirects to gateway's own callback (mock AuthorizeURL includes code=mock-dev-code)
+2. The mock OAuth client redirects to the gateway callback
 3. HandleCallback validates state JWT, calls MockOAuthClient.ExchangeCode → hardcoded athlete
-4. MockAuthStore.IsAllowed → true, WriteAuthData → no-op
+4. MockAuthStore.WriteAuthData → no-op
 5. Firebase Admin SDK mints custom token against Auth emulator
 6. Frontend signInWithCustomToken() against Auth emulator → real session
 7. All API calls carry real Firebase ID tokens, verified by real auth middleware
 ```
 
-See `docs/guides/frontend-local-dev.md` for detailed setup instructions.
+See the [local frontend setup](../guides/frontend-local-dev.md).
 
 ## Key Files
 

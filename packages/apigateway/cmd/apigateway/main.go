@@ -496,7 +496,7 @@ func buildRouter(deps *Dependencies) http.Handler {
 }
 
 // initAuthHandler creates the OAuth auth handler with all its dependencies.
-func initAuthHandler(cfg *config.Config, authClient auth.FirebaseAuthClient, firestoreClient *firestore.Client, allowChecker allowlist.Checker, log *slog.Logger, oauthHist otelmetric.Float64Histogram) (*auth.Handler, error) {
+func initAuthHandler(cfg *config.Config, authClient auth.FirebaseAuthClient, authStore *firestoreadapter.AuthStore, allowChecker allowlist.Checker, log *slog.Logger, oauthHist otelmetric.Float64Histogram) (*auth.Handler, error) {
 	// Load Strava OAuth credentials from Infisical mounts
 	stravaClientID, err := secrets.LoadFromMount(config.SecretPathStravaClientID, "STRAVA_CLIENT_ID")
 	if err != nil {
@@ -514,7 +514,6 @@ func initAuthHandler(cfg *config.Config, authClient auth.FirebaseAuthClient, fir
 	}
 
 	stravaOAuth := stravaadapter.NewOAuthClient(stravaClientID, stravaClientSecret, log, nil, oauthHist)
-	authStore := firestoreadapter.NewAuthStore(firestoreClient)
 	handler, err := auth.NewHandler(&auth.HandlerConfig{
 		Strava:       stravaOAuth,
 		Tokens:       authStore,
@@ -592,12 +591,13 @@ func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 	log.Info("Firestore client initialized", "database", cfg.FirestoreDatabase)
 
 	rawAllowChecker := allowlist.NewFirestoreChecker(firestoreClient)
-	var allowChecker allowlist.Checker = rawAllowChecker
+	authStore := firestoreadapter.NewAuthStore(firestoreClient)
+	var access middleware.AccessChecker = authStore
 	if cfg.AllowlistCacheTTL > 0 {
-		allowChecker = allowlist.NewCachingChecker(rawAllowChecker, cfg.AllowlistCacheTTL, 0)
+		access = allowlist.NewCachingChecker(access, cfg.AllowlistCacheTTL, 0)
 	}
 	log.Info("API allowlist cache configured", "ttl", cfg.AllowlistCacheTTL)
-	authMiddleware, err := middleware.NewAuthMiddleware(authClient, allowChecker, log, authHist, accessHist, tracer)
+	authMiddleware, err := middleware.NewAuthMiddleware(authClient, access, log, authHist, accessHist, tracer)
 	if err != nil {
 		return fmt.Errorf("init auth middleware: %w", err)
 	}
@@ -605,7 +605,7 @@ func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 
 	// Pass the uncached checker to the OAuth callback handler: logins are
 	// infrequent and must never observe a stale positive allowlist cache entry.
-	authHandler, err := initAuthHandler(cfg, authClient, firestoreClient, rawAllowChecker, log, oauthHist)
+	authHandler, err := initAuthHandler(cfg, authClient, authStore, rawAllowChecker, log, oauthHist)
 	if err != nil {
 		return fmt.Errorf("failed to initialize auth handler: %w", err)
 	}
@@ -691,10 +691,8 @@ func initLocalDevAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 	// Mock auth store + allowlist checker: always allows, discards token writes
 	mockStore := mockadapter.NewAuthStore(log)
 	mockAllowlist := mockadapter.NewAllowlistChecker(log)
-	// Exercise the same per-request authorization path locally. The mock checker
-	// always allows, but keeping it wired prevents local development from
-	// silently diverging from the production middleware chain.
-	authMiddleware, err := middleware.NewAuthMiddleware(authClient, mockAllowlist, log, authHist, accessHist, tracer)
+	// Local development uses the same middleware with an emulator-only custom session.
+	authMiddleware, err := middleware.NewAuthMiddleware(authClient, mockStore, log, authHist, accessHist, tracer)
 	if err != nil {
 		return fmt.Errorf("init local dev auth middleware: %w", err)
 	}

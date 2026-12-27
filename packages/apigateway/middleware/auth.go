@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"firebase.google.com/go/v4/auth"
+	appauth "github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
 	"github.com/andy-esch/desirelines/packages/shared/apierrors"
 	"github.com/andy-esch/desirelines/packages/shared/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -56,12 +57,13 @@ type TokenVerifier interface {
 }
 
 // AccessChecker verifies that an authenticated Firebase UID remains authorized
-// to use this environment. The Firestore athlete allowlist implements this
-// interface. Checking on every request makes allowlist removal/deauthorization
+// to use this environment. The Firestore admission check evaluates the verified session.
+// Checking on every request makes allowlist removal/deauthorization
 // effective without waiting for an already-issued Firebase ID token to expire.
 // A composition-root cache may bound that change by a short positive TTL.
+// ErrSignInRetired is a denial. Other errors indicate an unavailable check.
 type AccessChecker interface {
-	IsAllowed(ctx context.Context, userID string) (bool, error)
+	IsAllowed(ctx context.Context, session appauth.Session) (bool, error)
 }
 
 // AuthMiddleware validates Firebase ID tokens, re-checks current allowlist
@@ -150,10 +152,19 @@ func (m *AuthMiddleware) Middleware(next http.Handler) http.Handler {
 		// time-series for a degraded allowlist backend.
 		spanCtx, accessSpanDone := otel.StartSpan(accessCtx, m.tracer, "auth.check_access")
 		accessDone := otel.RecordDuration(spanCtx, m.accessHistogram)
-		allowed, accessErr := m.access.IsAllowed(spanCtx, token.UID)
+		allowed, accessErr := m.access.IsAllowed(spanCtx, appauth.SessionFromToken(token))
+		retired := errors.Is(accessErr, appauth.ErrSignInRetired)
+		if retired {
+			accessErr = nil // A policy denial is a successful lookup.
+		}
 		accessDone(accessErr)
 		accessSpanDone(accessErr)
 		cancel()
+		if retired {
+			apierrors.WriteCoded(w, r, m.logger, http.StatusForbidden, "SIGN_IN_RETIRED",
+				"This account now uses email sign-in.", "Strava sign-in retired")
+			return
+		}
 		if accessErr != nil {
 			m.logger.Error("Auth: Access check failed", "error", accessErr, "uid", token.UID)
 			apierrors.WriteCoded(w, r, m.logger, http.StatusServiceUnavailable,

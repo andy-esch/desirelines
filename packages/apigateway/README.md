@@ -32,8 +32,8 @@ use a dedicated limiter. Deployed `/ready` probes require a Google-signed ID
 token for the configured service-account subject and audience; Firebase ID
 tokens do not authorize this probe. Local development omits readiness
 authentication. `/health` and `/v1/sports/config` remain public.
-Authenticated activity routes also check the user's allowlist access: denial
-returns `403`, and a failed authorization lookup returns `503`.
+Authenticated routes check [session admission](../../docs/architecture/authentication.md#session-admission).
+Denial returns `403` and an unavailable authorization lookup returns `503`.
 
 ### OpenAPI validation
 
@@ -73,6 +73,7 @@ packages/apigateway/
 │   ├── auth/
 │   │   ├── handler.go       # Strava OAuth endpoints (/auth/strava[/start], /auth/callback)
 │   │   ├── state.go         # CSRF state token (JWT) generation/validation
+│   │   ├── session.go       # Admission policy for verified Firebase sessions
 │   │   ├── interfaces.go    # Port interfaces (StravaOAuthClient, TokenStore, etc.)
 │   │   └── types.go         # OAuth data types (token response, athlete profile)
 │   ├── health/
@@ -174,7 +175,7 @@ packages/apigateway/
 
 **`adapters/firestore/`** - Firestore adapter
 
-- `AuthStore` implements both `auth.AllowlistChecker` and `auth.TokenStore`
+- `AuthStore` checks session admission, resolves provider ownership and implements `auth.TokenStore`
 - Atomic writes via Firestore transactions (tokens + profile succeed or fail together)
 
 ### Adding a New Endpoint
@@ -307,7 +308,7 @@ Each package has GoDoc documentation viewable via `go doc`:
 | [config](./config/) | Sport category configuration |
 | [repository](./repository/) | Domain interfaces (ActivityRepository) |
 | [adapters/strava](./adapters/strava/) | Strava API OAuth client |
-| [adapters/firestore](./adapters/firestore/) | Firestore allowlist and token storage |
+| [adapters/firestore](./adapters/firestore/) | Session admission, ownership and credential storage |
 
 Logging uses the shared [gcplog](../shared/gcplog/) package.
 

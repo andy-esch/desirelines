@@ -82,6 +82,40 @@ def _encode_mvt_layer(
     return _ld_field(3, bytes(layer))
 
 
+def test_admission_fixtures_are_paired_and_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ident = smoke.build_identities("abcdef12")
+    rt = smoke._DevRuntime("desirelines-dev", "test-db", "", "", "", "", {})
+    written: dict[str, dict[str, Any]] = {}
+
+    def put(
+        project: str, db: str, path: str, fields: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        written[path] = fields
+        return {
+            "fields": {
+                key: smoke._firestore_value(value) for key, value in fields.items()
+            }
+        }
+
+    monkeypatch.setattr(smoke, "_firestore_put", put)
+    monkeypatch.setattr(
+        smoke, "_firestore_delete", lambda project, db, path, token: written.pop(path)
+    )
+    monkeypatch.setattr(smoke, "_cleanup_postgres", lambda *_: 0)
+    monkeypatch.setattr(smoke, "_delete_firebase_user", lambda *_: None)
+    smoke._seed_firestore(rt, ident)
+
+    for uid in (ident.uid_a, ident.uid_b, ident.uid_empty):
+        assert written[f"users/{uid}"] == {"state": "active"}
+        assert f"allowlist/{uid}" in written
+    assert f"users/{ident.uid_deny}" not in written
+    assert f"allowlist/{ident.uid_deny}" not in written
+    assert smoke._cleanup_all(rt, ident) == []
+    assert not written
+
+
 def test_validate_project_enforces_dev_allowlist() -> None:
     assert smoke.validate_project("desirelines-dev") == "desirelines-dev"
     for bad in ("desirelines-prod", "PROD", "desirelines-staging", "other-project", ""):

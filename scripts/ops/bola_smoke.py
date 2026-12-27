@@ -1253,15 +1253,21 @@ def _resolve_dev_runtime(args: argparse.Namespace) -> _DevRuntime:
     )
 
 
-def _seed_firestore(rt: _DevRuntime, ident: SyntheticIdentities) -> None:
+def _admission_documents(ident: SyntheticIdentities) -> dict[str, dict[str, str]]:
+    """Seed account state before admission and revoke admission first on cleanup."""
+    documents: dict[str, dict[str, str]] = {}
     for uid in (ident.uid_a, ident.uid_b, ident.uid_empty):
-        _firestore_put(
-            rt.project,
-            rt.firestore_db,
-            f"allowlist/{uid}",
-            {"added_by": "bola-smoke", "run_id": ident.run_id},
-            rt.access_token,
-        )
+        documents[f"users/{uid}"] = {"state": "active"}
+        documents[f"allowlist/{uid}"] = {
+            "added_by": "bola-smoke",
+            "run_id": ident.run_id,
+        }
+    return documents
+
+
+def _seed_firestore(rt: _DevRuntime, ident: SyntheticIdentities) -> None:
+    for path, fields in _admission_documents(ident).items():
+        _firestore_put(rt.project, rt.firestore_db, path, fields, rt.access_token)
     conn_record = {
         "schema_version": 1,
         "uid": ident.uid_b,
@@ -1299,9 +1305,7 @@ def _cleanup_all(rt: _DevRuntime, ident: SyntheticIdentities) -> list[str]:
         errors.append(f"Postgres cleanup failed: {err}")
 
     for doc in (
-        f"allowlist/{ident.uid_a}",
-        f"allowlist/{ident.uid_b}",
-        f"allowlist/{ident.uid_empty}",
+        *reversed(_admission_documents(ident)),
         f"provider_accounts/strava:{ident.subject_b}",
         f"users/{ident.uid_b}/connections/strava",
     ):

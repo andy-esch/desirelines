@@ -24,6 +24,42 @@ type AuthStore struct {
 var _ auth.TokenStore = (*AuthStore)(nil)
 var _ auth.ConnectionResolver = (*AuthStore)(nil)
 
+// IsAllowed reads admission and the session policy in one snapshot.
+func (s *AuthStore) IsAllowed(ctx context.Context, session auth.Session) (bool, error) {
+	if !session.ValidUID() {
+		return false, nil
+	}
+	refs := s.sessionRefs(session.UID)
+	connection := refs[1].Collection(activityconnection.ConnectionsCollection).Doc(activityconnection.Provider)
+	docs, err := s.client.GetAll(ctx, append(refs, connection))
+	if err != nil {
+		return false, fmt.Errorf("read session admission: %w", err)
+	}
+	legacy := docs[2].Data()
+	matching := legacy["provenance"] == activityconnection.LegacyUID &&
+		legacy["status"] == activityconnection.Active &&
+		legacy["uid"] == session.UID && legacy["subject"] == session.UID
+	return sessionAllowed(session, docs, matching)
+}
+
+func (s *AuthStore) sessionRefs(uid string) []*firestore.DocumentRef {
+	return []*firestore.DocumentRef{
+		s.client.Collection(stravatoken.AllowlistCollection).Doc(uid),
+		s.client.Collection(stravatoken.UsersCollection).Doc(uid),
+	}
+}
+
+func sessionAllowed(session auth.Session, docs []*firestore.DocumentSnapshot, legacy bool) (bool, error) {
+	if !docs[0].Exists() {
+		return false, nil
+	}
+	allowed, err := session.Check(docs[1].Data(), legacy)
+	if err != nil {
+		return false, fmt.Errorf("check session policy: %w", err)
+	}
+	return allowed, nil
+}
+
 // Resolve reads both active ownership directions before the OAuth grant is used.
 func (s *AuthStore) Resolve(ctx context.Context, subject string) (activityconnection.Record, error) {
 	record, err := (activityconnection.Store{Client: s.client}).Resolve(ctx, subject)
@@ -122,11 +158,19 @@ func (s *AuthStore) checkCredentialOwner(tx *firestore.Transaction, owner auth.C
 	if resolved.UID != owner.UID || resolved.Subject != owner.Subject {
 		return activityconnection.ErrConflict
 	}
-	if _, admissionErr := tx.Get(s.client.Collection(stravatoken.AllowlistCollection).Doc(owner.UID)); admissionErr != nil {
-		if status.Code(admissionErr) == codes.NotFound {
-			return activityconnection.ErrAdmissionDenied
-		}
-		return fmt.Errorf("read owner admission: %w", admissionErr)
+	docs, err := tx.GetAll(s.sessionRefs(owner.UID))
+	if err != nil {
+		return fmt.Errorf("read auth admission: %w", err)
+	}
+	// ResolveInTransaction already validated the active pair, including the legacy
+	// subject and UID. Reuse that evidence instead of reading the connection twice.
+	session := auth.Session{UID: owner.UID, Provider: "custom"}
+	allowed, err := sessionAllowed(session, docs, resolved.Provenance == activityconnection.LegacyUID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return activityconnection.ErrAdmissionDenied
 	}
 	return nil
 }

@@ -6,10 +6,10 @@
 // and injects the authenticated user's ID into the request context.
 //
 // [NewAuthMiddleware] requires an access checker, which re-checks the Firestore
-// allowlist on every request, so removing an athlete takes effect no later than
+// admission and session policy, so removing access takes effect no later than
 // the configured short positive-cache TTL:
 //
-//	auth, err := middleware.NewAuthMiddleware(authClient, allowlist, logger, authHist, accessHist, tracer)
+//	auth, err := middleware.NewAuthMiddleware(authClient, access, logger, authHist, accessHist, tracer)
 //
 // Apply it to protected routes:
 //
@@ -25,8 +25,7 @@
 //
 //	uid := middleware.GetUserID(r.Context())
 //
-// The UID is the Strava athlete ID (as a string), matching the PostgreSQL
-// user_id column.
+// The UID is the opaque Firebase account key stored in PostgreSQL user_id.
 //
 // # Authentication Flow
 //
@@ -34,7 +33,7 @@
 //
 //  1. Extract Bearer token from Authorization header
 //  2. Verify token with Firebase Admin SDK
-//  3. Re-check the athlete allowlist (required; see [NewAuthMiddleware])
+//  3. Check admission and session claims (required; see [NewAuthMiddleware])
 //  4. Inject UID into request context
 //
 // # Failure Reason Codes
@@ -54,6 +53,6 @@
 //
 //	type mockVerifier struct{}
 //	func (m *mockVerifier) VerifyIDToken(ctx context.Context, token string) (*auth.Token, error) {
-//	    return &auth.Token{UID: "12345"}, nil
+//	    return &auth.Token{UID: "12345", Firebase: auth.FirebaseInfo{SignInProvider: "custom"}}, nil
 //	}
 package middleware

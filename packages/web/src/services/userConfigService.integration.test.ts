@@ -12,11 +12,11 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { signInAnonymously, signOut } from "firebase/auth";
+import { signOut } from "firebase/auth";
 import { doc, getDoc, deleteDoc } from "firebase/firestore";
 import type { GoalsForYear, AnnotationsForYear, Preferences } from "../types/generated/user_config";
 import { AnnotationType } from "../types/generated/user_config";
-import { seedFirestoreFixture, testAuth, testDb } from "../test/integration-setup";
+import { signInLegacyFixture, testAuth, testDb } from "../test/integration-setup";
 
 // Mock the firebase module to use our test emulator instances
 vi.mock("../lib/firebase", () => ({
@@ -37,9 +37,7 @@ const readPreferences = async (service: UserConfigService) =>
   selectSection(await service.getConfig(), { section: "preferences" });
 
 async function signInAdmittedUser(): Promise<string> {
-  const uid = (await signInAnonymously(testAuth)).user.uid;
-  await seedFirestoreFixture(`allowlist/${uid}`);
-  return uid;
+  return signInLegacyFixture(testAuth);
 }
 
 describe("UserConfigService Integration Tests", () => {

@@ -765,7 +765,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Forbidden:
-      description: Authenticated user is not allowed to access the API
+      description: Access denied (SIGN_IN_RETIRED for a retired Strava sign-in)
       content:
         application/json:
           schema:

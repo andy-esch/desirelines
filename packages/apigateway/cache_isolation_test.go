@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"firebase.google.com/go/v4/auth"
+	appauth "github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
 	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
 	"github.com/andy-esch/desirelines/packages/apigateway/repository"
@@ -31,7 +32,7 @@ func (v *twoIdentityTokenVerifier) VerifyIDToken(_ context.Context, idToken stri
 	if !ok {
 		return nil, errors.New("invalid token")
 	}
-	return &auth.Token{UID: uid}, nil
+	return &auth.Token{UID: uid, Firebase: auth.FirebaseInfo{SignInProvider: "custom"}}, nil
 }
 
 // mutableAccessChecker simulates the Firestore athlete allowlist with live revocation.
@@ -40,7 +41,8 @@ type mutableAccessChecker struct {
 	allowed map[string]bool
 }
 
-func (c *mutableAccessChecker) IsAllowed(_ context.Context, userID string) (bool, error) {
+func (c *mutableAccessChecker) IsAllowed(_ context.Context, session appauth.Session) (bool, error) {
+	userID := session.UID
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.allowed[userID], nil

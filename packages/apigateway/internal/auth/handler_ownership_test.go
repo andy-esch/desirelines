@@ -77,6 +77,7 @@ func TestCallbackOwnershipFailuresDoNotMintFirebaseTokens(t *testing.T) {
 		{"inactive record", nil, nil, &inactive, "server_error"},
 		{"deleted before write", nil, activityconnection.ErrNotFound, nil, "not_invited"},
 		{"revoked before write", nil, activityconnection.ErrAdmissionDenied, nil, "not_invited"},
+		{"retired before write", nil, ErrSignInRetired, nil, "sign_in_moved"},
 		{"reassigned before write", nil, activityconnection.ErrConflict, nil, "server_error"},
 		{"write backend failure", nil, errors.New("unavailable"), nil, "server_error"},
 	}

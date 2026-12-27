@@ -2,10 +2,14 @@ package auth
 
 import (
 	"context"
+	"errors"
 
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
 )
+
+// ErrSignInRetired signals that the provider grant no longer authorizes login.
+var ErrSignInRetired = errors.New("strava sign-in retired")
 
 // StravaOAuthClient exchanges an authorization code for tokens.
 type StravaOAuthClient interface {

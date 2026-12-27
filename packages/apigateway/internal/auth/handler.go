@@ -384,6 +384,10 @@ func (h *Handler) resolveOwner(ctx context.Context, subject string) (CredentialO
 }
 
 func (h *Handler) redirectOwnershipError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, ErrSignInRetired) {
+		h.redirectError(w, r, "sign_in_moved")
+		return
+	}
 	if errors.Is(err, activityconnection.ErrAdmissionDenied) || errors.Is(err, activityconnection.ErrNotFound) {
 		h.redirectError(w, r, "not_invited")
 		return

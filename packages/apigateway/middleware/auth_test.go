@@ -3,13 +3,17 @@ package middleware
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"firebase.google.com/go/v4/auth"
+	appauth "github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
+	"github.com/andy-esch/desirelines/packages/shared/allowlist"
 	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -29,7 +33,8 @@ type MockAccessChecker struct {
 	CalledWith string
 }
 
-func (m *MockAccessChecker) IsAllowed(_ context.Context, userID string) (bool, error) {
+func (m *MockAccessChecker) IsAllowed(_ context.Context, session appauth.Session) (bool, error) {
+	userID := session.UID
 	m.CalledWith = userID
 	return m.Allowed, m.Err
 }
@@ -200,6 +205,7 @@ func TestAuthMiddleware_AccessCheck(t *testing.T) {
 	}{
 		{"currently allowlisted", &MockAccessChecker{Allowed: true}, http.StatusOK, true},
 		{"removed from allowlist", &MockAccessChecker{Allowed: false}, http.StatusForbidden, false},
+		{"retired bridge", &MockAccessChecker{Err: appauth.ErrSignInRetired}, http.StatusForbidden, false},
 		{"allowlist backend unavailable", &MockAccessChecker{Err: errors.New("firestore down")}, http.StatusServiceUnavailable, false},
 	}
 
@@ -222,6 +228,9 @@ func TestAuthMiddleware_AccessCheck(t *testing.T) {
 
 			if w.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
+			}
+			if errors.Is(tt.checker.Err, appauth.ErrSignInRetired) && !strings.Contains(w.Body.String(), "SIGN_IN_RETIRED") {
+				t.Errorf("missing retirement code: %s", w.Body.String())
 			}
 			if nextCalled != tt.wantNext {
 				t.Errorf("nextCalled = %v, want %v", nextCalled, tt.wantNext)
@@ -472,5 +481,50 @@ func TestGetUserID_MissingFromContext(t *testing.T) {
 	uid := GetUserID(ctx)
 	if uid != "" {
 		t.Errorf("GetUserID() = %q, want empty string", uid)
+	}
+}
+
+type emailAccess struct{}
+
+func (emailAccess) IsAllowed(_ context.Context, session appauth.Session) (bool, error) {
+	allowed, err := session.Check(map[string]any{"state": "active", "sign_in_email": "owner@example.test"}, false)
+	if err != nil {
+		return false, fmt.Errorf("check test session: %w", err)
+	}
+	return allowed, nil
+}
+
+func TestAuthMiddlewareCacheSeparatesSessions(t *testing.T) {
+	verifier := &MockTokenVerifier{}
+	cache := allowlist.NewCachingChecker(emailAccess{}, time.Minute, 0)
+	mw, err := NewAuthMiddleware(verifier, cache, gcplog.NewNoOpLogger(), nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := mw.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		provider, email string
+		verified        bool
+		want            int
+	}{
+		{"password", "owner@example.test", true, http.StatusNoContent},
+		{"custom", "owner@example.test", true, http.StatusForbidden},
+		{"password", "owner@example.test", false, http.StatusForbidden},
+		{"password", "other@example.test", true, http.StatusForbidden},
+	} {
+		verifier.Token = &auth.Token{
+			UID:      "same-uid",
+			Firebase: auth.FirebaseInfo{SignInProvider: tc.provider},
+			Claims:   map[string]any{"email": tc.email, "email_verified": tc.verified},
+		}
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("provider %q, verified %v, email %q: got %d, want %d", tc.provider, tc.verified, tc.email, w.Code, tc.want)
+		}
 	}
 }
