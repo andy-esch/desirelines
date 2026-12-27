@@ -145,7 +145,8 @@ COMMIT;
 _CLEANUP_POSTGRES_SQL = """
 BEGIN;
 DELETE FROM desirelines.activities
-WHERE user_id IN (:'uid_a', :'uid_b', :'uid_empty');
+WHERE (user_id = :'uid_a' AND name = :'name_a')
+   OR (user_id = :'uid_b' AND name = :'name_b');
 SELECT count(*) FROM desirelines.activities
 WHERE user_id IN (:'uid_a', :'uid_b', :'uid_empty');
 COMMIT;
@@ -1041,6 +1042,8 @@ def _gcp_json_request(
 
 
 def _firestore_value(v: Any) -> dict[str, Any]:
+    if v is None:
+        return {"nullValue": None}
     if isinstance(v, bool):
         return {"booleanValue": v}
     if isinstance(v, int):
@@ -1052,25 +1055,34 @@ def _firestore_value(v: Any) -> dict[str, Any]:
     raise SmokeError(f"unsupported Firestore field type: {type(v).__name__}")
 
 
-def _firestore_put(
+def _firestore_create(
     project: str, db: str, doc_path: str, fields: dict[str, Any], token: str
 ) -> dict[str, Any]:
-    url = f"https://firestore.googleapis.com/v1/projects/{project}/databases/{db}/documents/{doc_path}"
+    url = f"https://firestore.googleapis.com/v1/projects/{project}/databases/{db}/documents/{doc_path}?currentDocument.exists=false"
     payload = {"fields": {k: _firestore_value(v) for k, v in fields.items()}}
     return _gcp_json_request(
         "PATCH", url, access_token=token, project=project, body=payload
     )
 
 
-def _firestore_delete(project: str, db: str, doc_path: str, token: str) -> None:
-    url = f"https://firestore.googleapis.com/v1/projects/{project}/databases/{db}/documents/{doc_path}"
+def _firestore_delete(
+    project: str, db: str, doc_path: str, token: str, version: str
+) -> None:
+    precondition = urllib.parse.urlencode({"currentDocument.updateTime": version})
+    url = f"https://firestore.googleapis.com/v1/projects/{project}/databases/{db}/documents/{doc_path}?{precondition}"
     _gcp_json_request(
         "DELETE", url, access_token=token, project=project, ignore_404=True
     )
 
 
 def _mint_firebase_id_token(
-    project: str, uid: str, *, sa_email: str, api_key: str, access_token: str
+    project: str,
+    uid: str,
+    *,
+    sa_email: str,
+    api_key: str,
+    access_token: str,
+    created: list[str],
 ) -> str:
     now = int(time.time())
     jwt_payload = json.dumps(
@@ -1098,6 +1110,9 @@ def _mint_firebase_id_token(
         f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key={urllib.parse.quote(api_key)}",
         body={"token": custom_token, "returnSecureToken": True},
     )
+    if exchanged.get("isNewUser") is not True:
+        raise SmokeError("Firebase did not confirm creation of a new fixture user")
+    created.append(uid)
     id_token = exchanged.get("idToken")
     if not isinstance(id_token, str) or not id_token:
         raise SmokeError("Firebase signInWithCustomToken returned empty idToken")
@@ -1172,7 +1187,13 @@ def _cleanup_postgres(pg_env: dict[str, str], ident: SyntheticIdentities) -> int
     out = _run_psql(
         pg_env,
         _CLEANUP_POSTGRES_SQL,
-        {"uid_a": ident.uid_a, "uid_b": ident.uid_b, "uid_empty": ident.uid_empty},
+        {
+            "uid_a": ident.uid_a,
+            "uid_b": ident.uid_b,
+            "uid_empty": ident.uid_empty,
+            "name_a": ident.name_a,
+            "name_b": ident.name_b,
+        },
     )
     lines = [line.strip() for line in out.splitlines() if line.strip().isdigit()]
     return int(lines[-1]) if lines else -1
@@ -1253,21 +1274,31 @@ def _resolve_dev_runtime(args: argparse.Namespace) -> _DevRuntime:
     )
 
 
-def _admission_documents(ident: SyntheticIdentities) -> dict[str, dict[str, str]]:
-    """Seed account state before admission and revoke admission first on cleanup."""
-    documents: dict[str, dict[str, str]] = {}
+@dataclass
+class _CreatedFixtures:
+    """Cleanup only what this run created, even if setup stops partway through."""
+
+    documents: dict[str, str] = field(default_factory=dict)
+    logins: list[str] = field(default_factory=list)
+    postgres_started: bool = False
+
+
+def _seed_firestore(
+    rt: _DevRuntime, ident: SyntheticIdentities, created: _CreatedFixtures
+) -> None:
+    def create(path: str, fields: dict[str, Any]) -> dict[str, Any]:
+        written = _firestore_create(
+            rt.project, rt.firestore_db, path, fields, rt.access_token
+        )
+        version = written.get("updateTime")
+        if not isinstance(version, str) or not version:
+            raise SmokeError(f"Missing fixture version for {path}")
+        created.documents[path] = version
+        return written
+
     for uid in (ident.uid_a, ident.uid_b, ident.uid_empty):
-        documents[f"users/{uid}"] = {"state": "active"}
-        documents[f"allowlist/{uid}"] = {
-            "added_by": "bola-smoke",
-            "run_id": ident.run_id,
-        }
-    return documents
-
-
-def _seed_firestore(rt: _DevRuntime, ident: SyntheticIdentities) -> None:
-    for path, fields in _admission_documents(ident).items():
-        _firestore_put(rt.project, rt.firestore_db, path, fields, rt.access_token)
+        create(f"users/{uid}", {"state": "active", "bridge_retired_at": None})
+        create(f"allowlist/{uid}", {"added_by": "bola-smoke", "run_id": ident.run_id})
     conn_record = {
         "schema_version": 1,
         "uid": ident.uid_b,
@@ -1282,9 +1313,7 @@ def _seed_firestore(rt: _DevRuntime, ident: SyntheticIdentities) -> None:
         f"provider_accounts/strava:{ident.subject_b}",
         f"users/{ident.uid_b}/connections/strava",
     ):
-        written = _firestore_put(
-            rt.project, rt.firestore_db, doc_path, conn_record, rt.access_token
-        )
+        written = create(doc_path, conn_record)
         fields = written.get("fields", {})
         if (
             fields.get("provenance", {}).get("stringValue") != "dev_fixture"
@@ -1295,26 +1324,27 @@ def _seed_firestore(rt: _DevRuntime, ident: SyntheticIdentities) -> None:
             )
 
 
-def _cleanup_all(rt: _DevRuntime, ident: SyntheticIdentities) -> list[str]:
+def _cleanup_all(
+    rt: _DevRuntime, ident: SyntheticIdentities, created: _CreatedFixtures
+) -> list[str]:
     errors: list[str] = []
-    try:
-        remaining = _cleanup_postgres(rt.pg_env, ident)
-        if remaining != 0:
-            errors.append(f"Postgres cleanup left {remaining} synthetic rows")
-    except SmokeError as err:
-        errors.append(f"Postgres cleanup failed: {err}")
-
-    for doc in (
-        *reversed(_admission_documents(ident)),
-        f"provider_accounts/strava:{ident.subject_b}",
-        f"users/{ident.uid_b}/connections/strava",
-    ):
+    for doc, version in reversed(created.documents.items()):
         try:
-            _firestore_delete(rt.project, rt.firestore_db, doc, rt.access_token)
+            _firestore_delete(
+                rt.project, rt.firestore_db, doc, rt.access_token, version
+            )
         except SmokeError as err:
             errors.append(f"Firestore delete {doc} failed: {err}")
 
-    for uid in (ident.uid_a, ident.uid_b, ident.uid_empty, ident.uid_deny):
+    if created.postgres_started:
+        try:
+            remaining = _cleanup_postgres(rt.pg_env, ident)
+            if remaining != 0:
+                errors.append(f"Postgres cleanup found {remaining} remaining rows")
+        except SmokeError as err:
+            errors.append(f"Postgres cleanup failed: {err}")
+
+    for uid in created.logins:
         try:
             _delete_firebase_user(rt.project, uid, rt.access_token)
         except SmokeError as err:
@@ -1330,8 +1360,10 @@ def run_live_dev(args: argparse.Namespace) -> int:
     )
 
     client = RateLimitedHTTPClient(rt.base_url, min_interval_ms=args.min_interval_ms)
+    created = _CreatedFixtures()
     try:
-        _seed_firestore(rt, ident)
+        _seed_firestore(rt, ident, created)
+        created.postgres_started = True
         act_a, act_b = _seed_postgres(rt.pg_env, ident)
         tokens = {
             key: _mint_firebase_id_token(
@@ -1340,6 +1372,7 @@ def run_live_dev(args: argparse.Namespace) -> int:
                 sa_email=rt.sa_email,
                 api_key=rt.api_key,
                 access_token=rt.access_token,
+                created=created.logins,
             )
             for key, uid in (
                 ("a", ident.uid_a),
@@ -1352,14 +1385,12 @@ def run_live_dev(args: argparse.Namespace) -> int:
             client, ident, act_id_a=act_a, act_id_b=act_b, tokens=tokens
         )
     finally:
-        cleanup_errors = _cleanup_all(rt, ident)
+        cleanup_errors = _cleanup_all(rt, ident, created)
         if cleanup_errors:
             for msg in cleanup_errors:
                 print(f"CLEANUP ERROR: {msg}", file=sys.stderr)
         else:
-            print(
-                "Cleanup verified: 0 synthetic Postgres rows, Firestore docs and Firebase Auth users removed."
-            )
+            print("Cleanup completed for the confirmed fixtures.")
 
     print(
         f"BOLA smoke complete: {result.passed} passed, {len(result.failures)} failed "

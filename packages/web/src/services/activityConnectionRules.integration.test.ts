@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeApp, deleteApp } from "firebase/app";
 import {
   connectAuthEmulator,
+  createUserWithEmailAndPassword,
   getAuth,
   sendSignInLinkToEmail,
   signInAnonymously,
@@ -88,6 +89,24 @@ describe("direct Firestore admission", () => {
     }
   });
 
+  it("requires an explicit bridge for custom sessions on a seeded account", async () => {
+    const uid = await signInLegacyFixture(testAuth);
+    const root = `users/${uid}`;
+    const profile = doc(testDb, `${root}/private/profile`);
+    try {
+      await deleteFirestoreFixture(`${root}/connections/strava`);
+      await seedFirestoreFixture(root, { state: { stringValue: "active" } });
+      await expect(getDocFromServer(profile)).rejects.toMatchObject({ code: "permission-denied" });
+      await seedFirestoreFixture(root, {
+        state: { stringValue: "active" },
+        bridge_retired_at: { nullValue: null },
+      });
+      await expect(getDocFromServer(profile)).resolves.toBeDefined();
+    } finally {
+      await signOut(testAuth);
+    }
+  });
+
   it("denies anonymous sessions even on an allowlisted UID", async () => {
     const { user } = await signInAnonymously(testAuth);
     await seedFirestoreFixture(`allowlist/${user.uid}`);
@@ -98,6 +117,25 @@ describe("direct Firestore admission", () => {
       code: "permission-denied",
     });
     await signOut(testAuth);
+  });
+
+  it("denies an unverified password session even when the address matches", async () => {
+    const email = `${crypto.randomUUID()}@example.test`;
+    const { user } = await createUserWithEmailAndPassword(testAuth, email, crypto.randomUUID());
+    try {
+      await seedFirestoreFixture(`allowlist/${user.uid}`);
+      await seedFirestoreFixture(`users/${user.uid}`, {
+        state: { stringValue: "active" },
+        sign_in_email: { stringValue: email },
+      });
+      await expect(
+        getDocFromServer(doc(testDb, `users/${user.uid}/config/v1`))
+      ).rejects.toMatchObject({
+        code: "permission-denied",
+      });
+    } finally {
+      await signOut(testAuth);
+    }
   });
 
   it("requires a verified email, matching account and admission for an email-link session", async () => {
@@ -174,7 +212,8 @@ describe("direct Firestore admission", () => {
         } else {
           await seedFirestoreFixture(`users/${admittedUid}`, {
             state: { stringValue: change === "deleting" ? "deleting" : "active" },
-            bridge_retired_at: { stringValue: "2026-12-27" },
+            bridge_retired_at:
+              change === "deleting" ? { nullValue: null } : { stringValue: "2026-12-27" },
           });
         }
         // This emulator reevaluates the open listener on a watched document update.

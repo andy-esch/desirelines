@@ -24,7 +24,8 @@ func TestSessionAdmission(t *testing.T) {
 	}{
 		{"legacy parent absent", custom, nil, true, true, nil},
 		{"missing parent and connection", custom, nil, false, false, nil},
-		{"seeded bridge", custom, active, false, true, nil},
+		{"no bridge", custom, active, false, false, nil},
+		{"seeded bridge", custom, map[string]any{"state": "active", "bridge_retired_at": nil}, false, true, nil},
 		{"retired bridge", custom, moved, true, false, ErrSignInRetired},
 		{"deleting", custom, map[string]any{"state": "deleting"}, true, false, nil},
 		{"malformed state", custom, map[string]any{"state": true}, true, false, nil},

@@ -43,10 +43,12 @@ func (s Session) Check(account map[string]any, legacy bool) (bool, error) {
 	}
 	switch s.Provider {
 	case "custom":
-		if account["bridge_retired_at"] != nil {
+		// Only an explicitly seeded bridge can authorize a custom session.
+		retiredAt, hasBridge := account["bridge_retired_at"]
+		if retiredAt != nil {
 			return false, ErrSignInRetired
 		}
-		return account["sign_in_email"] == nil, nil
+		return hasBridge && account["sign_in_email"] == nil, nil
 	case "password":
 		return s.EmailVerified && s.Email != "" && account["sign_in_email"] == s.Email, nil
 	default:

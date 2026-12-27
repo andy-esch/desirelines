@@ -31,7 +31,13 @@ const fixtureDocumentUrl = (path: string) =>
 
 export async function seedFirestoreFixture(
   path: string,
-  fields: Record<string, { stringValue: string }> = { marker: { stringValue: "rules-canary" } }
+  fields: Record<
+    string,
+    | { stringValue: string }
+    | { nullValue: null }
+    | { integerValue: string }
+    | { arrayValue: { values: [] } }
+  > = { marker: { stringValue: "rules-canary" } }
 ) {
   const response = await fetch(fixtureDocumentUrl(path), {
     method: "PATCH",
@@ -43,12 +49,16 @@ export async function seedFirestoreFixture(
 
 // The Auth emulator accepts a JSON custom token. Never send this fixture to a real project.
 export async function signInLegacyFixture(auth: Auth) {
-  const uid = crypto.randomUUID();
+  const uid = String(crypto.getRandomValues(new Uint32Array(1))[0]! + 1);
   await signInWithCustomToken(auth, JSON.stringify({ uid }));
   await seedFirestoreFixture(`allowlist/${uid}`);
   await seedFirestoreFixture(`users/${uid}/connections/strava`, {
     uid: { stringValue: uid },
     subject: { stringValue: uid },
+    provider: { stringValue: "strava" },
+    schema_version: { integerValue: "1" },
+    scopes: { arrayValue: { values: [] } },
+    bootstrap_id: { stringValue: "test-bootstrap" },
     status: { stringValue: "active" },
     provenance: { stringValue: "legacy_uid" },
   });

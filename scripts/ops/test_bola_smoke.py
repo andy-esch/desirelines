@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import struct
 import threading
+import urllib.parse
 from typing import Any
 
 from ops import bola_smoke as smoke
@@ -82,38 +83,70 @@ def _encode_mvt_layer(
     return _ld_field(3, bytes(layer))
 
 
+@pytest.mark.parametrize("collision", [False, True])
 def test_admission_fixtures_are_paired_and_removed(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, collision: bool
 ) -> None:
     ident = smoke.build_identities("abcdef12")
     rt = smoke._DevRuntime("desirelines-dev", "test-db", "", "", "", "", {})
-    written: dict[str, dict[str, Any]] = {}
-
-    def put(
-        project: str, db: str, path: str, fields: dict[str, Any], token: str
-    ) -> dict[str, Any]:
-        written[path] = fields
-        return {
-            "fields": {
-                key: smoke._firestore_value(value) for key, value in fields.items()
-            }
-        }
-
-    monkeypatch.setattr(smoke, "_firestore_put", put)
-    monkeypatch.setattr(
-        smoke, "_firestore_delete", lambda project, db, path, token: written.pop(path)
+    created = smoke._CreatedFixtures()
+    existing = f"users/{ident.uid_b}"
+    written: dict[str, dict[str, Any]] = (
+        {existing: {"state": "deleting"}} if collision else {}
     )
-    monkeypatch.setattr(smoke, "_cleanup_postgres", lambda *_: 0)
-    monkeypatch.setattr(smoke, "_delete_firebase_user", lambda *_: None)
-    smoke._seed_firestore(rt, ident)
 
-    for uid in (ident.uid_a, ident.uid_b, ident.uid_empty):
-        assert written[f"users/{uid}"] == {"state": "active"}
-        assert f"allowlist/{uid}" in written
-    assert f"users/{ident.uid_deny}" not in written
-    assert f"allowlist/{ident.uid_deny}" not in written
-    assert smoke._cleanup_all(rt, ident) == []
-    assert not written
+    def firestore(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        path, query = url.split("/documents/")[1].split("?")
+        version = f"version-{path}"
+        if method == "PATCH":
+            assert query == "currentDocument.exists=false"
+            if path in written:
+                raise smoke.SmokeError("collision")
+            written[path] = kwargs["body"]["fields"]
+            return {"fields": written[path], "updateTime": version}
+        assert method == "DELETE"
+        assert urllib.parse.parse_qs(query) == {"currentDocument.updateTime": [version]}
+        del written[path]
+        return {}
+
+    monkeypatch.setattr(smoke, "_gcp_json_request", firestore)
+    if collision:
+        with pytest.raises(smoke.SmokeError, match="collision"):
+            smoke._seed_firestore(rt, ident, created)
+    else:
+        smoke._seed_firestore(rt, ident, created)
+        for uid in (ident.uid_a, ident.uid_b, ident.uid_empty):
+            assert written[f"users/{uid}"] == {
+                "state": {"stringValue": "active"},
+                "bridge_retired_at": {"nullValue": None},
+            }
+            assert f"allowlist/{uid}" in written
+        assert f"users/{ident.uid_deny}" not in written
+        assert f"allowlist/{ident.uid_deny}" not in written
+    assert smoke._cleanup_all(rt, ident, created) == []
+    assert written == ({existing: {"state": "deleting"}} if collision else {})
+
+
+def test_existing_auth_user_is_never_scheduled_for_deletion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def request(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        if url.endswith(":signJwt"):
+            return {"signedJwt": "test"}
+        return {"isNewUser": False, "idToken": "test"}
+
+    monkeypatch.setattr(smoke, "_gcp_json_request", request)
+    created: list[str] = []
+    with pytest.raises(smoke.SmokeError, match="new fixture user"):
+        smoke._mint_firebase_id_token(
+            "desirelines-dev",
+            "existing",
+            sa_email="",
+            api_key="",
+            access_token="",
+            created=created,
+        )
+    assert not created
 
 
 def test_validate_project_enforces_dev_allowlist() -> None:

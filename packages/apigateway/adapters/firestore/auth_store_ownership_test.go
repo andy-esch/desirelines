@@ -44,7 +44,7 @@ func seedOwner(t *testing.T, store *AuthStore, uid, subject string) activityconn
 		"users/" + uid + "/connections/strava": owner,
 	}
 	if owner.Provenance != activityconnection.LegacyUID {
-		docs["users/"+uid] = map[string]any{"state": "active"}
+		docs["users/"+uid] = map[string]any{"state": "active", "bridge_retired_at": nil}
 	}
 	if err := writeFixture(context.Background(), store.client, docs, nil); err != nil {
 		t.Fatal(err)
@@ -114,6 +114,20 @@ func TestAuthStoreUsesResolvedUID(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAuthStoreRejectsCustomLoginWithoutBridge(t *testing.T) {
+	store := newTestAuthStore(t)
+	owner := seedOwner(t, store, "independent-owner", "123")
+	if _, err := store.client.Doc("users/"+owner.UID).Set(context.Background(), map[string]any{"state": "active"}); err != nil {
+		t.Fatal(err)
+	}
+	tokens, profile := grant(t, owner.Subject)
+	err := store.WriteAuthData(context.Background(), credentialOwner(&owner), tokens, profile)
+	if !errors.Is(err, activityconnection.ErrAdmissionDenied) {
+		t.Fatalf("write error = %v, want denied", err)
+	}
+	assertNoCredentials(t, store, owner.UID)
 }
 
 func TestAuthStoreRejectsUnusableOwnership(t *testing.T) {
@@ -299,7 +313,8 @@ func TestAuthStoreRetryPreservesCreatedAtWithoutMutatingInput(t *testing.T) {
 func TestSessionAdmissionReadsAccountAndAllowlist(t *testing.T) {
 	store := newTestAuthStore(t)
 	ctx := context.Background()
-	owner := seedOwner(t, store, "123", "123")
+	_, uid := newAthleteID()
+	owner := seedOwner(t, store, uid, uid)
 	legacy := auth.Session{UID: owner.UID, Provider: "custom"}
 	email := auth.Session{UID: owner.UID, Provider: "password", Email: "owner@example.test", EmailVerified: true}
 	check := func(session auth.Session, want bool) {

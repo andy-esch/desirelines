@@ -8,7 +8,7 @@ service cloud.firestore {
       let account = get(/databases/$(database)/documents/users/$(userId)).data;
       return account.get('state', '') == 'active' && (
         (token.firebase.sign_in_provider == 'custom'
-          && account.get('bridge_retired_at', null) == null
+          && 'bridge_retired_at' in account && account.bridge_retired_at == null
           && account.get('sign_in_email', null) == null)
         || (token.firebase.sign_in_provider == 'password'
           && token.get('email_verified', false) == true
@@ -19,9 +19,11 @@ service cloud.firestore {
     // A legacy parent can be absent even when its connection subdocument exists.
     function hasLegacyConnection(userId) {
       let path = /databases/$(database)/documents/users/$(userId)/connections/strava;
-      return exists(path) && get(path).data.provenance == 'legacy_uid'
-             && get(path).data.status == 'active'
-             && get(path).data.uid == userId && get(path).data.subject == userId;
+      let connection = exists(path) ? get(path).data : {};
+      return connection.get('provenance', '') == 'legacy_uid'
+             && connection.get('status', '') == 'active'
+             && connection.get('uid', '') == userId
+             && connection.get('subject', '') == userId;
     }
 
     function isAdmittedOwner(userId) {
