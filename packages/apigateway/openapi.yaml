@@ -14,8 +14,8 @@ info:
 
     ## Rate limiting
     All operations can return `429` with the standard JSON error envelope and
-    a `Retry-After` header in seconds. OAuth state issuance and callback use a stricter
-    limiter. Vector tiles use a dedicated limiter instead of the global one.
+    a `Retry-After` header in seconds. OAuth state issuance, the callback and the
+    admission check use a stricter limiter. Vector tiles use a dedicated limiter instead of the global one.
 
     ## Pagination
     The `/v1/activities` list endpoint uses cursor-based pagination.
@@ -53,7 +53,7 @@ tags:
   - name: Aggregates
     description: Aggregated activity data by year
   - name: Auth
-    description: Strava OAuth2 authorization flow
+    description: Strava OAuth2 authorization flow and email admission
 
 paths:
   /auth/strava:
@@ -216,6 +216,53 @@ paths:
                 $ref: '#/components/schemas/SportsConfig'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+
+  /v1/identity/admission:
+    post:
+      tags: [Auth]
+      summary: Claim or confirm app access after email sign-in
+      description: |
+        Requires a verified email session but not app access. An already
+        admitted session is confirmed. Otherwise a matching, open invitation is
+        claimed once. Identity comes only from the token; any body is ignored.
+        New claims are refused while invitations are disabled.
+      operationId: claimAdmission
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: This session has app access
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [admitted]
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: >-
+            No access. `code` is EMAIL_SIGN_IN_REQUIRED, NOT_INVITED,
+            INVITATION_EXPIRED or INVITATION_REVOKED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: >-
+            ADMISSION_CONFLICT. The login or account needs owner review;
+            accounts are never merged by email.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/activities:
     get:

@@ -98,9 +98,13 @@
       "status": "covered",
       "reason": "Ephemeral V2 retry receipt (subject, generation) cleared when retry converges."
     },
+    "invitations": {
+      "status": "staged_gap",
+      "reason": "Holds the invited email address and, once claimed, the app UID. Issuing is disabled. Account deletion must remove it before invitations are enabled."
+    },
     "identity_migration": {
       "status": "exempt",
-      "reason": "Global identity_migration/legacy_admissions seal flag; no per-athlete data."
+      "reason": "Global identity_migration/legacy_admissions seal and independent_accounts feature gates; no per-athlete data."
     }
   },
   "firestore_rules_paths": {

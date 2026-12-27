@@ -176,6 +176,7 @@ packages/apigateway/
 **`adapters/firestore/`** - Firestore adapter
 
 - `AuthStore` checks session admission, resolves provider ownership and implements `auth.TokenStore`
+- `InvitationStore` issues, revokes and claims invitations
 - Atomic writes via Firestore transactions (tokens + profile succeed or fail together)
 
 ### Adding a New Endpoint
@@ -305,10 +306,12 @@ Each package has GoDoc documentation viewable via `go doc`:
 | [pkg/validate](./pkg/validate/) | Input validation (dates, years, sports, cursors) |
 | [pkg/cors](./pkg/cors/) | CORS origin handling |
 | [middleware](./middleware/) | Firebase JWT authentication |
+| [internal/invitation](./internal/invitation/) | Invitation rules and the email admission endpoint |
+| [cmd/identity-invite](./cmd/identity-invite/) | Owner command to invite people by email |
 | [config](./config/) | Sport category configuration |
 | [repository](./repository/) | Domain interfaces (ActivityRepository) |
 | [adapters/strava](./adapters/strava/) | Strava API OAuth client |
-| [adapters/firestore](./adapters/firestore/) | Session admission, ownership and credential storage |
+| [adapters/firestore](./adapters/firestore/) | Session admission, invitations, ownership and credential storage |
 
 Logging uses the shared [gcplog](../shared/gcplog/) package.
 

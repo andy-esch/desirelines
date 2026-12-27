@@ -24,6 +24,7 @@ python_tests(
                 "packages/dispatcher/config:config_source",
                 "packages/shared:sources",
                 "packages/shared/activityconnection:types_source",
+                "packages/apigateway/internal/invitation:types_source",
                 "packages/shared/stravatoken:types_source",
                 "packages/stravapipe/src/stravapipe/cloudrun",
                 "schemas/activities:deauth_inventory",

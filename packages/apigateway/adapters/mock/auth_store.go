@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/allowlist"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
@@ -13,8 +14,9 @@ import (
 
 // Compile-time checks.
 var (
-	_ auth.TokenStore   = (*AuthStore)(nil)
-	_ allowlist.Checker = (*AllowlistChecker)(nil)
+	_ auth.TokenStore     = (*AuthStore)(nil)
+	_ allowlist.Checker   = (*AllowlistChecker)(nil)
+	_ invitation.Admitter = Admitter{}
 )
 
 // AuthStore is a no-op implementation of auth.TokenStore for local
@@ -37,6 +39,14 @@ func (s *AuthStore) IsAllowed(_ context.Context, session auth.Session) (bool, er
 func (s *AuthStore) WriteAuthData(_ context.Context, owner auth.CredentialOwner, _ *stravatoken.Data, _ *auth.AthleteProfile) error {
 	s.logger.Debug("Mock auth store: discarding token write", "uid", owner.UID, "subject", owner.Subject)
 	return nil
+}
+
+// Admitter admits nobody: local development has no invitation records.
+type Admitter struct{}
+
+// Admit always denies.
+func (Admitter) Admit(context.Context, *invitation.Claimant) error {
+	return invitation.ErrNotInvited
 }
 
 // ConnectionResolver supplies one explicitly configured local fixture pair.

@@ -180,8 +180,10 @@ just start-frontend   # Postgres with migrations on :15430, Firestore emulator o
 
 # Firestore suites (API gateway, dispatcher, shared), the same packages CI runs
 export FIRESTORE_EMULATOR_HOST=localhost:8089
-export FIREBASE_AUTH_EMULATOR_HOST=localhost:9099 # the connection-registry suites
+export FIREBASE_AUTH_EMULATOR_HOST=localhost:9099 # the owner command suites
 (cd packages/apigateway && go test -tags=integration ./adapters/firestore/... ./cmd/connection-registry/... ./internal/connectionbootstrap/...)
+# Run alone: its logins would appear in the connection-registry inventories
+(cd packages/apigateway && go test -tags=integration ./cmd/identity-invite/...)
 (cd packages/dispatcher && go test -tags=integration ./adapters/firestore/...)
 (cd packages/shared && go test -tags=integration ./allowlist/... ./activityconnection/...)
 ```

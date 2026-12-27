@@ -32,6 +32,7 @@ import (
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/activities"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/health"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/server"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/sports"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/synthetic"
@@ -221,6 +222,8 @@ func run(log *slog.Logger) error {
 type Dependencies struct {
 	repo             repository.ActivityRepository
 	authMiddleware   server.AuthMiddleware
+	identity         server.AuthMiddleware
+	admission        *invitation.Handler
 	readinessAuth    server.AuthMiddleware
 	corsHandler      *cors.Handler
 	sportConfig      *config.SportConfig
@@ -393,7 +396,7 @@ func initRateLimiters(ctx context.Context, deps *Dependencies, log *slog.Logger,
 		Meter: meter,
 	}, log)
 
-	// Stricter per-IP limiter for OAuth state issuance and the callback.
+	// Stricter per-IP limiter for OAuth state issuance, the callback and admission.
 	deps.authRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
 		Rate:  10.0 / 60.0, // 10 per minute
 		Burst: 5,           // small burst for retries
@@ -459,6 +462,7 @@ func buildRouter(deps *Dependencies) http.Handler {
 	routerCfg := server.RouterConfig{
 		CORSHandler:           deps.corsHandler,
 		AuthMiddleware:        deps.authMiddleware,
+		IdentityMiddleware:    deps.identity,
 		ReadinessMiddleware:   deps.readinessAuth,
 		RateLimiter:           deps.rateLimiter,
 		AuthRateLimiter:       deps.authRateLimiter,
@@ -490,6 +494,7 @@ func buildRouter(deps *Dependencies) http.Handler {
 		GetActivitySummary: activitiesHandler.HandleActivitySummary,
 		GetActivityByID:    activitiesHandler.HandleGetActivity,
 		SyntheticFault:     syntheticHandler.Fault,
+		Admission:          deps.admission.HandleAdmission,
 	}
 
 	return server.NewRouter(routerCfg, publicRoutes, authRoutes, deps.logger)
@@ -570,9 +575,23 @@ func initAuth(ctx context.Context, cfg *config.Config, deps *Dependencies, log *
 	if err != nil {
 		return err
 	}
-	if deps.authMiddleware == nil || deps.authHandler == nil {
-		return errors.New("auth setup left the auth middleware or the OAuth handler unset")
+	if deps.authMiddleware == nil || deps.authHandler == nil || deps.identity == nil || deps.admission == nil {
+		return errors.New("auth setup left the auth middleware, OAuth handler or admission check unset")
 	}
+	return nil
+}
+
+// initAdmission wires the endpoint that lets a verified email login claim access.
+func initAdmission(deps *Dependencies, authClient *firebaseauth.Client, admitter invitation.Admitter, log *slog.Logger, authHist otelmetric.Float64Histogram, tracer trace.Tracer) error {
+	identity, err := middleware.NewIdentityMiddleware(authClient, log, authHist, tracer)
+	if err != nil {
+		return fmt.Errorf("init identity middleware: %w", err)
+	}
+	handler, err := invitation.NewHandler(admitter, authClient, log)
+	if err != nil {
+		return fmt.Errorf("init admission handler: %w", err)
+	}
+	deps.identity, deps.admission = identity, handler
 	return nil
 }
 
@@ -602,6 +621,9 @@ func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 		return fmt.Errorf("init auth middleware: %w", err)
 	}
 	deps.authMiddleware = authMiddleware
+	if admissionErr := initAdmission(deps, authClient, firestoreadapter.NewInvitationStore(firestoreClient), log, authHist, tracer); admissionErr != nil {
+		return admissionErr
+	}
 
 	// Pass the uncached checker to the OAuth callback handler: logins are
 	// infrequent and must never observe a stale positive allowlist cache entry.
@@ -697,6 +719,9 @@ func initLocalDevAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 		return fmt.Errorf("init local dev auth middleware: %w", err)
 	}
 	deps.authMiddleware = authMiddleware
+	if admissionErr := initAdmission(deps, authClient, mockadapter.Admitter{}, log, authHist, tracer); admissionErr != nil {
+		return admissionErr
+	}
 
 	handler, err := auth.NewHandler(&auth.HandlerConfig{
 		Strava: mockStrava,

@@ -24,6 +24,8 @@ type contextKey int
 const (
 	// userIDKey is the context key for the authenticated user's ID (Firebase UID).
 	userIDKey contextKey = iota
+	// sessionKey holds a verified session that has NOT passed the access check.
+	sessionKey
 	// Future context keys belong in this iota block. HTTP and timeout constants
 	// are declared separately below so adding a key cannot change their meaning.
 )
@@ -125,7 +127,7 @@ func (m *AuthMiddleware) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		idToken, reason := extractBearerToken(r.Header)
 		if reason != "" {
-			m.rejectUnauthorized(w, r, reason)
+			rejectUnauthorized(w, r, m.logger, reason)
 			return
 		}
 
@@ -142,7 +144,7 @@ func (m *AuthMiddleware) Middleware(next http.Handler) http.Handler {
 		done(verifyErr)
 		spanDone(verifyErr)
 		if verifyErr != nil {
-			m.rejectUnauthorized(w, r, "token_verification_failed", "error", verifyErr)
+			rejectUnauthorized(w, r, m.logger, "token_verification_failed", "error", verifyErr)
 			return
 		}
 
@@ -223,8 +225,8 @@ func extractBearerToken(h http.Header) (token, reason string) {
 // rejectUnauthorized logs an authentication failure with the given reason
 // code (plus any extra structured attrs, e.g. "error", err) and writes a 401
 // response. Callers must return immediately after invoking it.
-func (m *AuthMiddleware) rejectUnauthorized(w http.ResponseWriter, r *http.Request, reason string, attrs ...any) {
-	m.logger.Warn("Auth: Authentication failed", append([]any{"reason", reason}, attrs...)...)
+func rejectUnauthorized(w http.ResponseWriter, r *http.Request, logger *slog.Logger, reason string, attrs ...any) {
+	logger.Warn("Auth: Authentication failed", append([]any{"reason", reason}, attrs...)...)
 	w.Header().Set("WWW-Authenticate", "Bearer")
-	apierrors.WriteError(w, r, apierrors.ErrUnauthorized, m.logger)
+	apierrors.WriteError(w, r, apierrors.ErrUnauthorized, logger)
 }

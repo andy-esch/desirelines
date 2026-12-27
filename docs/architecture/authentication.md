@@ -33,12 +33,55 @@ Signed-out users see client-side demo data.
 active account. A seeded Strava bridge requires an explicit null
 `bridge_retired_at` and no `sign_in_email`. Email sessions require the verified
 address to match `sign_in_email` exactly. Firebase uses `password` for email links
-too, so the provider alone cannot prove how a user signed in. Independent
-enrollment remains disabled.
+too, so the provider alone cannot prove how a user signed in. New
+email accounts need an [invitation](#invitations), which is disabled.
 
 Existing accounts may have no `users/{uid}` parent. Only a custom session
 with an active `legacy_uid` connection matching both UID and subject can use that
 compatibility path. Seed and verify the account state before removing it.
+
+### Invitations
+
+A Firebase login alone grants nothing. After email sign-in, the client calls
+`POST /v1/identity/admission`, the only route that accepts a login without app
+access. It confirms an admitted session, or claims one open invitation and creates
+`allowlist/{uid}` and `users/{uid}` in the same
+[transaction](../../packages/apigateway/adapters/firestore/invitation_store.go).
+
+New claims stay off unless `identity_migration/independent_accounts` has boolean
+`invitations`, `enrollment` and `connections` fields and `invitations` is true.
+A missing or malformed document disables them. Turning the gate off leaves
+admitted accounts working.
+
+A login that predates its invitation, has another provider, or belongs to an
+existing account needs owner review. Accounts are never merged by email, and an
+old claim never restores removed access.
+
+The owner issues invitations with an explicit target:
+
+```sh
+just identity-invite issue --project PROJECT --database DATABASE --confirm-project PROJECT \
+  --email PERSON@EXAMPLE.COM --app-url https://APP_HOST
+just identity-invite revoke --project PROJECT --database DATABASE --confirm-project PROJECT \
+  --email PERSON@EXAMPLE.COM
+just identity-invite list --project PROJECT --database DATABASE
+```
+
+The command uses Application Default Credentials and sends no email. Output contains
+addresses and UIDs, so keep it private. `revoke` covers unclaimed invitations only.
+
+`issue` refuses an address that already has a login, including one left by someone
+who tried to sign in before being invited or after their invitation expired.
+Confirm who owns it, then delete the unused login in Firebase and issue again.
+
+Before enabling invitations:
+
+- Account deletion must also remove the invitation record.
+- The email sign-in page must be live.
+- Verify on a hosted project that a password registered before the invitee follows
+  their link, and any session from it, stop working. Firebase reports passwords and
+  links as the same provider, so the gateway cannot tell them apart. The Auth
+  emulator keeps both working and cannot prove this.
 
 The gateway checks the verified session on each request. Its positive cache
 keys on UID, provider, email and verification status. Removal can take up to
@@ -164,6 +207,7 @@ See the [local frontend setup](../guides/frontend-local-dev.md).
 | Component | File |
 |-----------|------|
 | OAuth handler | `packages/apigateway/internal/auth/handler.go` |
+| Email admission | `packages/apigateway/internal/invitation/handler.go` |
 | Auth interfaces | `packages/apigateway/internal/auth/interfaces.go` |
 | Auth middleware | `packages/apigateway/middleware/auth.go` |
 | Strava OAuth client | `packages/apigateway/adapters/strava/oauth.go` |
