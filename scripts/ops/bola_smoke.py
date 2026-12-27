@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import suppress
 from dataclasses import dataclass, field
 from http import HTTPStatus
 import json
@@ -57,9 +56,8 @@ DEFAULT_ADMIN_SECRET = "INFISICAL_POSTGRES_CONN_ADMIN"  # noqa: S105 -- Secret M
 DEFAULT_MIN_INTERVAL_MS = 100
 HTTP_TIMEOUT_S = 15
 
-# Synthetic NYC coordinates shared by User A and User B so both appear in the
-# exact same high-zoom (z14 lines) and low-zoom (z7 points, below TileLineMinZoom=8)
-# vector tiles.
+# Shared NYC coordinates so User A and User B fall in the exact same high-zoom
+# (z14 lines) and low-zoom (z7 points, below TileLineMinZoom=8) vector tiles.
 ROUTE_LNG = -73.9857
 ROUTE_LAT = 40.7484
 TILE_Z_LINES = 14
@@ -72,6 +70,9 @@ _WIRE_VARINT = 0
 _WIRE_64BIT = 1
 _WIRE_BYTES = 2
 _WIRE_32BIT = 5
+_BYTES_32BIT = 4
+_BYTES_64BIT = 8
+_PAIR_STEP = 2
 
 _MVT_TILE_LAYER = 3
 _MVT_LAYER_NAME = 1
@@ -86,7 +87,6 @@ _MVT_VAL_INT = 4
 _MVT_VAL_UINT = 5
 _MVT_VAL_SINT = 6
 _MVT_VAL_BOOL = 7
-_PAIR_STEP = 2
 
 _SEED_POSTGRES_SQL = """
 BEGIN;
@@ -166,8 +166,8 @@ class SyntheticIdentities:
     uid_deny: str  # unallowlisted user (valid token, expects 403)
     name_a: str
     name_b: str
-    distance_a: int = 1111
-    distance_b: int = 7777
+    distance_a: int = 11473
+    distance_b: int = 77839
     year: int = 2024
     start_date_local: str = "2024-05-10T08:00:00Z"
 
@@ -175,13 +175,11 @@ class SyntheticIdentities:
 def build_identities(run_id: str | None = None) -> SyntheticIdentities:
     rid = run_id or secrets.token_hex(4)
     num = int(rid[:6], 16) % 900_000 + 100_000
-    uid_a = f"990{num}"
-    subject_b = f"991{num}"
     return SyntheticIdentities(
         run_id=rid,
-        uid_a=uid_a,
+        uid_a=f"990{num}",
         uid_b=f"bola-smoke-indep-{rid}",
-        subject_b=subject_b,
+        subject_b=f"991{num}",
         uid_empty=f"bola-smoke-empty-{rid}",
         uid_deny=f"bola-smoke-deny-{rid}",
         name_a=f"BOLA-Smoke-A-{rid}",
@@ -210,12 +208,24 @@ def validate_project(project: str) -> str:
     return cleaned
 
 
+def is_local_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url.strip())
+    return (parsed.hostname or "").lower() in LOCAL_HOSTS
+
+
 def validate_base_url(url: str, *, resolved_dev_url: str | None = None) -> str:
-    """Allow only local loopback URLs or the exact gcloud-resolved dev service URL."""
+    """Allow only clean local loopback URLs or the exact gcloud-resolved dev URL."""
     cleaned = url.strip().rstrip("/")
     parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise SmokeError(f"invalid base URL: {cleaned!r}")
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SmokeError("invalid base URL")
     host = parsed.hostname.lower()
     if "prod" in host or "prod" in parsed.path.lower():
         raise SmokeError(f"refusing production target host: {host!r}")
@@ -290,23 +300,29 @@ def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
         shift += 7
 
 
+def _read_bytes(buf: bytes, pos: int, label: str) -> tuple[bytes, int]:
+    length, pos = _read_varint(buf, pos)
+    end = pos + length
+    if end > len(buf):
+        raise SmokeError(f"truncated {label} in MVT payload")
+    return buf[pos:end], end
+
+
 def _skip_field(buf: bytes, pos: int, wire_type: int) -> int:
     if wire_type == _WIRE_VARINT:
         _, pos = _read_varint(buf, pos)
         return pos
     if wire_type == _WIRE_64BIT:
-        if pos + 8 > len(buf):
+        if pos + _BYTES_64BIT > len(buf):
             raise SmokeError("truncated 64-bit field in MVT payload")
-        return pos + 8
+        return pos + _BYTES_64BIT
     if wire_type == _WIRE_BYTES:
-        length, pos = _read_varint(buf, pos)
-        if pos + length > len(buf):
-            raise SmokeError("truncated bytes field in MVT payload")
-        return pos + length
+        _, pos = _read_bytes(buf, pos, "bytes field")
+        return pos
     if wire_type == _WIRE_32BIT:
-        if pos + 4 > len(buf):
+        if pos + _BYTES_32BIT > len(buf):
             raise SmokeError("truncated 32-bit field in MVT payload")
-        return pos + 4
+        return pos + _BYTES_32BIT
     raise SmokeError(f"unsupported protobuf wire type {wire_type} in MVT payload")
 
 
@@ -317,15 +333,18 @@ def _decode_mvt_value(raw: bytes) -> Any:
         tag, pos = _read_varint(raw, pos)
         fnum, wtype = tag >> 3, tag & 0x07
         if fnum == _MVT_VAL_STRING and wtype == _WIRE_BYTES:
-            length, pos = _read_varint(raw, pos)
-            val = raw[pos : pos + length].decode("utf-8", errors="replace")
-            pos += length
+            payload, pos = _read_bytes(raw, pos, "string value")
+            val = payload.decode("utf-8", errors="replace")
         elif fnum == _MVT_VAL_FLOAT and wtype == _WIRE_32BIT:
-            (val,) = struct.unpack("<f", raw[pos : pos + 4])
-            pos += 4
+            if pos + _BYTES_32BIT > len(raw):
+                raise SmokeError("truncated float value in MVT payload")
+            (val,) = struct.unpack("<f", raw[pos : pos + _BYTES_32BIT])
+            pos += _BYTES_32BIT
         elif fnum == _MVT_VAL_DOUBLE and wtype == _WIRE_64BIT:
-            (val,) = struct.unpack("<d", raw[pos : pos + 8])
-            pos += 8
+            if pos + _BYTES_64BIT > len(raw):
+                raise SmokeError("truncated double value in MVT payload")
+            (val,) = struct.unpack("<d", raw[pos : pos + _BYTES_64BIT])
+            pos += _BYTES_64BIT
         elif fnum == _MVT_VAL_INT and wtype == _WIRE_VARINT:
             v, pos = _read_varint(raw, pos)
             val = v - (1 << 64) if v >= (1 << 63) else v
@@ -351,12 +370,10 @@ def _decode_mvt_feature(
         tag, pos = _read_varint(raw, pos)
         fnum, wtype = tag >> 3, tag & 0x07
         if fnum == _MVT_FEATURE_TAGS and wtype == _WIRE_BYTES:
-            length, pos = _read_varint(raw, pos)
-            end = pos + length
-            if end > len(raw):
-                raise SmokeError("truncated packed tags in MVT feature")
-            while pos < end:
-                t, pos = _read_varint(raw, pos)
+            packed, pos = _read_bytes(raw, pos, "packed tags")
+            ppos = 0
+            while ppos < len(packed):
+                t, ppos = _read_varint(packed, ppos)
                 tags.append(t)
         elif fnum == _MVT_FEATURE_TAGS and wtype == _WIRE_VARINT:
             t, pos = _read_varint(raw, pos)
@@ -388,11 +405,7 @@ def _decode_mvt_layer(raw: bytes) -> MVTLayer:
             in (_MVT_LAYER_NAME, _MVT_LAYER_FEATURE, _MVT_LAYER_KEY, _MVT_LAYER_VALUE)
             and wtype == _WIRE_BYTES
         ):
-            length, pos = _read_varint(raw, pos)
-            if pos + length > len(raw):
-                raise SmokeError("truncated MVT layer field")
-            payload = raw[pos : pos + length]
-            pos += length
+            payload, pos = _read_bytes(raw, pos, "layer field")
             if fnum == _MVT_LAYER_NAME:
                 name = payload.decode("utf-8", errors="replace")
             elif fnum == _MVT_LAYER_FEATURE:
@@ -403,8 +416,10 @@ def _decode_mvt_layer(raw: bytes) -> MVTLayer:
                 values.append(_decode_mvt_value(payload))
         else:
             pos = _skip_field(raw, pos, wtype)
-    features = [_decode_mvt_feature(f, keys, values) for f in raw_features]
-    return MVTLayer(name=name, features=features)
+    return MVTLayer(
+        name=name,
+        features=[_decode_mvt_feature(f, keys, values) for f in raw_features],
+    )
 
 
 def decode_mvt(tile: bytes) -> list[MVTLayer]:
@@ -417,11 +432,8 @@ def decode_mvt(tile: bytes) -> list[MVTLayer]:
         tag, pos = _read_varint(tile, pos)
         fnum, wtype = tag >> 3, tag & 0x07
         if fnum == _MVT_TILE_LAYER and wtype == _WIRE_BYTES:
-            length, pos = _read_varint(tile, pos)
-            if pos + length > len(tile):
-                raise SmokeError("truncated MVT tile layer")
-            layers.append(_decode_mvt_layer(tile[pos : pos + length]))
-            pos += length
+            payload, pos = _read_bytes(tile, pos, "tile layer")
+            layers.append(_decode_mvt_layer(payload))
         else:
             pos = _skip_field(tile, pos, wtype)
     return layers
@@ -445,11 +457,9 @@ class HTTPResponse:
 
     def header_values(self, name: str) -> list[str]:
         target = name.lower()
-        out: list[str] = []
-        for k, vals in self.headers.items():
-            if k.lower() == target:
-                out.extend(vals)
-        return out
+        return [
+            v for k, vals in self.headers.items() if k.lower() == target for v in vals
+        ]
 
     def header_first(self, name: str) -> str:
         vals = self.header_values(name)
@@ -457,11 +467,11 @@ class HTTPResponse:
 
     def header_has_token(self, name: str, token: str) -> bool:
         want = token.lower()
-        for val in self.header_values(name):
-            for part in val.split(","):
-                if part.strip().lower() == want:
-                    return True
-        return False
+        return any(
+            part.strip().lower() == want
+            for val in self.header_values(name)
+            for part in val.split(",")
+        )
 
     def text(self) -> str:
         return self.body.decode("utf-8", errors="replace")
@@ -507,45 +517,39 @@ class RateLimitedHTTPClient:
     ) -> HTTPResponse:
         self._throttle()
         self.request_count += 1
-        headers: dict[str, str] = {}
+        headers = dict(extra_headers or {})
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
-        if extra_headers:
-            headers.update(extra_headers)
         req = urllib.request.Request(  # noqa: S310 -- base_url validated against explicit dev/local allowlist
             f"{self.base_url}{path}", headers=headers, method="GET"
         )
         try:
             with self._opener.open(req, timeout=self.timeout_s) as resp:
                 return HTTPResponse(
-                    status=resp.status,
-                    headers=_collect_headers(resp.headers),
-                    body=resp.read(),
+                    resp.status, _collect_headers(resp.headers), resp.read()
                 )
         except urllib.error.HTTPError as err:
-            body = err.read()
-            return HTTPResponse(
-                status=err.code,
-                headers=_collect_headers(err.headers),
-                body=body,
-            )
+            return HTTPResponse(err.code, _collect_headers(err.headers), err.read())
+        except (urllib.error.URLError, TimeoutError, OSError) as err:
+            raise SmokeError(
+                f"GET {path} transport failure ({type(err).__name__})"
+            ) from None
 
 
 def _collect_headers(msg: Any) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
-    if msg is None:
-        return out
-    for k, v in msg.items():
-        out.setdefault(k, []).append(v)
+    if msg is not None:
+        for k, v in msg.items():
+            out.setdefault(k, []).append(v)
     return out
 
 
 def check_cache_isolation(label: str, resp: HTTPResponse) -> list[str]:
     """Every authenticated 200 response must be no-store or private + Vary: Authorization."""
-    failures: list[str] = []
     cc = resp.header_first("Cache-Control")
     if "no-store" in cc.lower():
-        return failures
+        return []
+    failures: list[str] = []
     if "private" not in cc.lower():
         failures.append(f"{label}: Cache-Control={cc!r}, want no-store or private")
     if not resp.header_has_token("Vary", "Authorization"):
@@ -583,6 +587,25 @@ class CheckResult:
         self.failures.append(msg)
 
 
+def _get_ok_isolated(
+    client: RateLimitedHTTPClient,
+    res: CheckResult,
+    label: str,
+    path: str,
+    token: str,
+    *,
+    extra_headers: dict[str, str] | None = None,
+) -> HTTPResponse | None:
+    resp = client.get(path, token=token, extra_headers=extra_headers)
+    if resp.status != HTTPStatus.OK:
+        res.fail(f"{label}: status={resp.status}, want 200")
+        return None
+    if cc_errs := check_cache_isolation(label, resp):
+        res.failures.extend(cc_errs)
+        return None
+    return resp
+
+
 def _check_auth_gates(
     client: RateLimitedHTTPClient,
     res: CheckResult,
@@ -591,10 +614,11 @@ def _check_auth_gates(
     tile_lines_path: str,
     deny_token: str,
 ) -> None:
-    probe_paths = [
-        f"/v1/activities/{identities.year}/metadata",
-        f"/v1/activities/{identities.year}/metrics?sport=cycling",
-        f"/v1/activities/{identities.year}/source?sport=cycling",
+    y = identities.year
+    for path in (
+        f"/v1/activities/{y}/metadata",
+        f"/v1/activities/{y}/metrics?sport=cycling",
+        f"/v1/activities/{y}/source?sport=cycling",
         "/v1/activities",
         "/v1/activities/summary",
         "/v1/activities/map/regions",
@@ -602,19 +626,16 @@ def _check_auth_gates(
         "/v1/activities/map/tiles.json",
         tile_lines_path,
         f"/v1/activities/{act_id_a}",
-    ]
-    for path in probe_paths:
-        r_unauth = client.get(path)
-        if r_unauth.status == HTTPStatus.UNAUTHORIZED:
-            res.ok()
-        else:
-            res.fail(f"unauth {path}: status={r_unauth.status}, want 401")
-
-        r_deny = client.get(path, token=deny_token)
-        if r_deny.status == HTTPStatus.FORBIDDEN:
-            res.ok()
-        else:
-            res.fail(f"unallowlisted {path}: status={r_deny.status}, want 403")
+    ):
+        for label, tok, want in (
+            ("unauth", None, HTTPStatus.UNAUTHORIZED),
+            ("unallowlisted", deny_token, HTTPStatus.FORBIDDEN),
+        ):
+            r = client.get(path, token=tok)
+            if r.status == want:
+                res.ok()
+            else:
+                res.fail(f"{label} {path}: status={r.status}, want {int(want)}")
 
 
 def _check_direct_objects(
@@ -641,12 +662,11 @@ def _check_direct_objects(
             identities.name_a,
         ),
     ):
-        r = client.get(path, token=tokens[tok_key])
+        if (r := _get_ok_isolated(client, res, label, path, tokens[tok_key])) is None:
+            continue
         body = r.text()
-        if r.status != HTTPStatus.OK or want not in body or forbid in body:
-            res.fail(f"{label}: status={r.status}, sentinel check failed")
-        elif cc_errs := check_cache_isolation(label, r):
-            res.failures.extend(cc_errs)
+        if want not in body or forbid in body:
+            res.fail(f"{label}: sentinel check failed")
         else:
             res.ok()
 
@@ -687,7 +707,8 @@ def _check_json_routes(
 ) -> None:
     y = identities.year
     da, db = str(identities.distance_a), str(identities.distance_b)
-    json_routes = [
+    sa, sb = str(act_id_a), str(act_id_b)
+    for name, path, want_a, want_b in (
         ("metadata", f"/v1/activities/{y}/metadata", da, db),
         ("metrics cycling", f"/v1/activities/{y}/metrics?sport=cycling", da, db),
         (
@@ -702,23 +723,18 @@ def _check_json_routes(
             da,
             db,
         ),
-        (
-            "source cycling",
-            f"/v1/activities/{y}/source?sport=cycling",
-            str(act_id_a),
-            str(act_id_b),
-        ),
+        ("source cycling", f"/v1/activities/{y}/source?sport=cycling", sa, sb),
         (
             "source date-range",
             f"/v1/activities/{y}/source?sport=cycling&from=2024-05-01&to=2024-05-31",
-            str(act_id_a),
-            str(act_id_b),
+            sa,
+            sb,
         ),
         (
             "source multi-sport",
             f"/v1/activities/{y}/source?sports=cycling,running",
-            str(act_id_a),
-            str(act_id_b),
+            sa,
+            sb,
         ),
         ("list activities", "/v1/activities", identities.name_a, identities.name_b),
         ("activity summary", "/v1/activities/summary", da, db),
@@ -728,25 +744,20 @@ def _check_json_routes(
             identities.name_a,
             identities.name_b,
         ),
-    ]
-    for name, path, want_a, want_b in json_routes:
-        r_a = client.get(path, token=tokens["a"])
-        r_b = client.get(path, token=tokens["b"])
-        r_e = client.get(path, token=tokens["empty"])
+    ):
+        r_a = _get_ok_isolated(client, res, f"{name} (A)", path, tokens["a"])
+        r_b = _get_ok_isolated(client, res, f"{name} (B)", path, tokens["b"])
+        r_e = _get_ok_isolated(client, res, f"{name} (Empty)", path, tokens["empty"])
+        if r_a is None or r_b is None or r_e is None:
+            continue
+        ba, bb, be = r_a.text(), r_b.text(), r_e.text()
         errs: list[str] = []
-        for tag, r in (("A", r_a), ("B", r_b), ("Empty", r_e)):
-            if r.status != HTTPStatus.OK:
-                errs.append(f"{name} ({tag}): status={r.status}, want 200")
-            else:
-                errs.extend(check_cache_isolation(f"{name} ({tag})", r))
-        if not errs:
-            ba, bb, be = r_a.text(), r_b.text(), r_e.text()
-            if want_a not in ba or want_b in ba:
-                errs.append(f"{name} (A): expected {want_a!r} and not {want_b!r}")
-            if want_b not in bb or want_a in bb:
-                errs.append(f"{name} (B): expected {want_b!r} and not {want_a!r}")
-            if want_a in be or want_b in be:
-                errs.append(f"{name} (Empty): leaked tenant sentinel")
+        if want_a not in ba or want_b in ba:
+            errs.append(f"{name} (A): expected {want_a!r} and not {want_b!r}")
+        if want_b not in bb or want_a in bb:
+            errs.append(f"{name} (B): expected {want_b!r} and not {want_a!r}")
+        if want_a in be or want_b in be:
+            errs.append(f"{name} (Empty): leaked tenant sentinel")
         if errs:
             res.failures.extend(errs)
         else:
@@ -754,9 +765,7 @@ def _check_json_routes(
 
 
 def _check_static_tilejson(
-    client: RateLimitedHTTPClient,
-    res: CheckResult,
-    tokens: dict[str, str],
+    client: RateLimitedHTTPClient, res: CheckResult, tokens: dict[str, str]
 ) -> None:
     for tag, tok_key in (("A", "a"), ("B", "b"), ("Empty", "empty")):
         r = client.get("/v1/activities/map/tiles.json", token=tokens[tok_key])
@@ -767,21 +776,21 @@ def _check_static_tilejson(
 
 
 def _check_regions(
-    client: RateLimitedHTTPClient,
-    res: CheckResult,
-    tokens: dict[str, str],
+    client: RateLimitedHTTPClient, res: CheckResult, tokens: dict[str, str]
 ) -> None:
     for tag, tok_key, expected_total in (
         ("A", "a", 1),
         ("B", "b", 1),
         ("Empty", "empty", 0),
     ):
-        r = client.get("/v1/activities/map/regions", token=tokens[tok_key])
-        if r.status != HTTPStatus.OK:
-            res.fail(f"map regions ({tag}): status={r.status}, want 200")
-            continue
-        if cc_errs := check_cache_isolation(f"map regions ({tag})", r):
-            res.failures.extend(cc_errs)
+        r = _get_ok_isolated(
+            client,
+            res,
+            f"map regions ({tag})",
+            "/v1/activities/map/regions",
+            tokens[tok_key],
+        )
+        if r is None:
             continue
         try:
             payload = json.loads(r.text())
@@ -812,6 +821,14 @@ def _check_regions(
             res.ok()
 
 
+def _decode_or_fail(res: CheckResult, label: str, body: bytes) -> list[MVTLayer] | None:
+    try:
+        return decode_mvt(body)
+    except SmokeError as err:
+        res.fail(f"{label}: invalid MVT payload ({err})")
+        return None
+
+
 def _check_lines_tile(
     client: RateLimitedHTTPClient,
     res: CheckResult,
@@ -825,14 +842,12 @@ def _check_lines_tile(
         ("A", "a", act_id_a, act_id_b, identities.name_a, identities.name_b),
         ("B", "b", act_id_b, act_id_a, identities.name_b, identities.name_a),
     ):
-        r = client.get(path, token=tokens[tok_key])
-        if r.status != HTTPStatus.OK:
-            res.fail(f"lines tile ({tag}): status={r.status}, want 200")
+        r = _get_ok_isolated(client, res, f"lines tile ({tag})", path, tokens[tok_key])
+        if (
+            r is None
+            or (layers := _decode_or_fail(res, f"lines tile ({tag})", r.body)) is None
+        ):
             continue
-        if cc_errs := check_cache_isolation(f"lines tile ({tag})", r):
-            res.failures.extend(cc_errs)
-            continue
-        layers = decode_mvt(r.body)
         features = [
             f for layer in layers if layer.name == "routes" for f in layer.features
         ]
@@ -851,36 +866,32 @@ def _check_lines_tile(
         else:
             res.ok()
 
-    r_e = client.get(path, token=tokens["empty"])
-    if r_e.status != HTTPStatus.OK:
-        res.fail(f"lines tile (Empty): status={r_e.status}, want 200")
-    elif cc_errs := check_cache_isolation("lines tile (Empty)", r_e):
-        res.failures.extend(cc_errs)
-    elif total_e := sum(len(layer.features) for layer in decode_mvt(r_e.body)):
+    r_e = _get_ok_isolated(client, res, "lines tile (Empty)", path, tokens["empty"])
+    if (
+        r_e is None
+        or (layers_e := _decode_or_fail(res, "lines tile (Empty)", r_e.body)) is None
+    ):
+        return
+    if total_e := sum(len(layer.features) for layer in layers_e):
         res.fail(f"lines tile (Empty): decoded {total_e} features, want 0")
     else:
         res.ok()
 
 
 def _check_points_tile(
-    client: RateLimitedHTTPClient,
-    res: CheckResult,
-    path: str,
-    tokens: dict[str, str],
+    client: RateLimitedHTTPClient, res: CheckResult, path: str, tokens: dict[str, str]
 ) -> None:
     for tag, tok_key, want_count in (
         ("A", "a", 1),
         ("B", "b", 1),
         ("Empty", "empty", 0),
     ):
-        r = client.get(path, token=tokens[tok_key])
-        if r.status != HTTPStatus.OK:
-            res.fail(f"points tile ({tag}): status={r.status}, want 200")
+        r = _get_ok_isolated(client, res, f"points tile ({tag})", path, tokens[tok_key])
+        if (
+            r is None
+            or (layers := _decode_or_fail(res, f"points tile ({tag})", r.body)) is None
+        ):
             continue
-        if cc_errs := check_cache_isolation(f"points tile ({tag})", r):
-            res.failures.extend(cc_errs)
-            continue
-        layers = decode_mvt(r.body)
         features = [
             f
             for layer in layers
@@ -908,33 +919,41 @@ def _check_spoofing(
         f"&uid={urllib.parse.quote(identities.uid_b)}"
         f"&athlete_id={urllib.parse.quote(identities.subject_b)}"
     )
-    r_spoof = client.get(
+    r_spoof = _get_ok_isolated(
+        client,
+        res,
+        "identity spoofing",
         spoof_path,
-        token=token_a,
+        token_a,
         extra_headers={
             "X-User-Id": identities.uid_b,
             "X-Authenticated-User": identities.uid_b,
         },
     )
-    if (
-        r_spoof.status == HTTPStatus.OK
-        and identities.name_a in r_spoof.text()
-        and identities.name_b not in r_spoof.text()
-    ):
-        res.ok()
-    else:
-        res.fail(f"identity spoofing: status={r_spoof.status}, isolation check failed")
+    if r_spoof is not None:
+        if (
+            identities.name_a in r_spoof.text()
+            and identities.name_b not in r_spoof.text()
+        ):
+            res.ok()
+        else:
+            res.fail("identity spoofing: isolation check failed")
 
     cursor_b = base64.urlsafe_b64encode(
         f"{identities.start_date_local}|{act_id_b}".encode()
     ).decode()
-    r_cursor = client.get(
-        f"/v1/activities?cursor={urllib.parse.quote(cursor_b)}", token=token_a
+    r_cursor = _get_ok_isolated(
+        client,
+        res,
+        "cross-tenant cursor",
+        f"/v1/activities?cursor={urllib.parse.quote(cursor_b)}",
+        token_a,
     )
-    if r_cursor.status == HTTPStatus.OK and identities.name_b not in r_cursor.text():
-        res.ok()
-    else:
-        res.fail(f"cross-tenant cursor: status={r_cursor.status}, leaked User B data")
+    if r_cursor is not None:
+        if identities.name_b not in r_cursor.text():
+            res.ok()
+        else:
+            res.fail("cross-tenant cursor: leaked User B data")
 
 
 def run_bola_matrix(
@@ -992,6 +1011,7 @@ def _gcp_json_request(
     project: str | None = None,
     body: dict[str, Any] | None = None,
     ignore_404: bool = False,
+    ignore_400_substrings: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if access_token is not None:
@@ -1006,9 +1026,18 @@ def _gcp_json_request(
             raw = resp.read()
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as err:
+        err_text = err.read().decode("utf-8", errors="replace")
         if ignore_404 and err.code == HTTPStatus.NOT_FOUND:
             return {}
+        if err.code == HTTPStatus.BAD_REQUEST and any(
+            needle in err_text for needle in ignore_400_substrings
+        ):
+            return {}
         raise SmokeError(f"{method} Google API failed with HTTP {err.code}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as err:
+        raise SmokeError(
+            f"{method} Google API transport failure ({type(err).__name__})"
+        ) from None
 
 
 def _firestore_value(v: Any) -> dict[str, Any]:
@@ -1025,10 +1054,12 @@ def _firestore_value(v: Any) -> dict[str, Any]:
 
 def _firestore_put(
     project: str, db: str, doc_path: str, fields: dict[str, Any], token: str
-) -> None:
+) -> dict[str, Any]:
     url = f"https://firestore.googleapis.com/v1/projects/{project}/databases/{db}/documents/{doc_path}"
     payload = {"fields": {k: _firestore_value(v) for k, v in fields.items()}}
-    _gcp_json_request("PATCH", url, access_token=token, project=project, body=payload)
+    return _gcp_json_request(
+        "PATCH", url, access_token=token, project=project, body=payload
+    )
 
 
 def _firestore_delete(project: str, db: str, doc_path: str, token: str) -> None:
@@ -1074,15 +1105,15 @@ def _mint_firebase_id_token(
 
 
 def _delete_firebase_user(project: str, uid: str, access_token: str) -> None:
-    with suppress(SmokeError):
-        _gcp_json_request(
-            "POST",
-            f"https://identitytoolkit.googleapis.com/v1/projects/{project}/accounts:delete",
-            access_token=access_token,
-            project=project,
-            body={"localId": uid},
-            ignore_404=True,
-        )
+    _gcp_json_request(
+        "POST",
+        f"https://identitytoolkit.googleapis.com/v1/projects/{project}/accounts:delete",
+        access_token=access_token,
+        project=project,
+        body={"localId": uid},
+        ignore_404=True,
+        ignore_400_substrings=("USER_NOT_FOUND",),
+    )
 
 
 def _run_psql(pg_env: dict[str, str], sql: str, variables: dict[str, str]) -> str:
@@ -1093,13 +1124,12 @@ def _run_psql(pg_env: dict[str, str], sql: str, variables: dict[str, str]) -> st
     for key, val in variables.items():
         cmd.extend(["-v", f"{key}={val}"])
     cmd.extend(["-f", "-"])
-    env = {**os.environ, **pg_env}
     proc = subprocess.run(  # noqa: S603 -- fixed psql invocation with SQL via stdin, creds via env
         cmd,
         input=sql,
         text=True,
         capture_output=True,
-        env=env,
+        env={**os.environ, **pg_env},
         timeout=30,
         check=False,
     )
@@ -1167,19 +1197,23 @@ def _resolve_dev_runtime(args: argparse.Namespace) -> _DevRuntime:
             f"active gcloud project is {active_project!r}, expected {project!r} "
             f"(run: gcloud config set project {project})"
         )
-    resolved_url = _gcloud(
-        "run",
-        "services",
-        "describe",
-        args.service,
-        f"--project={project}",
-        f"--region={args.region}",
-        "--format=value(status.url)",
-    )
-    default_url = f"{resolved_url.rstrip('/')}/api"
-    base_url = validate_base_url(
-        args.base_url or default_url, resolved_dev_url=resolved_url
-    )
+    resolved_url: str | None = None
+    if args.base_url and is_local_url(args.base_url):
+        base_url = validate_base_url(args.base_url)
+    else:
+        resolved_url = _gcloud(
+            "run",
+            "services",
+            "describe",
+            args.service,
+            f"--project={project}",
+            f"--region={args.region}",
+            "--format=value(status.url)",
+        )
+        base_url = validate_base_url(
+            args.base_url or f"{resolved_url.rstrip('/')}/api",
+            resolved_dev_url=resolved_url,
+        )
     access_token = _gcloud("auth", "print-access-token", "--quiet")
     key_name = _gcloud(
         "services",
@@ -1238,20 +1272,21 @@ def _seed_firestore(rt: _DevRuntime, ident: SyntheticIdentities) -> None:
         "provenance": "dev_fixture",
         "bootstrap_id": f"bola-smoke-{ident.run_id}",
     }
-    _firestore_put(
-        rt.project,
-        rt.firestore_db,
+    for doc_path in (
         f"provider_accounts/strava:{ident.subject_b}",
-        conn_record,
-        rt.access_token,
-    )
-    _firestore_put(
-        rt.project,
-        rt.firestore_db,
         f"users/{ident.uid_b}/connections/strava",
-        conn_record,
-        rt.access_token,
-    )
+    ):
+        written = _firestore_put(
+            rt.project, rt.firestore_db, doc_path, conn_record, rt.access_token
+        )
+        fields = written.get("fields", {})
+        if (
+            fields.get("provenance", {}).get("stringValue") != "dev_fixture"
+            or fields.get("uid", {}).get("stringValue") != ident.uid_b
+        ):
+            raise SmokeError(
+                f"dev_fixture connection verification failed for {doc_path}"
+            )
 
 
 def _cleanup_all(rt: _DevRuntime, ident: SyntheticIdentities) -> list[str]:
@@ -1263,21 +1298,23 @@ def _cleanup_all(rt: _DevRuntime, ident: SyntheticIdentities) -> list[str]:
     except SmokeError as err:
         errors.append(f"Postgres cleanup failed: {err}")
 
-    docs = (
+    for doc in (
         f"allowlist/{ident.uid_a}",
         f"allowlist/{ident.uid_b}",
         f"allowlist/{ident.uid_empty}",
         f"provider_accounts/strava:{ident.subject_b}",
         f"users/{ident.uid_b}/connections/strava",
-    )
-    for doc in docs:
+    ):
         try:
             _firestore_delete(rt.project, rt.firestore_db, doc, rt.access_token)
         except SmokeError as err:
             errors.append(f"Firestore delete {doc} failed: {err}")
 
     for uid in (ident.uid_a, ident.uid_b, ident.uid_empty, ident.uid_deny):
-        _delete_firebase_user(rt.project, uid, rt.access_token)
+        try:
+            _delete_firebase_user(rt.project, uid, rt.access_token)
+        except SmokeError as err:
+            errors.append(f"Firebase Auth delete {uid} failed: {err}")
     return errors
 
 
@@ -1341,7 +1378,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--base-url",
         default=None,
-        help="Optional local loopback URL (defaults to gcloud-resolved dev Cloud Run URL).",
+        help="Optional local loopback URL (defaults to gcloud-resolved dev Cloud Run URL + /api).",
     )
     parser.add_argument("--region", default=DEFAULT_REGION)
     parser.add_argument("--service", default=DEFAULT_SERVICE)

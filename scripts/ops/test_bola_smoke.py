@@ -101,6 +101,9 @@ def test_validate_base_url_enforces_local_or_resolved_dev() -> None:
         "https://unapproved.example.invalid",
         "http://dev-gateway.example.invalid",
         "ftp://localhost:8080",
+        "http://reader:tok@localhost:8080",
+        "http://localhost:8080?x=1",
+        "http://localhost:8080#frag",
     ):
         with pytest.raises(smoke.SmokeError):
             smoke.validate_base_url(bad, resolved_dev_url=resolved)
@@ -148,8 +151,14 @@ def test_decode_mvt_handles_packed_unpacked_and_types() -> None:
     ]
     assert layers[1].features == [{"activity_count": 1, "sport": "Ride"}]
 
-    with pytest.raises(smoke.SmokeError):
-        smoke.decode_mvt(b"\x1a\x10short")
+    for truncated in (
+        b"\x1a\x10short",  # truncated layer
+        _ld_field(3, _ld_field(4, b"\x0a\x10abc")),  # truncated string_value
+        _ld_field(3, _ld_field(4, b"\x15\x00\x00")),  # truncated float_value
+        _ld_field(3, _ld_field(4, b"\x19\x00\x00\x00")),  # truncated double_value
+    ):
+        with pytest.raises(smoke.SmokeError):
+            smoke.decode_mvt(truncated)
 
 
 def test_cache_isolation_checks() -> None:
@@ -275,6 +284,13 @@ def _fake_tile_response(
             if tok == "tok-a"
             else [{"activity_id": act_b, "name": ident.name_b}]
         )
+        if fault_mode == "mvt-corrupt" and tok == "tok-a":
+            return (
+                HTTPStatus.OK,
+                b"\x1a\x10short",
+                "private, max-age=60",
+                "Authorization",
+            )
         if fault_mode == "mvt-leak" and tok == "tok-a":
             feats.append({"activity_id": act_b, "name": ident.name_b})
         return (
@@ -386,6 +402,7 @@ def test_run_bola_matrix_passes_clean_and_catches_leaks() -> None:
         for mode, needle in (
             ("json-leak", "list activities"),
             ("mvt-leak", "lines tile (A)"),
+            ("mvt-corrupt", "invalid MVT payload"),
             ("points-leak", "points tile (A)"),
         ):
             fault_mode["mode"] = mode
