@@ -161,10 +161,12 @@ prerequisites are complete:
 2. **Map-query performance resolved & benchmarked**: Measure `GetMapTile` (z14
    lines and low-zoom points) and `GetMapDataset` with `EXPLAIN (ANALYZE, BUFFERS)`
    as `apigateway` on a Neon branch of prod with RLS on vs. off.
-3. **Rollback guard**: Add an `apigateway` RLS compatibility floor (mirroring
-   `writer_protocol` in `scripts/ci/identity-rollout.json`) so post-Stage-2
-   rollbacks cannot redeploy a pre-Stage-1 `apigateway` image (which would pass
-   `/api/ready` while silently returning empty data).
+3. **Rollback guard**: Confirm `APIGATEWAY_RLS_BASELINE` in
+   `desirelines-deploy/.github/scripts/identity-rollout-guard.js` pins
+   `apigateway` at or above the Stage 1 + qualified `activities.user_id` floor
+   so rollbacks, retries, and forced rollouts cannot deploy a pre-Stage-1
+   `apigateway` image (which would pass `/api/ready` while silently returning
+   empty data).
 4. **Alerts & live verification**: Confirm the log-based alert
    `postgres_tenant_rls_error` (backed by
    `google_logging_metric.postgres_tenant_rls_errors` matching
