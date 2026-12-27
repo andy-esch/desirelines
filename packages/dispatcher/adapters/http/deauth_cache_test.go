@@ -76,7 +76,7 @@ func (s *syntheticTokenBackend) DeleteTokens(_ context.Context, owner ports.Cred
 func assertOwnerCacheState(
 	t *testing.T,
 	label string,
-	chk *allowlist.CachingChecker,
+	chk *allowlist.CachingChecker[string],
 	ts *cacheadapter.TokenStore,
 	owner ports.CredentialOwner,
 	wantAllowed bool,

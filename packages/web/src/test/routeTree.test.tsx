@@ -58,8 +58,9 @@ vi.mock("../components/PageErrorFallback", () => ({
 vi.mock("../hooks/useScrolled", () => ({
   useScrolled: () => false,
 }));
+const authState = vi.hoisted(() => ({ user: null as { uid: string } | null, loading: false }));
 vi.mock("../hooks/useAuth", () => ({
-  useAuth: () => ({ signIn: vi.fn() }),
+  useAuth: () => ({ ...authState, signIn: vi.fn() }),
 }));
 
 // ---------------------------------------------------------------------------
@@ -85,6 +86,16 @@ async function renderRoute(initialUrl: string) {
 const currentYear = getCurrentYear();
 
 describe("route tree", () => {
+  it("returns a signed-in user to the dashboard instead of starting another login", async () => {
+    authState.user = { uid: "owner" };
+    try {
+      const { router } = await renderRoute("/auth/start");
+      await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    } finally {
+      authState.user = null;
+    }
+  });
+
   it("explains account deletion before retrying Strava sign-in", async () => {
     await renderRoute("/auth/error?error=access_denied");
     const retry = await screen.findByRole("button", { name: "Try Again" });

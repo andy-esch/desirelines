@@ -6,6 +6,7 @@
  */
 
 import {
+  beforeAuthStateChanged,
   signInWithCustomToken,
   signOut as firebaseSignOut,
   onAuthStateChanged as firebaseOnAuthStateChanged,
@@ -13,6 +14,7 @@ import {
 } from "firebase/auth";
 import { auth, waitForAuthReady as firebaseWaitForAuthReady } from "../../lib/firebase";
 import type { AuthService, User } from "./AuthService";
+import { consumeStravaIntent } from "./stravaIntent";
 
 /**
  * Convert Firebase User to our User interface
@@ -34,15 +36,28 @@ export class FirebaseAuthService implements AuthService {
   }
 
   async signIn(): Promise<void> {
-    // Full page redirect to API gateway OAuth endpoint.
-    // After Strava approval, the gateway redirects back to /auth/complete#token=...
+    // The gateway first sends the tab to the canonical frontend /auth/start.
     window.location.href = `${import.meta.env.VITE_API_GATEWAY_URL}/auth/strava`;
     // Page navigates away — return a never-resolving promise to prevent callers from proceeding.
     return new Promise(() => {});
   }
 
   async signInWithToken(customToken: string): Promise<void> {
-    await signInWithCustomToken(auth, customToken);
+    const uid = consumeStravaIntent(customToken);
+    await firebaseWaitForAuthReady();
+    if (auth.currentUser) throw new Error("Already signed in");
+
+    // Recheck the session visible in this tab when Firebase applies the exchange.
+    const unsubscribe = beforeAuthStateChanged(auth, (next) => {
+      if (next && (auth.currentUser || next.uid !== uid)) {
+        throw new Error("Account changed during sign-in");
+      }
+    });
+    try {
+      await signInWithCustomToken(auth, customToken);
+    } finally {
+      unsubscribe();
+    }
   }
 
   async signOut(): Promise<void> {

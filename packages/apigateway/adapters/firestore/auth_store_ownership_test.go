@@ -18,6 +18,7 @@ import (
 	"cloud.google.com/go/firestore/apiv1/firestorepb"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
+	"github.com/andy-esch/desirelines/packages/shared/allowlist"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
@@ -37,7 +38,15 @@ func seedOwner(t *testing.T, store *AuthStore, uid, subject string) activityconn
 	if uid == subject {
 		owner.Provenance, owner.BootstrapID = activityconnection.LegacyUID, "test"
 	}
-	if err := writeFixture(context.Background(), store.client, map[string]any{"allowlist/" + uid: map[string]any{}, "provider_accounts/strava:" + subject: owner, "users/" + uid + "/connections/strava": owner}, nil); err != nil {
+	docs := map[string]any{
+		"allowlist/" + uid:                     map[string]any{},
+		"provider_accounts/strava:" + subject:  owner,
+		"users/" + uid + "/connections/strava": owner,
+	}
+	if owner.Provenance != activityconnection.LegacyUID {
+		docs["users/"+uid] = map[string]any{"state": "active", "bridge_retired_at": nil}
+	}
+	if err := writeFixture(context.Background(), store.client, docs, nil); err != nil {
 		t.Fatal(err)
 	}
 	return owner
@@ -105,6 +114,20 @@ func TestAuthStoreUsesResolvedUID(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAuthStoreRejectsCustomLoginWithoutBridge(t *testing.T) {
+	store := newTestAuthStore(t)
+	owner := seedOwner(t, store, "independent-owner", "123")
+	if _, err := store.client.Doc("users/"+owner.UID).Set(context.Background(), map[string]any{"state": "active"}); err != nil {
+		t.Fatal(err)
+	}
+	tokens, profile := grant(t, owner.Subject)
+	err := store.WriteAuthData(context.Background(), credentialOwner(&owner), tokens, profile)
+	if !errors.Is(err, activityconnection.ErrAdmissionDenied) {
+		t.Fatalf("write error = %v, want denied", err)
+	}
+	assertNoCredentials(t, store, owner.UID)
 }
 
 func TestAuthStoreRejectsUnusableOwnership(t *testing.T) {
@@ -211,7 +234,7 @@ func abortFirstCommit(t *testing.T, change func(context.Context) error) (*AuthSt
 }
 
 func TestAuthStoreRetryRevalidatesOrigin(t *testing.T) {
-	for _, change := range []string{"reassigned", "admission removed", "deleted"} {
+	for _, change := range []string{"reassigned", "admission removed", "bridge retired", "deleted"} {
 		t.Run(change, func(t *testing.T) {
 			base := newTestAuthStore(t)
 			owner := seedOwner(t, base, "original-app-uid", "123")
@@ -229,6 +252,8 @@ func TestAuthStoreRetryRevalidatesOrigin(t *testing.T) {
 					sets["allowlist/"+moved.UID] = map[string]any{}
 				case "admission removed":
 					deletes = []string{"allowlist/" + owner.UID}
+				case "bridge retired":
+					sets["users/"+owner.UID] = map[string]any{"state": "active", "bridge_retired_at": time.Now()}
 				case "deleted":
 					deletes = []string{"allowlist/" + owner.UID, "provider_accounts/strava:" + owner.Subject, "users/" + owner.UID + "/connections/strava", "users/" + owner.UID + "/private/profile", "users/" + owner.UID + "/private/strava_tokens"}
 				}
@@ -239,6 +264,8 @@ func TestAuthStoreRetryRevalidatesOrigin(t *testing.T) {
 			switch change {
 			case "admission removed":
 				want = activityconnection.ErrAdmissionDenied
+			case "bridge retired":
+				want = auth.ErrSignInRetired
 			case "deleted":
 				want = activityconnection.ErrNotFound
 			}
@@ -281,4 +308,49 @@ func TestAuthStoreRetryPreservesCreatedAtWithoutMutatingInput(t *testing.T) {
 	if !stored.CreatedAt.Equal(firstLogin) {
 		t.Fatalf("CreatedAt = %v, want %v", stored.CreatedAt, firstLogin)
 	}
+}
+
+func TestSessionAdmissionReadsAccountAndAllowlist(t *testing.T) {
+	store := newTestAuthStore(t)
+	ctx := context.Background()
+	_, uid := newAthleteID()
+	owner := seedOwner(t, store, uid, uid)
+	legacy := auth.Session{UID: owner.UID, Provider: "custom"}
+	email := auth.Session{UID: owner.UID, Provider: "password", Email: "owner@example.test", EmailVerified: true}
+	check := func(session auth.Session, want bool) {
+		t.Helper()
+		if got, err := store.IsAllowed(ctx, session); err != nil || got != want {
+			t.Fatalf("allowed = %v, err = %v, want %v", got, err, want)
+		}
+	}
+	check(legacy, true)
+	check(email, false)
+	connection := "users/" + owner.UID + "/connections/strava"
+	setField(t, store, connection, "subject", "another")
+	check(legacy, false)
+	setField(t, store, connection, "subject", owner.Subject)
+	cache := allowlist.NewCachingChecker(store, 40*time.Millisecond, 0)
+	if allowed, err := cache.IsAllowed(ctx, legacy); err != nil || !allowed {
+		t.Fatalf("warm legacy session: allowed = %v, err = %v", allowed, err)
+	}
+	if err := writeFixture(ctx, store.client, map[string]any{
+		"users/" + owner.UID: map[string]any{"state": "active", "bridge_retired_at": time.Now(), "sign_in_email": email.Email},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		allowed, err := cache.IsAllowed(ctx, legacy)
+		if !allowed && errors.Is(err, auth.ErrSignInRetired) {
+			break
+		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("retired session: allowed = %v, err = %v", allowed, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	check(email, true)
+	deleteDoc(t, store, "allowlist/"+owner.UID)
+	check(email, false)
+	check(auth.Session{UID: "invalid/uid", Provider: "custom"}, false)
 }

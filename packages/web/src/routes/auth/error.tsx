@@ -12,6 +12,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   exchange_failed: "Couldn't connect to Strava. Please try again later.",
   insufficient_scope:
     "Desirelines needs permission to read your activities. Please try again and grant access.",
+  sign_in_moved: "This account now uses email sign-in.",
   not_invited: "Your Strava account hasn't been invited yet.",
   server_error: "Something went wrong on our end. Please try again later.",
   missing_token: "Sign-in incomplete. Please try again.",

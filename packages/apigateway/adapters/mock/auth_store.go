@@ -28,6 +28,11 @@ func NewAuthStore(logger *slog.Logger) *AuthStore {
 	return &AuthStore{logger: logger}
 }
 
+// IsAllowed accepts only the local emulator's custom sign-in.
+func (s *AuthStore) IsAllowed(_ context.Context, session auth.Session) (bool, error) {
+	return session.Provider == "custom", nil
+}
+
 // WriteAuthData logs the write and discards it (no Firestore in local dev).
 func (s *AuthStore) WriteAuthData(_ context.Context, owner auth.CredentialOwner, _ *stravatoken.Data, _ *auth.AthleteProfile) error {
 	s.logger.Debug("Mock auth store: discarding token write", "uid", owner.UID, "subject", owner.Subject)

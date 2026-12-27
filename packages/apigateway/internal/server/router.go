@@ -31,7 +31,7 @@ type RouterConfig struct {
 	// service-to-service OIDC. It may be nil only in local development/tests.
 	ReadinessMiddleware AuthMiddleware
 	RateLimiter         *ratelimit.Limiter // per-IP fallback for public/unauthenticated routes
-	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter on /auth/*
+	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state and callback
 	UserRateLimiter     *ratelimit.Limiter // per-UID limiter on authenticated non-tile routes
 	TileRateLimiter     *ratelimit.Limiter // higher-burst per-UID limiter on the MVT tile route
 	HTTPMetrics         gcplog.RequestMetrics
@@ -50,7 +50,7 @@ type PublicRoutes struct {
 	Health            http.HandlerFunc
 	Ready             http.HandlerFunc
 	SportConfig       http.HandlerFunc
-	AuthInitiate      http.HandlerFunc // GET /auth/strava (canonical-host redirect)
+	AuthInitiate      http.HandlerFunc // GET /auth/strava (canonical redirects)
 	AuthInitiateStart http.HandlerFunc // GET /auth/strava/start (state minting)
 	AuthCallback      http.HandlerFunc // GET /auth/callback
 }
@@ -162,17 +162,16 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 		r.Get("/ready", public.Ready)
 	}
 
-	// Auth routes get a stricter per-IP rate limiter on top of the global one.
-	// This is defense-in-depth on the most expensive-per-call endpoints in the
-	// API (Strava API + Firestore + Firebase custom-token mint).
+	// Keep the two canonical redirects under the global limiter. Charging
+	// both to the OAuth bucket would exhaust it on an immediate retry.
 	r.Route("/auth", func(r chi.Router) {
 		// OAuth redirects carry state and, on completion, a custom token in the
 		// URL fragment. Prevent browsers/intermediaries caching any flow response.
 		r.Use(NoCacheHeaders)
-		if cfg.AuthRateLimiter != nil {
-			r.Use(cfg.AuthRateLimiter.Middleware)
-		}
 		r.Get("/strava", public.AuthInitiate)
+		if cfg.AuthRateLimiter != nil {
+			r = r.With(cfg.AuthRateLimiter.Middleware)
+		}
 		r.Get("/strava/start", public.AuthInitiateStart)
 		r.Get("/callback", public.AuthCallback)
 	})

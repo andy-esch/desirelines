@@ -14,7 +14,7 @@ import (
 
 func ownershipCallback(t *testing.T, h *Handler) *httptest.ResponseRecorder {
 	t.Helper()
-	state, err := generateState(h.stateSecret)
+	state, err := generateState(h.stateSecret, testIntent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +45,9 @@ func TestCallbackUsesResolvedUIDAcrossAllAccountOperations(t *testing.T) {
 			w := ownershipCallback(t, h)
 			if !strings.Contains(w.Header().Get("Location"), "/auth/complete#token=custom-token") {
 				t.Fatalf("callback redirected to %q", w.Header().Get("Location"))
+			}
+			if firebase.intent != testIntent {
+				t.Fatal("custom token did not carry the browser intent")
 			}
 			if connections.calledWith != "12345" || tokens.owner.Subject != "12345" {
 				t.Fatal("provider subject was replaced with an app UID")
@@ -77,6 +80,7 @@ func TestCallbackOwnershipFailuresDoNotMintFirebaseTokens(t *testing.T) {
 		{"inactive record", nil, nil, &inactive, "server_error"},
 		{"deleted before write", nil, activityconnection.ErrNotFound, nil, "not_invited"},
 		{"revoked before write", nil, activityconnection.ErrAdmissionDenied, nil, "not_invited"},
+		{"retired before write", nil, ErrSignInRetired, nil, "sign_in_moved"},
 		{"reassigned before write", nil, activityconnection.ErrConflict, nil, "server_error"},
 		{"write backend failure", nil, errors.New("unavailable"), nil, "server_error"},
 	}

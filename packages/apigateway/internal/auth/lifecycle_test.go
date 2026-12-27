@@ -70,7 +70,7 @@ func (m mapAllowlist) IsAllowed(_ context.Context, uid string) (bool, error) {
 
 type uidEchoFirebase struct{}
 
-func (uidEchoFirebase) CustomToken(_ context.Context, uid string) (string, error) {
+func (uidEchoFirebase) CustomTokenWithClaims(_ context.Context, uid string, _ map[string]any) (string, error) {
 	return "custom-tok-for-" + uid, nil
 }
 
@@ -98,7 +98,7 @@ func newLifecycleHandler(t *testing.T, strava StravaOAuthClient, resolver Connec
 func startOAuthState(t *testing.T, h *Handler) (state string, cookie *http.Cookie) {
 	t.Helper()
 	w := httptest.NewRecorder()
-	h.HandleInitiateStart(w, httptest.NewRequest(http.MethodGet, "/auth/strava/start", nil))
+	h.HandleInitiateStart(w, httptest.NewRequest(http.MethodGet, "/auth/strava/start?intent="+testIntent, nil))
 	if w.Code != http.StatusFound {
 		t.Fatalf("HandleInitiateStart status = %d, want 302", w.Code)
 	}

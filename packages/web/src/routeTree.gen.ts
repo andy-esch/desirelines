@@ -21,6 +21,7 @@ import { Route as SportIndexRouteImport } from "./routes/$sport.index";
 import { Route as SportYearRouteImport } from "./routes/$sport.$year";
 import { Route as AuthCompleteRouteImport } from "./routes/auth/complete";
 import { Route as AuthErrorRouteImport } from "./routes/auth/error";
+import { Route as AuthStartRouteImport } from "./routes/auth/start";
 import { Route as DemoIndexRouteImport } from "./routes/demo/index";
 import { Route as DemoSportRouteImport } from "./routes/demo/$sport";
 import { Route as DevThemesRouteImport } from "./routes/dev/themes";
@@ -87,6 +88,11 @@ const AuthErrorRoute = AuthErrorRouteImport.update({
   path: "/auth/error",
   getParentRoute: () => rootRouteImport,
 } as any);
+const AuthStartRoute = AuthStartRouteImport.update({
+  id: "/auth/start",
+  path: "/auth/start",
+  getParentRoute: () => rootRouteImport,
+} as any);
 const DemoIndexRoute = DemoIndexRouteImport.update({
   id: "/demo/",
   path: "/demo/",
@@ -125,6 +131,7 @@ export interface FileRoutesByFullPath {
   "/$sport/$year": typeof SportYearRoute;
   "/auth/complete": typeof AuthCompleteRoute;
   "/auth/error": typeof AuthErrorRoute;
+  "/auth/start": typeof AuthStartRoute;
   "/demo/$sport": typeof DemoSportRouteWithChildren;
   "/dev/themes": typeof DevThemesRoute;
   "/$sport/": typeof SportIndexRoute;
@@ -143,6 +150,7 @@ export interface FileRoutesByTo {
   "/$sport/$year": typeof SportYearRoute;
   "/auth/complete": typeof AuthCompleteRoute;
   "/auth/error": typeof AuthErrorRoute;
+  "/auth/start": typeof AuthStartRoute;
   "/dev/themes": typeof DevThemesRoute;
   "/$sport": typeof SportIndexRoute;
   "/demo": typeof DemoIndexRoute;
@@ -162,6 +170,7 @@ export interface FileRoutesById {
   "/$sport/$year": typeof SportYearRoute;
   "/auth/complete": typeof AuthCompleteRoute;
   "/auth/error": typeof AuthErrorRoute;
+  "/auth/start": typeof AuthStartRoute;
   "/demo/$sport": typeof DemoSportRouteWithChildren;
   "/dev/themes": typeof DevThemesRoute;
   "/$sport/": typeof SportIndexRoute;
@@ -183,6 +192,7 @@ export interface FileRouteTypes {
     | "/$sport/$year"
     | "/auth/complete"
     | "/auth/error"
+    | "/auth/start"
     | "/demo/$sport"
     | "/dev/themes"
     | "/$sport/"
@@ -201,6 +211,7 @@ export interface FileRouteTypes {
     | "/$sport/$year"
     | "/auth/complete"
     | "/auth/error"
+    | "/auth/start"
     | "/dev/themes"
     | "/$sport"
     | "/demo"
@@ -219,6 +230,7 @@ export interface FileRouteTypes {
     | "/$sport/$year"
     | "/auth/complete"
     | "/auth/error"
+    | "/auth/start"
     | "/demo/$sport"
     | "/dev/themes"
     | "/$sport/"
@@ -238,6 +250,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute;
   AuthCompleteRoute: typeof AuthCompleteRoute;
   AuthErrorRoute: typeof AuthErrorRoute;
+  AuthStartRoute: typeof AuthStartRoute;
   DemoSportRoute: typeof DemoSportRouteWithChildren;
   DevThemesRoute: typeof DevThemesRoute;
   DemoIndexRoute: typeof DemoIndexRoute;
@@ -329,6 +342,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof AuthErrorRouteImport;
       parentRoute: typeof rootRouteImport;
     };
+    "/auth/start": {
+      id: "/auth/start";
+      path: "/auth/start";
+      fullPath: "/auth/start";
+      preLoaderRoute: typeof AuthStartRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
     "/demo/": {
       id: "/demo/";
       path: "/demo";
@@ -404,6 +424,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   AuthCompleteRoute: AuthCompleteRoute,
   AuthErrorRoute: AuthErrorRoute,
+  AuthStartRoute: AuthStartRoute,
   DemoSportRoute: DemoSportRouteWithChildren,
   DevThemesRoute: DevThemesRoute,
   DemoIndexRoute: DemoIndexRoute,

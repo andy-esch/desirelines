@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	appauth "github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
 	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
 	"github.com/andy-esch/desirelines/packages/shared/allowlist"
 )
@@ -22,7 +23,8 @@ type controllableAllowlist struct {
 	failErr error
 }
 
-func (c *controllableAllowlist) IsAllowed(_ context.Context, uid string) (bool, error) {
+func (c *controllableAllowlist) IsAllowed(_ context.Context, session appauth.Session) (bool, error) {
+	uid := session.UID
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.failErr != nil {
@@ -70,7 +72,7 @@ func TestIdentityLifecycle_MultiInstanceAllowlistCacheAndFailClosed(t *testing.T
 	}
 	logger := slog.New(slog.DiscardHandler)
 
-	newInstance := func() (http.Handler, *allowlist.CachingChecker) {
+	newInstance := func() (http.Handler, *allowlist.CachingChecker[appauth.Session]) {
 		cc := allowlist.NewCachingChecker(backend, cacheTTL, 0)
 		mw, err := middleware.NewAuthMiddleware(verifier, cc, logger, nil, nil, nil)
 		if err != nil {
@@ -95,7 +97,7 @@ func TestIdentityLifecycle_MultiInstanceAllowlistCacheAndFailClosed(t *testing.T
 	// Remove user A: instance 1 explicit Invalidate flips to 403 immediately,
 	// while instance 2 converges to 403 after the bounded positive TTL.
 	backend.setAllowed(bolaUserA, false)
-	cache1.Invalidate(bolaUserA)
+	cache1.Invalidate(appauth.Session{UID: bolaUserA, Provider: "custom"})
 	if w := serveAuthed(inst1, "/v1/activities/2024/metadata", "token-a"); w.Code != http.StatusForbidden {
 		t.Errorf("inst1 after Invalidate: status=%d, want 403", w.Code)
 	}
@@ -125,7 +127,7 @@ func TestIdentityLifecycle_MultiInstanceAllowlistCacheAndFailClosed(t *testing.T
 	}
 
 	// Backend failure on cache miss must fail closed (503) and must not cache the error.
-	cache1.Invalidate(bolaUserA)
+	cache1.Invalidate(appauth.Session{UID: bolaUserA, Provider: "custom"})
 	backend.setErr(errors.New("firestore unavailable"))
 	wFail := serveAuthed(inst1, "/v1/activities/2024/metadata", "token-a")
 	if wFail.Code != http.StatusServiceUnavailable || !strings.Contains(wFail.Body.String(), "AUTHORIZATION_UNAVAILABLE") {

@@ -2,10 +2,14 @@ package auth
 
 import (
 	"context"
+	"errors"
 
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
 )
+
+// ErrSignInRetired signals that the provider grant no longer authorizes login.
+var ErrSignInRetired = errors.New("strava sign-in retired")
 
 // StravaOAuthClient exchanges an authorization code for tokens.
 type StravaOAuthClient interface {
@@ -34,5 +38,5 @@ type TokenStore interface {
 // updates so that provider profile data cannot reach the Auth user record.
 // firebase.google.com/go/v4/auth.Client satisfies this interface directly.
 type FirebaseAuthClient interface {
-	CustomToken(ctx context.Context, uid string) (string, error)
+	CustomTokenWithClaims(ctx context.Context, uid string, claims map[string]any) (string, error)
 }

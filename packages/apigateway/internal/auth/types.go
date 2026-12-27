@@ -26,7 +26,7 @@ type StravaAthlete struct {
 }
 
 // AthleteProfile is the Firestore document schema for the user profile.
-// Stored at users/{athleteID}/private/profile.
+// Stored at users/{uid}/private/profile.
 type AthleteProfile struct {
 	StravaAthleteID int64     `firestore:"strava_athlete_id"`
 	FirstName       string    `firestore:"first_name"`

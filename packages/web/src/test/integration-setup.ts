@@ -10,7 +10,7 @@
 
 import "@testing-library/jest-dom/vitest";
 import { initializeApp, getApps, deleteApp } from "firebase/app";
-import { getAuth, connectAuthEmulator } from "firebase/auth";
+import { getAuth, connectAuthEmulator, signInWithCustomToken, type Auth } from "firebase/auth";
 import { getFirestore, connectFirestoreEmulator } from "firebase/firestore";
 import { afterAll, beforeAll } from "vitest";
 
@@ -29,13 +29,40 @@ const EMULATOR_PORTS = {
 const fixtureDocumentUrl = (path: string) =>
   `http://127.0.0.1:${EMULATOR_PORTS.firestore}/v1/projects/${EMULATOR_CONFIG.projectId}/databases/(default)/documents/${path}`;
 
-export async function seedFirestoreFixture(path: string) {
+export async function seedFirestoreFixture(
+  path: string,
+  fields: Record<
+    string,
+    | { stringValue: string }
+    | { nullValue: null }
+    | { integerValue: string }
+    | { arrayValue: { values: [] } }
+  > = { marker: { stringValue: "rules-canary" } }
+) {
   const response = await fetch(fixtureDocumentUrl(path), {
     method: "PATCH",
     headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
-    body: JSON.stringify({ fields: { marker: { stringValue: "rules-canary" } } }),
+    body: JSON.stringify({ fields }),
   });
   if (!response.ok) throw new Error(`Firestore fixture seeding failed: ${response.status}`);
+}
+
+// The Auth emulator accepts a JSON custom token. Never send this fixture to a real project.
+export async function signInLegacyFixture(auth: Auth) {
+  const uid = String(crypto.getRandomValues(new Uint32Array(1))[0]! + 1);
+  await signInWithCustomToken(auth, JSON.stringify({ uid }));
+  await seedFirestoreFixture(`allowlist/${uid}`);
+  await seedFirestoreFixture(`users/${uid}/connections/strava`, {
+    uid: { stringValue: uid },
+    subject: { stringValue: uid },
+    provider: { stringValue: "strava" },
+    schema_version: { integerValue: "1" },
+    scopes: { arrayValue: { values: [] } },
+    bootstrap_id: { stringValue: "test-bootstrap" },
+    status: { stringValue: "active" },
+    provenance: { stringValue: "legacy_uid" },
+  });
+  return uid;
 }
 
 export async function deleteFirestoreFixture(path: string) {

@@ -3,10 +3,37 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    function acceptsAccountSession(userId) {
+      let token = request.auth.token;
+      let account = get(/databases/$(database)/documents/users/$(userId)).data;
+      return account.get('state', '') == 'active' && (
+        (token.firebase.sign_in_provider == 'custom'
+          && 'bridge_retired_at' in account && account.bridge_retired_at == null
+          && account.get('sign_in_email', null) == null)
+        || (token.firebase.sign_in_provider == 'password'
+          && token.get('email_verified', false) == true
+          && token.get('email', '') != ''
+          && token.email == account.get('sign_in_email', null)));
+    }
+
+    // A legacy parent can be absent even when its connection subdocument exists.
+    function hasLegacyConnection(userId) {
+      let path = /databases/$(database)/documents/users/$(userId)/connections/strava;
+      let connection = exists(path) ? get(path).data : {};
+      return connection.get('provenance', '') == 'legacy_uid'
+             && connection.get('status', '') == 'active'
+             && connection.get('uid', '') == userId
+             && connection.get('subject', '') == userId;
+    }
+
     function isAdmittedOwner(userId) {
       return request.auth != null
              && request.auth.uid == userId
-             && exists(/databases/$(database)/documents/allowlist/$(userId));
+             && exists(/databases/$(database)/documents/allowlist/$(userId))
+             && (exists(/databases/$(database)/documents/users/$(userId))
+               ? acceptsAccountSession(userId)
+               : request.auth.token.firebase.sign_in_provider == 'custom'
+                 && hasLegacyConnection(userId));
     }
 
     // App admission is backend-only and keyed by the Firebase UID.

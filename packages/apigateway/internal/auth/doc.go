@@ -2,7 +2,8 @@
 //
 // # Endpoints
 //
-//   - GET /auth/strava   — Initiates OAuth by redirecting to Strava's authorize page
+//   - GET /auth/strava   — Canonicalizes the frontend and forwards the tab intent
+//   - GET /auth/strava/start — Issues browser-bound state and redirects to Strava
 //   - GET /auth/callback  — Handles the OAuth callback from Strava
 //
 // These endpoints are public (no auth middleware) because they are part of the
@@ -13,12 +14,12 @@
 //
 // The flow follows the standard OAuth2 authorization code grant:
 //
-//  1. User visits /auth/strava → redirect to Strava with CSRF state token
+//  1. The canonical frontend supplies the tab intent to /auth/strava
 //  2. User approves on Strava → Strava redirects to /auth/callback with code
 //  3. Callback validates state, exchanges code for Strava tokens
 //  4. Resolves the active Strava connection to an app UID and checks its admission
 //  5. Rechecks the same ownership pair/admission and writes tokens + profile atomically
-//  6. Creates a Firebase custom token for the resolved UID
+//  6. Creates a Firebase custom token for the resolved UID with the intent from signed state
 //  7. Redirects to frontend with token in URL fragment (#token=...)
 //
 // URL fragments are used for token delivery because fragments are never sent
@@ -36,6 +37,7 @@
 //   - missing_code: No authorization code in callback
 //   - exchange_failed: Strava token exchange failed or returned invalid data
 //   - not_invited: No active mapping or the app UID is not admitted
+//   - sign_in_moved: This account retired Strava sign-in
 //   - server_error: Internal error (Firestore, Firebase, etc.)
 //
 // # Architecture
@@ -46,13 +48,13 @@
 //   - [ConnectionResolver]: Resolves a Strava subject to its app UID
 //   - [TokenStore]: Revalidates ownership/admission and writes tokens/profile
 //   - [allowlist.Checker]: Checks if the app UID is admitted (shared package)
-//   - [FirebaseAuthClient]: Creates Firebase custom auth tokens and manages user profiles
+//   - [FirebaseAuthClient]: Creates Firebase custom tokens with the login intent
 //
 // All dependencies are injected via [HandlerConfig] and [NewHandler].
 // Production adapters live in adapters/strava/ and adapters/firestore/.
 //
 // # State Tokens
 //
-// CSRF protection uses signed JWTs (HMAC-SHA256) with 5-minute expiry and
+// CSRF protection uses signed JWTs (HMAC-SHA256) with 10-minute expiry and
 // random nonces. See [generateState] and [validateState] in state.go.
 package auth

@@ -9,34 +9,24 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// DefaultCacheMaxEntries bounds the cache's memory. Keys are athlete IDs, so
-// cardinality is the user count, and 10,000 leaves ample room for a multi-user
-// deployment before evicting. Sized as a ceiling against a key-explosion
-// bug (an unexpected id shape), not as a tuning knob.
+// DefaultCacheMaxEntries bounds the number of UIDs or verified sessions held per instance.
 const DefaultCacheMaxEntries = 10_000
 
-// CachingChecker decorates a Checker with a bounded TTL cache.
+// DecisionChecker evaluates a single authorization key.
+type DecisionChecker[K comparable] interface {
+	IsAllowed(context.Context, K) (bool, error)
+}
+
+// CachingChecker decorates a decision checker with a bounded TTL cache.
 //
-// Intended for callers that check the same athlete repeatedly on a latency-
-// sensitive path — the dispatcher hits the allowlist on every inbound webhook,
-// where the Firestore round-trip is ~45ms of serial time before Strava can even
-// be called.
+// The dispatcher checks a UID on each webhook. The gateway checks a verified
+// session on each authenticated request.
 //
-// NOT a blanket win. Callers choose a TTL based on their revocation contract:
-// the dispatcher uses a longer cache with explicit deauth invalidation, while
-// the apigateway uses a short cache because every authenticated request (and a
-// burst of map tiles) re-checks the same stable positive decision.
-//
-// Only positive decisions are cached; negatives and errors never are (see IsAllowed).
-//
-// Errors from the inner Checker are returned VERBATIM, never wrapped. The Checker
-// contract makes callers branch on them (fail-closed → 500 → Strava retries), and
-// FirestoreChecker already wraps with real context ("firestore get allowlist/%s").
-// A "cached checker:" layer would add no information and would sit in the middle
-// of every allowlist error message.
-type CachingChecker struct {
-	inner Checker
-	cache *ttlcache.Cache[string, bool]
+// Only positive decisions are cached. The dispatcher invalidates a UID on
+// deauthorization. The gateway relies on a short TTL across instances.
+type CachingChecker[K comparable] struct {
+	inner DecisionChecker[K]
+	cache *ttlcache.Cache[K, bool]
 }
 
 // Invalidator is optionally implemented by a Checker that caches decisions. A
@@ -50,8 +40,8 @@ type Invalidator interface {
 
 // Compile-time checks.
 var (
-	_ Checker     = (*CachingChecker)(nil)
-	_ Invalidator = (*CachingChecker)(nil)
+	_ Checker     = (*CachingChecker[string])(nil)
+	_ Invalidator = (*CachingChecker[string])(nil)
 )
 
 // NewCachingChecker wraps inner with a TTL cache.
@@ -61,41 +51,29 @@ var (
 // unset-default belongs to the caller's config layer, which alone can distinguish
 // "unset" from an explicit "0" (disable). maxEntries <= 0 still takes the package
 // default (a memory cap, not a behavior toggle).
-func NewCachingChecker(inner Checker, ttl time.Duration, maxEntries int) *CachingChecker {
+func NewCachingChecker[K comparable](inner DecisionChecker[K], ttl time.Duration, maxEntries int) *CachingChecker[K] {
 	if maxEntries <= 0 {
 		maxEntries = DefaultCacheMaxEntries
 	}
-	return &CachingChecker{
+	return &CachingChecker[K]{
 		inner: inner,
-		cache: ttlcache.New[string, bool](ttlcache.Config{TTL: ttl, MaxEntries: maxEntries}),
+		cache: ttlcache.New[K, bool](ttlcache.Config{TTL: ttl, MaxEntries: maxEntries}),
 	}
 }
 
 // IsAllowed returns a cached allow when fresh, otherwise delegates.
 //
-// Only POSITIVE decisions are cached. This is deliberate, and it is what keeps
-// the cache safe:
-//
-//   - "allowed" is the hot, stable fact — it's the single user on every webhook,
-//     and it changes only on deauth, which the dispatcher invalidates explicitly.
-//   - A cached "not allowed" would be a data-loss hazard: the handler 200-acks a
-//     rejected event (no Strava retry, stray is un-alerted), so a stale false
-//     silently drops a just-re-authorized athlete's activity for up to a TTL, with
-//     no signal. Re-auth is an apigateway write this cache can't see, so there's no
-//     clean invalidation for it — the right answer is to not cache the negative and
-//     fail fresh. Strays are rare (cross-env / post-deauth grants), so the Firestore
-//     read they now always pay is not on any hot path.
-//
-// Errors are never cached either: a fail-closed error becomes a 500 → Strava
-// retries, and a cached error would poison every retry in the window.
+// Always retry denials and errors. A cached denial could silently drop a
+// webhook for a newly reauthorized athlete or block a newly admitted session.
+// Preserve backend errors so callers can distinguish denial from unavailability.
 //
 // Stamps desirelines.cache.hit on the active span so a hit is visible in the
 // trace both as "span present, no Firestore child" and as an explicit
 // attribute, so the optimization can't silently become a blind spot.
-func (c *CachingChecker) IsAllowed(ctx context.Context, athleteID string) (bool, error) {
+func (c *CachingChecker[K]) IsAllowed(ctx context.Context, key K) (bool, error) {
 	span := trace.SpanFromContext(ctx)
 
-	if _, ok := c.cache.Get(athleteID); ok {
+	if _, ok := c.cache.Get(key); ok {
 		// Only "allowed" is ever stored, so a hit is unconditionally true.
 		stampCacheHit(span, true)
 		return true, nil
@@ -106,7 +84,7 @@ func (c *CachingChecker) IsAllowed(ctx context.Context, athleteID string) (bool,
 	// reinstall allowed=true for a full TTL after the revoke.
 	gen := c.cache.Generation()
 
-	allowed, err := c.inner.IsAllowed(ctx, athleteID)
+	allowed, err := c.inner.IsAllowed(ctx, key)
 	stampCacheHit(span, false)
 	if err != nil {
 		//nolint:wrapcheck // Transparent decorator — see the note on the type.
@@ -114,7 +92,7 @@ func (c *CachingChecker) IsAllowed(ctx context.Context, athleteID string) (bool,
 	}
 
 	if allowed {
-		c.cache.PutIfUnchanged(athleteID, true, gen)
+		c.cache.PutIfUnchanged(key, true, gen)
 	}
 	return allowed, nil
 }
@@ -128,7 +106,7 @@ func stampCacheHit(span trace.Span, hit bool) {
 	)
 }
 
-// Invalidate drops the cached decision for athleteID, so the next IsAllowed
+// Invalidate drops the cached decision for key, so the next IsAllowed
 // re-reads Firestore.
 //
 // This IS wired: the dispatcher calls it when it processes a deauth (which is
@@ -138,6 +116,6 @@ func stampCacheHit(span trace.Span, hit bool) {
 // webhook_owner_check_orphan alert — turning the deliberately-quiet stray path
 // loud for up to a full TTL. Invalidating here keeps the false-orphan window at
 // the inherent Firestore-propagation latency, cache or no cache.
-func (c *CachingChecker) Invalidate(athleteID string) {
-	c.cache.Invalidate(athleteID)
+func (c *CachingChecker[K]) Invalidate(key K) {
+	c.cache.Invalidate(key)
 }

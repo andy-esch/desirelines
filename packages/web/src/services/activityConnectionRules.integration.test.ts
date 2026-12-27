@@ -1,7 +1,15 @@
 /** Credential and registry rules are exercised through the real client SDK. */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeApp, deleteApp } from "firebase/app";
-import { connectAuthEmulator, getAuth, signInAnonymously, signOut } from "firebase/auth";
+import {
+  connectAuthEmulator,
+  createUserWithEmailAndPassword,
+  getAuth,
+  sendSignInLinkToEmail,
+  signInAnonymously,
+  signInWithEmailLink,
+  signOut,
+} from "firebase/auth";
 import {
   connectFirestoreEmulator,
   deleteDoc,
@@ -15,6 +23,7 @@ import {
 import {
   deleteFirestoreFixture,
   seedFirestoreFixture,
+  signInLegacyFixture,
   testAuth,
   testDb,
 } from "../test/integration-setup";
@@ -27,11 +36,9 @@ connectFirestoreEmulator(db, "127.0.0.1", 8080);
 let uid: string;
 
 beforeAll(async () => {
-  uid = (await signInAnonymously(auth)).user.uid;
-  await seedFirestoreFixture(`allowlist/${uid}`);
+  uid = await signInLegacyFixture(auth);
   await seedFirestoreFixture(`users/${uid}/private/strava_tokens`);
   await seedFirestoreFixture(`users/${uid}/private/profile`);
-  await seedFirestoreFixture(`users/${uid}/connections/strava`);
   await seedFirestoreFixture("provider_accounts/strava:123");
 });
 afterAll(async () => {
@@ -62,47 +69,169 @@ describe("direct Firestore admission", () => {
     }
   });
 
-  it("blocks new config snapshots on an open listener after admission is removed", async () => {
-    const admittedUid = (await signInAnonymously(testAuth)).user.uid;
-    const admission = `allowlist/${admittedUid}`;
-    const config = doc(testDb, `users/${admittedUid}/config/v1`);
-    const update = vi.fn();
-    const error = vi.fn();
-
-    await seedFirestoreFixture(admission);
-    await setDoc(config, { schemaVersion: 1, userId: admittedUid, lastUpdated: "2026-11-30" });
-    const stop = onSnapshot(
-      config,
-      { includeMetadataChanges: true },
-      (snapshot) => {
-        if (!snapshot.metadata.fromCache) update(snapshot.data());
-      },
-      error
-    );
+  it("requires an active matching legacy connection when the parent is absent", async () => {
+    const legacy = await signInLegacyFixture(testAuth);
+    const root = `users/${legacy}`;
+    const profile = doc(testDb, `${root}/private/profile`);
     try {
-      await vi.waitFor(() =>
-        expect(update).toHaveBeenCalledWith(
-          expect.objectContaining({
-            userId: admittedUid,
-          })
-        )
-      );
-      await deleteFirestoreFixture(admission);
-      // This emulator reevaluates the open listener on a watched document update.
-      await seedFirestoreFixture(config.path);
-      await vi.waitFor(
-        () =>
-          expect(error).toHaveBeenCalledWith(
-            expect.objectContaining({ code: "permission-denied" })
-          ),
-        { timeout: 5000 }
-      );
-      await expect(getDocFromServer(config)).rejects.toMatchObject({ code: "permission-denied" });
+      await expect(getDocFromServer(profile)).resolves.toBeDefined();
+      await seedFirestoreFixture(`${root}/connections/strava`, {
+        uid: { stringValue: legacy },
+        subject: { stringValue: "different-owner" },
+        status: { stringValue: "active" },
+        provenance: { stringValue: "legacy_uid" },
+      });
+      await expect(getDocFromServer(profile)).rejects.toMatchObject({ code: "permission-denied" });
+      await deleteFirestoreFixture(`${root}/connections/strava`);
+      await expect(getDocFromServer(profile)).rejects.toMatchObject({ code: "permission-denied" });
     } finally {
-      stop();
       await signOut(testAuth);
     }
   });
+
+  it("requires an explicit bridge for custom sessions on a seeded account", async () => {
+    const uid = await signInLegacyFixture(testAuth);
+    const root = `users/${uid}`;
+    const profile = doc(testDb, `${root}/private/profile`);
+    try {
+      await deleteFirestoreFixture(`${root}/connections/strava`);
+      await seedFirestoreFixture(root, { state: { stringValue: "active" } });
+      await expect(getDocFromServer(profile)).rejects.toMatchObject({ code: "permission-denied" });
+      await seedFirestoreFixture(root, {
+        state: { stringValue: "active" },
+        bridge_retired_at: { nullValue: null },
+      });
+      await expect(getDocFromServer(profile)).resolves.toBeDefined();
+    } finally {
+      await signOut(testAuth);
+    }
+  });
+
+  it("denies anonymous sessions even on an allowlisted UID", async () => {
+    const { user } = await signInAnonymously(testAuth);
+    await seedFirestoreFixture(`allowlist/${user.uid}`);
+    await seedFirestoreFixture(`users/${user.uid}`, { state: { stringValue: "active" } });
+    await expect(
+      getDocFromServer(doc(testDb, `users/${user.uid}/config/v1`))
+    ).rejects.toMatchObject({
+      code: "permission-denied",
+    });
+    await signOut(testAuth);
+  });
+
+  it("denies an unverified password session even when the address matches", async () => {
+    const email = `${crypto.randomUUID()}@example.test`;
+    const { user } = await createUserWithEmailAndPassword(testAuth, email, crypto.randomUUID());
+    try {
+      await seedFirestoreFixture(`allowlist/${user.uid}`);
+      await seedFirestoreFixture(`users/${user.uid}`, {
+        state: { stringValue: "active" },
+        sign_in_email: { stringValue: email },
+      });
+      await expect(
+        getDocFromServer(doc(testDb, `users/${user.uid}/config/v1`))
+      ).rejects.toMatchObject({
+        code: "permission-denied",
+      });
+    } finally {
+      await signOut(testAuth);
+    }
+  });
+
+  it("requires a verified email, matching account and admission for an email-link session", async () => {
+    const email = `${crypto.randomUUID()}@example.test`;
+    await sendSignInLinkToEmail(testAuth, email, {
+      url: "http://localhost/auth/email",
+      handleCodeInApp: true,
+    });
+    const response = await fetch(
+      "http://127.0.0.1:9099/emulator/v1/projects/demo-test-project/oobCodes"
+    );
+    const { oobCodes }: { oobCodes: { email: string; oobLink: string }[] } = await response.json();
+    const link = oobCodes.find((code) => code.email === email);
+    if (!link) throw new Error("No emulator sign-in link");
+    const { user } = await signInWithEmailLink(testAuth, email, link.oobLink);
+    const root = `users/${user.uid}`;
+    const profile = doc(testDb, `${root}/private/profile`);
+    const denied = () =>
+      expect(getDocFromServer(profile)).rejects.toMatchObject({ code: "permission-denied" });
+    const account = (address: string) =>
+      seedFirestoreFixture(root, {
+        state: { stringValue: "active" },
+        sign_in_email: { stringValue: address },
+      });
+    try {
+      await account(email);
+      await denied();
+      await seedFirestoreFixture(`allowlist/${user.uid}`);
+      await account("other@example.test");
+      await denied();
+      await account(email);
+      await expect(getDocFromServer(profile)).resolves.toBeDefined();
+      await expect(setDoc(doc(testDb, root), { state: "active" })).rejects.toMatchObject({
+        code: "permission-denied",
+      });
+      await seedFirestoreFixture(root, {
+        state: { stringValue: "deleting" },
+        sign_in_email: { stringValue: email },
+      });
+      await denied();
+    } finally {
+      await signOut(testAuth);
+    }
+  });
+
+  it.each(["admission removed", "bridge retired", "deleting"])(
+    "denies an open listener after %s",
+    async (change) => {
+      const admittedUid = await signInLegacyFixture(testAuth);
+      const admission = `allowlist/${admittedUid}`;
+      const config = doc(testDb, `users/${admittedUid}/config/v1`);
+      const update = vi.fn();
+      const error = vi.fn();
+
+      await setDoc(config, { schemaVersion: 1, userId: admittedUid, lastUpdated: "2026-11-30" });
+      const stop = onSnapshot(
+        config,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          if (!snapshot.metadata.fromCache) update(snapshot.data());
+        },
+        error
+      );
+      try {
+        await vi.waitFor(() =>
+          expect(update).toHaveBeenCalledWith(
+            expect.objectContaining({
+              userId: admittedUid,
+            })
+          )
+        );
+        if (change === "admission removed") {
+          await deleteFirestoreFixture(admission);
+        } else {
+          await seedFirestoreFixture(`users/${admittedUid}`, {
+            state: { stringValue: change === "deleting" ? "deleting" : "active" },
+            bridge_retired_at:
+              change === "deleting" ? { nullValue: null } : { stringValue: "2026-12-27" },
+          });
+        }
+        // This emulator reevaluates the open listener on a watched document update.
+        await seedFirestoreFixture(config.path);
+        await vi.waitFor(
+          () =>
+            expect(error).toHaveBeenCalledWith(
+              expect.objectContaining({ code: "permission-denied" })
+            ),
+          { timeout: 5000 }
+        );
+        await expect(getDocFromServer(config)).rejects.toMatchObject({ code: "permission-denied" });
+      } finally {
+        stop();
+        await signOut(testAuth);
+      }
+    }
+  );
 });
 
 describe("server-owned identity records", () => {
@@ -137,6 +266,7 @@ describe("server-owned identity records", () => {
     "provider_accounts/strava:123",
     "identity_migration/legacy_admissions",
     "invitations/pending",
+    "identity_migration/independent_accounts",
   ])("denies read/write at %s", async (path) => {
     await expect(getDoc(doc(db, path))).rejects.toMatchObject({ code: "permission-denied" });
     await expect(setDoc(doc(db, path), { uid })).rejects.toMatchObject({
