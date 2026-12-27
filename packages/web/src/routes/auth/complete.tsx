@@ -21,7 +21,7 @@ function AuthComplete() {
 
     if (!token) {
       discardStravaIntent();
-      void navigate({ to: "/auth/error", search: { error: "missing_token" } });
+      void navigate({ to: "/auth/error", search: { error: "missing_token" }, replace: true });
       return;
     }
 
@@ -29,10 +29,10 @@ function AuthComplete() {
       .signInWithToken(token)
       .then(() => {
         showToast("Signed in successfully");
-        void navigate({ to: "/" });
+        void navigate({ to: "/", replace: true });
       })
       .catch(() => {
-        void navigate({ to: "/auth/error", search: { error: "sign_in_failed" } });
+        void navigate({ to: "/auth/error", search: { error: "sign_in_failed" }, replace: true });
       });
 
     // No isMounted cleanup needed — navigate() and showToast() are
