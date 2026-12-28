@@ -75,6 +75,7 @@ bq query --project_id=<project> --use_legacy_sql=false \
 - `allowlist/<uid>`
 - `provider_accounts/strava:<athlete ID>`
 - `deauthorization_cleanup_pending/<uid>`
+- anything in `invitations` whose `claimed_uid` is the user ID
 
 **Firebase Authentication.** Searching for the user ID finds no user.
 
@@ -83,7 +84,7 @@ creation times, and don't delete anything that is newer than step 1.
 
 ## 3. Send the message
 
-The app doesn't store contact addresses, so use one the person gave you. If you
+The app keeps no contact address after a deletion, so use one the person gave you. If you
 don't have one, record that and leave the confirmation open for owner review.
 
 Before the first message, check that every copy really does expire within 30
