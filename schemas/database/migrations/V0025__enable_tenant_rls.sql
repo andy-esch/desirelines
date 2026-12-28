@@ -11,8 +11,9 @@
 -- SECURITY DEFINER purges and operator inventory. Rollback and verification:
 -- docs/guides/postgres-rls.md.
 --
--- Catalog-only change. All tables switch in one transaction, so a lock timeout
--- leaves every table unchanged and the migration can be retried.
+-- Catalog-only change. It needs a brief exclusive lock on every table, so it can
+-- fail with a lock timeout, or a deadlock against an in-flight activity write.
+-- All tables switch in one transaction: a failure changes nothing, so retry it.
 
 SET ROLE desirelines_ddl_grp;
 SET LOCAL lock_timeout = '5s';

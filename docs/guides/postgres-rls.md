@@ -161,8 +161,11 @@ creates an empty-data window while older revisions run without `set_config`.
 
 [V0025](../../schemas/database/migrations/V0025__enable_tenant_rls.sql) enables
 RLS on all 7 protected tables with the V0024 policies unchanged, because the
-[measured cost](#child-table-exists-trade-offs-and-performance) is within the
-latency limits.
+[measured cost](#child-table-exists-trade-offs-and-performance) meets the warm
+latency limits and adds little to cold runs.
+
+The migration can fail with a lock timeout or a deadlock if it overlaps an
+activity write or a slow read. It then changes nothing; re-run the deployment.
 
 If tiles later exceed the limit, move them into `SECURITY DEFINER` functions.
 Those bypass RLS, so they must read the tenant only from `app.current_user_id`
@@ -188,8 +191,10 @@ Before enabling RLS in either environment:
 Merging V0025 applies it to dev. Then run `verify-rls-readiness.sql` with
 `SET LOCAL app.expected_rls_stage = 'stage2'` and
 `python3 scripts/ops/bola_smoke.py --env dev`, which is the check for silently
-empty data. Promote to prod only after both pass, then repeat the readiness
-check there.
+empty data. Promote to prod only after both pass. In prod, repeat the readiness
+check, then sign in and confirm that the activity list and map still show data:
+the smoke test runs only in dev, and neither the readiness check nor the alert
+detects empty responses.
 
 ### Emergency Rollback
 
