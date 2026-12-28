@@ -223,6 +223,11 @@ def deleted_documents(cleanup: str) -> set[str]:
             activity_connection, "_disconnect_cleanup_targets", return_value=([], held)
         ),
         patch.object(activity_connection, "_deletion_targets", return_value=([], None)),
+        patch.object(
+            activity_connection,
+            "_claimed_invitations",
+            return_value=[client.document("invitations/{claimed}")],
+        ),
     ):
         if cleanup == "scoped":
             activity_connection.finalize_connection_cleanup(
@@ -421,7 +426,11 @@ class TestDeauthorizationStoreInventoryDrift:
         )
         preferences = {"users/{uid}/config/v1"}
         assert preferences < written
-        assert deleted_documents("legacy") == written | {"allowlist/{uid}"}
+        assert deleted_documents("legacy") == written | {
+            "allowlist/{uid}",
+            "users/{uid}",
+            "invitations/{claimed}",
+        }
         # Disconnecting keeps app admission and preferences.
         assert deleted_documents("scoped") == written - preferences
 

@@ -94,8 +94,10 @@ Confirm who owns it, then delete the unused login in Firebase and issue again.
 
 Before enabling invitations:
 
-- Account deletion must also remove the invitation record.
-- The email sign-in page must be live.
+- An account that never connected Strava needs a way to be deleted. Cleanup starts
+  from a Strava disconnect and then removes the account, its login and its claimed
+  invitation. Unclaimed invitations stay until an operator deletes them.
+- The email sign-in page must be live, with the Firebase email provider on.
 - Verify on a hosted project that a password registered before the invitee follows
   their link, and any session from it, stop working. Firebase reports passwords and
   links as the same provider, so the gateway cannot tell them apart. The Auth
