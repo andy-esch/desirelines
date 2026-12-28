@@ -26,6 +26,7 @@
 ├─ /demo/:sport/:year   ← Sport detail (year), forced demo data
 │
 └─ /auth/start          ← Canonical sign-in start
+   /auth/email          ← Email sign-in (request and return)
    /auth/complete       ← OAuth callback (sign-in completion)
    /auth/error          ← OAuth callback (sign-in error)
 ```
@@ -113,8 +114,9 @@ Notes:
 
 ### Auth Callbacks
 
-- **Paths**: `/auth/start`, `/auth/complete`, `/auth/error`
-- **Purpose**: [Strava sign-in](authentication.md#auth-flow) and error handling
+- **Paths**: `/auth/start`, `/auth/email`, `/auth/complete`, `/auth/error`
+- **Purpose**: [Strava](authentication.md#auth-flow) and
+  [email](authentication.md#email-sign-in) sign-in, and error handling
 
 ## Navigation Patterns
 

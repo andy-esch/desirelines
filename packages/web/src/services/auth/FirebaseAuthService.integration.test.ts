@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { getIdTokenResult, signOut } from "firebase/auth";
+import { createUserWithEmailAndPassword, getIdTokenResult, signOut } from "firebase/auth";
 import { testAuth } from "../../test/integration-setup";
 import { FirebaseAuthService } from "./FirebaseAuthService";
+import { emailProblem, rememberedEmail } from "./emailLink";
 import { startStravaLogin } from "./stravaIntent";
 
 vi.mock("../../lib/firebase", () => ({
@@ -28,6 +29,7 @@ function emulatorToken(uid: string, intent: string) {
 afterEach(async () => {
   await signOut(testAuth);
   sessionStorage.clear();
+  localStorage.clear();
 });
 
 it("exchanges the initiating tab's token once and preserves the session on a second login", async () => {
@@ -46,9 +48,63 @@ it("exchanges the initiating tab's token once and preserves the session on a sec
   if (!user) throw new Error("Missing Firebase session");
   expect(user.uid).toBe(uid);
   expect((await getIdTokenResult(user)).signInProvider).toBe("custom");
+  expect(service.getCurrentUser()?.viaEmail).toBe(false);
   await expect(service.signInWithToken(token)).rejects.toThrow("Expired sign-in");
   await expect(service.signInWithToken(emulatorToken("another-user", start()))).rejects.toThrow(
     "Already signed in"
   );
   expect(testAuth.currentUser?.uid).toBe(uid);
+});
+
+/** The newest link the emulator "sent" to an address, as it reaches /auth/email. */
+async function emailedLink(address: string) {
+  const response = await fetch(
+    "http://127.0.0.1:9099/emulator/v1/projects/demo-test-project/oobCodes"
+  );
+  const { oobCodes } = (await response.json()) as {
+    oobCodes: { email: string; oobLink: string }[];
+  };
+  const sent = oobCodes.filter(({ email }) => email === address).at(-1);
+  if (!sent) throw new Error("No link sent");
+  return sent.oobLink;
+}
+
+it("signs in from an emailed link, once, with the address it was sent to", async () => {
+  const service = new FirebaseAuthService();
+  const address = `${crypto.randomUUID()}@example.com`;
+  await service.sendSignInLink(address);
+  expect(rememberedEmail()).toBe(address);
+  const link = await emailedLink(address);
+  expect(new URL(link).searchParams.get("continueUrl")).toBe(
+    `${window.location.origin}/auth/email`
+  );
+  expect(service.isSignInLink(link)).toBe(true);
+  expect(service.isSignInLink(`${window.location.origin}/auth/email`)).toBe(false);
+
+  const mismatch = service.signInWithLink("someone-else@example.com", link);
+  expect(emailProblem(await mismatch.catch((err: unknown) => err))).toBe("address");
+  expect(testAuth.currentUser).toBeNull();
+
+  await service.signInWithLink(address.toUpperCase(), link);
+  expect(service.getCurrentUser()).toMatchObject({ email: address, viaEmail: true });
+  expect(rememberedEmail()).toBeNull();
+
+  await signOut(testAuth);
+  const reuse = service.signInWithLink(address, link);
+  expect(emailProblem(await reuse.catch((err: unknown) => err))).toBe("link");
+  expect(testAuth.currentUser).toBeNull();
+});
+
+it("doesn't let an emailed link replace a session", async () => {
+  const service = new FirebaseAuthService();
+  const address = `${crypto.randomUUID()}@example.com`;
+  await service.sendSignInLink(address);
+  const link = await emailedLink(address);
+  const { user } = await createUserWithEmailAndPassword(
+    testAuth,
+    `${crypto.randomUUID()}@example.com`,
+    crypto.randomUUID()
+  );
+  await expect(service.signInWithLink(address, link)).rejects.toThrow("Already signed in");
+  expect(testAuth.currentUser?.uid).toBe(user.uid);
 });

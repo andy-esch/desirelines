@@ -77,6 +77,49 @@ describe("SettingsPage", () => {
     expect(screen.queryByRole("heading", { name: "Settings" })).not.toBeInTheDocument();
   });
 
+  it.each([
+    [undefined, "Connected to Strava", "rider@example.com"],
+    [true, "rider@example.com", "Connected to Strava"],
+  ])("describes the sign-in (by email: %s)", async (viaEmail, shown, hidden) => {
+    mockUseAuth.mockReturnValue({
+      user: {
+        uid: "42",
+        email: "rider@example.com",
+        displayName: null,
+        ...(viaEmail && { viaEmail }),
+      },
+      loading: false,
+      error: null,
+      signIn: vi.fn(),
+      signOut: vi.fn(),
+    });
+    mockUseUserProfile.mockReturnValue({
+      displayName: "Athlete",
+      loading: false,
+      profile: null,
+      error: null,
+    });
+    mockUsePreferences.mockReturnValue({
+      preferences: DEFAULT_PREFERENCES,
+      save: vi.fn(),
+      loading: false,
+      error: null,
+      isSaving: false,
+      saveError: null,
+      clearSaveError: vi.fn(),
+      isSaved: false,
+      saveTheme: vi.fn(),
+    });
+
+    await renderWithRouter(<SettingsPage />);
+
+    expect(screen.getByText(shown)).toBeInTheDocument();
+    expect(screen.queryByText(hidden)).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("link", { name: /Strava Profile/ })).toHaveLength(
+      viaEmail ? 0 : 1
+    );
+  });
+
   it("renders settings page for unauthenticated user", async () => {
     mockUseAuth.mockReturnValue({
       user: null,

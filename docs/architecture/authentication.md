@@ -26,6 +26,24 @@ Signed-out users see client-side demo data.
    before Firebase synchronizes tabs. Firebase verifies the signature and
    issues the ID token used by the API and Firestore.
 
+### Email sign-in
+
+Nothing in the app links to `/auth/email` yet, and the Firebase email provider is
+off, so requesting a link fails there.
+
+1. [The email page](../../packages/web/src/routes/auth/email.tsx) asks Firebase to
+   send a link and remembers the address in the browser for an hour.
+2. The link returns to the same page, which removes it from the URL. If this browser
+   didn't request it, the page asks for the address. It never takes one from the URL,
+   where someone else could have put theirs.
+3. A link never replaces a signed-in session. The person has to sign out first.
+4. [`AuthProvider`](../../packages/web/src/contexts/AuthContext.tsx) asks for
+   [admission](#invitations) at each page load. Until the server confirms it, `user` is
+   null, `loading` stays true and the root layout shows the access notice instead of
+   any page. A failed check offers a retry and never counts as a denial.
+
+Strava sessions skip step 4. The API and Firestore rules check every session either way.
+
 ## Session admission
 
 [The API](../../packages/apigateway/internal/auth/session.go) and
@@ -220,6 +238,7 @@ See the [local frontend setup](../guides/frontend-local-dev.md).
 | Auth service | `packages/web/src/services/auth/FirebaseAuthService.ts` |
 | Auth context | `packages/web/src/contexts/AuthContext.tsx` |
 | Auth start route | `packages/web/src/routes/auth/start.tsx` |
+| Email sign-in route | `packages/web/src/routes/auth/email.tsx` |
 | Auth complete route | `packages/web/src/routes/auth/complete.tsx` |
 | Auth error route | `packages/web/src/routes/auth/error.tsx` |
 | API client | `packages/web/src/api/client.ts` |
