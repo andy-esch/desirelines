@@ -35,8 +35,9 @@ An activity has two IDs, and each service logs the one it handles:
 
 Resolve one from the other through `desirelines.activity_external_ids`, using
 `source` with `external_id`. New activities receive sequence IDs, so do not
-infer an external ID from an activity ID. For example, with the read-only
-connection (`just db-connect prod apigateway`):
+infer an external ID from an activity ID. For example, as
+`admin` (`just db-connect prod admin`; row-level security hides these rows from
+the read-only `apigateway` login):
 
 ```sql
 -- From a desirelines activity ID to the platform key used by webhook logs.

@@ -39,8 +39,11 @@ rule. `--help` lists everything.
 ## measure_route_quality.sql
 
 ```bash
-just db-connect prod apigateway < scripts/ops/routes/measure_route_quality.sql
+just db-connect prod admin < scripts/ops/routes/measure_route_quality.sql
 ```
+
+Use `admin`: row-level security hides every row from the read-only `apigateway`
+login, so the report would show zeros without an error.
 
 | Query | Reports | Read it as |
 |-------|---------|------------|

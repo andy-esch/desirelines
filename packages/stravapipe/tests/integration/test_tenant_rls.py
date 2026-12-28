@@ -244,11 +244,24 @@ def test_readiness_script_passes_prepared_and_active_and_catches_regressions(log
         "elevated attributes",
     )
 
-    # Persisted row_security = off override on a runtime role must fail.
-    assert_rejected(
-        ("ALTER ROLE apigateway SET row_security = off",),
-        "persisted row_security override",
-    )
+    # Persisted row_security = off override on a runtime role must fail, including
+    # PostgreSQL's abbreviated boolean spellings.
+    for off in ("off", "'f'", "'n'"):
+        assert_rejected(
+            (f"ALTER ROLE apigateway SET row_security = {off}",),
+            "persisted row_security override",
+        )
+
+    # Grants beyond the group's SELECT must fail: direct, per-column, or MAINTAIN.
+    for grant in (
+        "SELECT ON desirelines.activity_deletion_fences TO apigateway",
+        "SELECT ON desirelines.activity_connection_generations TO apigateway",
+        "UPDATE ON desirelines.activities TO apigateway",
+        "SELECT (user_id) ON desirelines.activity_deletion_fences TO desirelines_ro_grp",
+        "UPDATE (name) ON desirelines.activities TO desirelines_ro_grp",
+        "MAINTAIN ON desirelines.activities TO desirelines_ro_grp",
+    ):
+        assert_rejected((f"GRANT {grant}",), "has unexpected privileges")
 
     # Unclassified new table in desirelines must fail.
     assert_rejected(

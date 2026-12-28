@@ -654,17 +654,17 @@ func assertProductionPlansUnderRLS(t *testing.T, env *rlsTestEnv) {
 			if !strings.Contains(plan, "InitPlan") {
 				t.Errorf("%s plan missing InitPlan for RLS tenant setting:\n%s", name, plan)
 			}
-			// Non-spatial activity queries must stay indexed on activities
-			// (idx_activities_user_date or activities_pkey). Map tile/dataset
-			// plans are logged for visibility; PostGIS non-LEAKPROOF && and
-			// child-table EXISTS overhead are tracked as a Stage 2 gate.
-			if !strings.HasPrefix(name, "GetMap") {
-				if strings.Contains(plan, "Seq Scan on activities") {
-					t.Errorf("%s fell back to Seq Scan on activities under RLS:\n%s", name, plan)
+			// Every query must reach only the tenant's rows through an index on
+			// activities. Map tiles cannot use idx_activity_routes_geom under
+			// RLS (PostGIS && is not LEAKPROOF), so without this they could
+			// degrade to scanning every tenant's routes.
+			for _, table := range []string{"activities", "activity_routes", "activity_regions"} {
+				if strings.Contains(plan, "Seq Scan on "+table) {
+					t.Errorf("%s fell back to Seq Scan on %s under RLS:\n%s", name, table, plan)
 				}
-				if !strings.Contains(plan, "idx_activities_user_date") && !strings.Contains(plan, "activities_pkey") {
-					t.Errorf("%s did not use idx_activities_user_date or activities_pkey:\n%s", name, plan)
-				}
+			}
+			if !strings.Contains(plan, "idx_activities_user_date") && !strings.Contains(plan, "activities_pkey") {
+				t.Errorf("%s did not use idx_activities_user_date or activities_pkey:\n%s", name, plan)
 			}
 		})
 	}

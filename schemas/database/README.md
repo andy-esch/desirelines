@@ -75,8 +75,9 @@ prove that all old writers have stopped adopting IDs.
 2. Finish the `postgres-writer` and `backfill` image rollout. Wait for in-flight
    requests on old revisions and any old backfill executions to finish (or stop
    those executions) before checking for remaining adopted IDs.
-3. Connect with `just db-connect dev apigateway` (use `prod` for production)
-   and count remaining adopted IDs:
+3. Connect with `just db-connect dev admin` (use `prod` for production; the
+   `apigateway` login always counts zero under row-level security) and count
+   remaining adopted IDs:
 
    ```sql
    SELECT count(*) AS adopted

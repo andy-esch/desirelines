@@ -15,8 +15,9 @@
 -- its whole population on one date, so a cohort is a proxy for how routes were
 -- sourced.
 --
--- Run with the read-only role (wakes Neon compute):
---   ./scripts/database/connect.sh prod --apigateway < scripts/ops/routes/measure_route_quality.sql
+-- Run as admin (wakes Neon compute). Row-level security hides every row from the
+-- read-only apigateway login, so all counts would be zero, without an error:
+--   ./scripts/database/connect.sh prod --admin < scripts/ops/routes/measure_route_quality.sql
 
 \echo '=== Q1: pause candidates (no geometry required) ==='
 -- An upper bound only: every auto-pause at a traffic light counts too.

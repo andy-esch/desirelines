@@ -92,18 +92,25 @@ so future `SECURITY DEFINER` functions do not inherit PostgreSQL's default
 Measured on a Neon branch of prod as `apigateway` (0.25 CU, a few
 thousand activities, under 1,000 routes). Milliseconds, planning plus execution:
 
-| Query | Warm median, RLS off | Warm median, RLS on | Cold, RLS on (3 runs) | Limit (warm / cold) |
+| Query | Warm median, off / on | Cold, RLS off | Cold, RLS on | Limit (warm / cold) |
 | --- | --- | --- | --- | --- |
-| Busiest tiles, z8 to z14 | 41 to 50 | 43 to 52 | 88 to 188 | 100 / 250 |
-| Point tiles, z4 and z7 | 8 | 10 | 63 to 416 (z4) | 100 / 250 |
-| `GetMapDataset` | 10 | 13 | 40 to 66 | 250 / 500 |
-| `GetMapRegionSummary` | 11 | 12 | 39 to 73 | 250 / 500 |
+| z14 lines, busiest tile | 44 / 46 | 88, 98, 105 | 181, 104, 88 | 100 / 250 |
+| z12 and z10 lines, busiest tile | 50 / 52, 44 / 46 | not measured | not measured | 100 / 250 |
+| z8 lines, busiest tile | 41 / 43 | 98, 184, 86 | 104, 98, 188 | 100 / 250 |
+| z7 points | 8 / 10 | not measured | not measured | 100 / 250 |
+| z4 points | 8 / 10 | 50, 298, 61 | 71, 63, **416** | 100 / 250 |
+| z14 sparse or empty tile | 0.9 / 2.3, 0.6 / 1.9 | not measured | not measured | 100 / 250 |
+| `GetMapDataset` | 10 / 13 | 33, 37, 39 | 43, 40, 66 | 250 / 500 |
+| `GetMapRegionSummary` | 11 / 12 | 34, 40, 37 | 73, 39, 39 | 250 / 500 |
 
-The 416 ms run exceeds the cold limit, but the same tile also reached 298 ms
-with RLS off, so it is attributed to cold storage. Tile cost grows with routes
-per tenant: a local, emulated 5,000-activity tenant took about 26 ms per z14
-tile, against under 1 ms without RLS. Re-measure before onboarding a tenant with
-several thousand routes.
+Every warm result meets its limit. Cold z4 tiles do not: one of three runs
+exceeded it with RLS on, and one of three with RLS off. Three runs are too few to
+say whether RLS made the slow run slower. Cold sparse and empty tiles, which lose
+the most from the missing index, were not measured.
+
+Tile cost grows with routes per tenant: a local, emulated 5,000-activity tenant
+took about 26 ms per z14 tile, against under 1 ms without RLS. Re-measure before
+onboarding a tenant with several thousand routes.
 
 ## PgBouncer-Safe 1-RTT Transaction Seam (`apigateway`)
 
@@ -160,12 +167,12 @@ creates an empty-data window while older revisions run without `set_config`.
 ### Stage 2: Enable RLS
 
 [V0025](../../schemas/database/migrations/V0025__enable_tenant_rls.sql) enables
-RLS on all 7 protected tables with the V0024 policies unchanged, because the
-[measured cost](#child-table-exists-trade-offs-and-performance) meets the warm
-latency limits and adds little to cold runs.
+RLS on all 7 protected tables with the V0024 policies unchanged. All warm
+[measurements](#child-table-exists-trade-offs-and-performance) meet the latency
+limits; cold tiles are not fully covered, and one cold run exceeded its limit.
 
-The migration can fail with a lock timeout or a deadlock if it overlaps an
-activity write or a slow read. It then changes nothing; re-run the deployment.
+The migration can hit its 5 second lock timeout behind a slow read. It then
+changes nothing; re-run the deployment.
 
 If tiles later exceed the limit, move them into `SECURITY DEFINER` functions.
 Those bypass RLS, so they must read the tenant only from `app.current_user_id`
@@ -205,10 +212,25 @@ Never widen `apigateway` grants, add `apigateway` to `desirelines_dml_grp` or
   dormant and `apigateway` never reads the revoked fence/tombstone tables.
 - **After Stage 2**: Pre-Stage-1 `apigateway` images are incompatible with
   active RLS. Prefer a forward-fix release. If an emergency availability restore
-  is required while rolling back, connect as `admin` and temporarily run
-  `ALTER TABLE desirelines.<table> DISABLE ROW LEVEL SECURITY` on all 7
-  protected tables in a single transaction, drain the broken revision, and
-  re-enable via a forward-fix migration once resolved.
+  is required while rolling back, connect as `admin`, run the transaction below,
+  drain the broken revision, and re-enable via a forward-fix migration once
+  resolved. The deploy guard does not cover traffic moved by hand: never shift
+  traffic to a revision older than `c16eeed6` while RLS is on.
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE desirelines.activity_connection_generations DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activity_external_ids DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activities DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activity_deletion_fences DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.deleted_activities DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activity_routes DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activity_regions DISABLE ROW LEVEL SECURITY;
+COMMIT;
+```
+
+If any statement fails, `COMMIT` rolls everything back; run it again.
 
 ## Verification
 
