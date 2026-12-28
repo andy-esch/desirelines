@@ -75,8 +75,9 @@ prove that all old writers have stopped adopting IDs.
 2. Finish the `postgres-writer` and `backfill` image rollout. Wait for in-flight
    requests on old revisions and any old backfill executions to finish (or stop
    those executions) before checking for remaining adopted IDs.
-3. Connect with `just db-connect dev apigateway` (use `prod` for production)
-   and count remaining adopted IDs:
+3. Connect with `just db-connect dev admin` (use `prod` for production; the
+   `apigateway` login always counts zero under row-level security) and count
+   remaining adopted IDs:
 
    ```sql
    SELECT count(*) AS adopted
@@ -175,10 +176,10 @@ covers writes racing a scoped disconnect.
 ### Row-Level Security rollout
 
 [V0024](migrations/V0024__prepare_tenant_rls_policies.sql) prepares tenant-isolation
-RLS policies while leaving RLS disabled so Flyway-before-deploy rollouts never
-hit an empty-data window. Follow the
+RLS policies and [V0025](migrations/V0025__enable_tenant_rls.sql) enables them.
+Read-only logins see zero rows unless they set `app.current_user_id`. See the
 [PostgreSQL RLS guide](../../docs/guides/postgres-rls.md) for the readiness
-check (`scripts/verify-rls-readiness.sql`), stage-2 activation gate, and
+check (`scripts/verify-rls-readiness.sql`), activation prerequisites, and
 rollback procedure.
 
 ## Creating New Migrations

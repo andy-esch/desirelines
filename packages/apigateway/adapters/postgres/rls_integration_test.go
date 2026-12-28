@@ -188,13 +188,19 @@ func setupRLSTestEnv(t *testing.T, maxAPIConns int32) *rlsTestEnv {
 	}
 }
 
-func (e *rlsTestEnv) enableRLS(t *testing.T) {
+// assertRLSEnabledByMigrations fails if the migrations leave any protected table
+// without RLS, so every later assertion exercises the schema that ships.
+func (e *rlsTestEnv) assertRLSEnabledByMigrations(t *testing.T) {
 	t.Helper()
-	ctx := t.Context()
 	for _, tbl := range rlsProtectedTables {
-		sql := fmt.Sprintf(`SET ROLE desirelines_ddl_grp; ALTER TABLE desirelines.%s ENABLE ROW LEVEL SECURITY; RESET ROLE;`, tbl)
-		if _, err := e.adminPool.Exec(ctx, sql); err != nil {
-			t.Fatalf("enable RLS on %s: %v", tbl, err)
+		var enabled, forced bool
+		if err := e.adminPool.QueryRow(t.Context(),
+			"SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = $1::text::regclass",
+			"desirelines."+tbl).Scan(&enabled, &forced); err != nil {
+			t.Fatalf("read RLS flags for %s: %v", tbl, err)
+		}
+		if !enabled || forced {
+			t.Fatalf("%s: RLS enabled=%t forced=%t, want enabled without FORCE", tbl, enabled, forced)
 		}
 	}
 }
@@ -286,19 +292,10 @@ func TestIntegration_RLS_AdversarialIsolation(t *testing.T) {
 	env := setupRLSTestEnv(t, 1)
 	f := env.seedTwoTenants(t)
 
-	allIDs := []int64{f.aSharedRun, f.aOnlyRide, f.aIndoorYoga, f.bSharedRun, f.bOnlySwim, f.bSecondRun}
 	userAIDs := []int64{f.aSharedRun, f.aOnlyRide, f.aIndoorYoga}
 	userBIDs := []int64{f.bSharedRun, f.bOnlySwim, f.bSecondRun}
 
-	// Verify stage-1 dormancy before enabling RLS unconditionally so individual
-	// subtests invoked via `-run` always run with RLS active (no hidden subtest
-	// ordering dependency).
-	before := queryIDsInTenantTx(t, env.apiPool, tenantUserA, true,
-		"SELECT id FROM desirelines.activities ORDER BY id")
-	if !slices.Equal(before, allIDs) {
-		t.Fatalf("before RLS enable: got %v, want all %v (stage 1 must keep RLS disabled until stage 2)", before, allIDs)
-	}
-	env.enableRLS(t)
+	env.assertRLSEnabledByMigrations(t)
 
 	t.Run("RawAdversarialQueries_AllTables", func(t *testing.T) {
 		assertActivityAndChildTableIsolation(t, env, &f, userAIDs, userBIDs)
@@ -657,17 +654,17 @@ func assertProductionPlansUnderRLS(t *testing.T, env *rlsTestEnv) {
 			if !strings.Contains(plan, "InitPlan") {
 				t.Errorf("%s plan missing InitPlan for RLS tenant setting:\n%s", name, plan)
 			}
-			// Non-spatial activity queries must stay indexed on activities
-			// (idx_activities_user_date or activities_pkey). Map tile/dataset
-			// plans are logged for visibility; PostGIS non-LEAKPROOF && and
-			// child-table EXISTS overhead are tracked as a Stage 2 gate.
-			if !strings.HasPrefix(name, "GetMap") {
-				if strings.Contains(plan, "Seq Scan on activities") {
-					t.Errorf("%s fell back to Seq Scan on activities under RLS:\n%s", name, plan)
+			// Every query must reach only the tenant's rows through an index on
+			// activities. Map tiles cannot use idx_activity_routes_geom under
+			// RLS (PostGIS && is not LEAKPROOF), so without this they could
+			// degrade to scanning every tenant's routes.
+			for _, table := range []string{"activities", "activity_routes", "activity_regions"} {
+				if strings.Contains(plan, "Seq Scan on "+table) {
+					t.Errorf("%s fell back to Seq Scan on %s under RLS:\n%s", name, table, plan)
 				}
-				if !strings.Contains(plan, "idx_activities_user_date") && !strings.Contains(plan, "activities_pkey") {
-					t.Errorf("%s did not use idx_activities_user_date or activities_pkey:\n%s", name, plan)
-				}
+			}
+			if !strings.Contains(plan, "idx_activities_user_date") && !strings.Contains(plan, "activities_pkey") {
+				t.Errorf("%s did not use idx_activities_user_date or activities_pkey:\n%s", name, plan)
 			}
 		})
 	}
