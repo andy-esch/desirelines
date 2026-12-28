@@ -72,7 +72,7 @@
   "firestore_collections": {
     "users": {
       "status": "covered",
-      "reason": "Parent collection for per-user subcollections (private, config, connections)."
+      "reason": "users/{uid} holds account state and the sign-in email; deleted in delete_user_documents. Scoped cleanup keeps it. Also the parent of private, config and connections."
     },
     "private": {
       "status": "covered",
@@ -99,8 +99,8 @@
       "reason": "Ephemeral V2 retry receipt (subject, generation) cleared when retry converges."
     },
     "invitations": {
-      "status": "staged_gap",
-      "reason": "Holds the invited email address and, once claimed, the app UID. Issuing is disabled. Account deletion must remove it before invitations are enabled."
+      "status": "covered",
+      "reason": "delete_user_documents deletes the invitation the account claimed, which holds its email address. Scoped cleanup keeps it. Unclaimed invitations belong to no account and stay until an operator deletes them."
     },
     "identity_migration": {
       "status": "exempt",
