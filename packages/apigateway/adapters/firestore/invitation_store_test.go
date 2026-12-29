@@ -56,7 +56,7 @@ func issueInvite(t *testing.T, store *InvitationStore) *invitation.Record {
 func claimantFor(uid string) *invitation.Claimant {
 	// Mixed case shows that lookup is normalized and the exact address is stored.
 	session := auth.Session{UID: uid, Provider: "password", Email: "New@Example.com", EmailVerified: true}
-	return &invitation.Claimant{Session: session, LoginCreatedAt: time.Now().Add(time.Second), EmailOnly: true}
+	return &invitation.Claimant{Session: session, LoginCreatedAt: time.Now().Add(time.Second), LinkOnly: true}
 }
 
 func (s *InvitationStore) data(t *testing.T, path string) map[string]any {
@@ -200,7 +200,7 @@ func TestAdmissionDenials(t *testing.T) {
 			"allowlist/uid": map[string]any{}, "users/uid": map[string]any{"state": "active", "sign_in_email": "old@example.com"},
 		}, want: invitation.ErrConflict},
 		"old login":         {change: func(c *invitation.Claimant) { c.LoginCreatedAt = past }, want: invitation.ErrConflict},
-		"extra provider":    {change: func(c *invitation.Claimant) { c.EmailOnly = false }, want: invitation.ErrConflict},
+		"not link only":     {change: func(c *invitation.Claimant) { c.LinkOnly = false }, want: invitation.ErrConflict},
 		"uninvited address": {change: func(c *invitation.Claimant) { c.Session.Email = "stranger@example.com" }, want: invitation.ErrNotInvited},
 		"unusable UID":      {change: func(c *invitation.Claimant) { c.Session.UID = "a/b" }, want: invitation.ErrNotInvited},
 	} {

@@ -24,6 +24,7 @@ import (
 	"cloud.google.com/go/firestore"
 	firebase "firebase.google.com/go/v4"
 	firebaseauth "firebase.google.com/go/v4/auth"
+	firebaseadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/firebase"
 	firestoreadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/firestore"
 	mockadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/mock"
 	"github.com/andy-esch/desirelines/packages/apigateway/adapters/postgres"
@@ -582,12 +583,16 @@ func initAuth(ctx context.Context, cfg *config.Config, deps *Dependencies, log *
 }
 
 // initAdmission wires the endpoint that lets a verified email login claim access.
-func initAdmission(deps *Dependencies, authClient *firebaseauth.Client, admitter invitation.Admitter, log *slog.Logger, authHist otelmetric.Float64Histogram, tracer trace.Tracer) error {
+func initAdmission(ctx context.Context, projectID string, deps *Dependencies, authClient *firebaseauth.Client, admitter invitation.Admitter, log *slog.Logger, authHist otelmetric.Float64Histogram, tracer trace.Tracer) error {
 	identity, err := middleware.NewIdentityMiddleware(authClient, log, authHist, tracer)
 	if err != nil {
 		return fmt.Errorf("init identity middleware: %w", err)
 	}
-	handler, err := invitation.NewHandler(admitter, authClient, log)
+	logins, err := firebaseadapter.NewLoginReader(ctx, projectID, os.Getenv("FIREBASE_AUTH_EMULATOR_HOST"))
+	if err != nil {
+		return fmt.Errorf("init admission: %w", err)
+	}
+	handler, err := invitation.NewHandler(admitter, logins, log)
 	if err != nil {
 		return fmt.Errorf("init admission handler: %w", err)
 	}
@@ -621,7 +626,7 @@ func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 		return fmt.Errorf("init auth middleware: %w", err)
 	}
 	deps.authMiddleware = authMiddleware
-	if admissionErr := initAdmission(deps, authClient, firestoreadapter.NewInvitationStore(firestoreClient), log, authHist, tracer); admissionErr != nil {
+	if admissionErr := initAdmission(ctx, cfg.GCPProjectID, deps, authClient, firestoreadapter.NewInvitationStore(firestoreClient), log, authHist, tracer); admissionErr != nil {
 		return admissionErr
 	}
 
@@ -719,7 +724,7 @@ func initLocalDevAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 		return fmt.Errorf("init local dev auth middleware: %w", err)
 	}
 	deps.authMiddleware = authMiddleware
-	if admissionErr := initAdmission(deps, authClient, mockadapter.Admitter{}, log, authHist, tracer); admissionErr != nil {
+	if admissionErr := initAdmission(ctx, cfg.GCPProjectID, deps, authClient, mockadapter.Admitter{}, log, authHist, tracer); admissionErr != nil {
 		return admissionErr
 	}
 

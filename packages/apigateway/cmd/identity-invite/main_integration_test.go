@@ -18,6 +18,7 @@ import (
 
 	firebase "firebase.google.com/go/v4"
 	firebaseauth "firebase.google.com/go/v4/auth"
+	firebaseadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/firebase"
 	firestoreadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/firestore"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
@@ -61,7 +62,11 @@ func newEnvironment(t *testing.T) *environment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := invitation.NewHandler(firestoreadapter.NewInvitationStore(db), logins, logger)
+	reader, err := firebaseadapter.NewLoginReader(t.Context(), testProject, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := invitation.NewHandler(firestoreadapter.NewInvitationStore(db), reader, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,9 +228,7 @@ func TestExistingLoginNeedsReview(t *testing.T) {
 }
 
 // Someone else can register an invited address with a password. Until the address
-// is verified, that session must not claim the invitation. This can't show what
-// happens after the invitee verifies it: the emulator keeps the earlier password
-// working, unlike what Firebase documents for the hosted service.
+// is verified, that session must not claim the invitation.
 func TestUnverifiedPasswordCannotClaim(t *testing.T) {
 	e := newEnvironment(t)
 	email := e.address(t, "squatted")
@@ -236,6 +239,59 @@ func TestUnverifiedPasswordCannotClaim(t *testing.T) {
 	authEmulator(t, http.MethodPost, accounts+"signUp?key=fake", map[string]any{"email": email, "password": t.Name(), "returnSecureToken": true}, &squatter)
 	if status, code := e.admit(t, squatter.IDToken); status != http.StatusForbidden || code != "EMAIL_SIGN_IN_REQUIRED" {
 		t.Errorf("unverified password = %d %s", status, code)
+	}
+}
+
+// Firebase will email a verification link for a login someone else registered. If the
+// invitee opens it, that person's session looks like a link's, and removing the password
+// doesn't end it. On the hosted service a later sign-in link reuses this login. The
+// emulator makes a separate one, so it can't show that step.
+func TestVerifiedPasswordCannotClaim(t *testing.T) {
+	e := newEnvironment(t)
+	email := e.address(t, "verified")
+	if _, err := e.command(t, modeIssue, email); err != nil {
+		t.Fatal(err)
+	}
+	credentials := map[string]any{"email": email, "password": t.Name(), "returnSecureToken": true}
+	var squatter login
+	authEmulator(t, http.MethodPost, accounts+"signUp?key=fake", credentials, &squatter)
+	if _, err := e.logins.UpdateUser(t.Context(), squatter.LocalID, (&firebaseauth.UserToUpdate{}).EmailVerified(true)); err != nil {
+		t.Fatal(err)
+	}
+	authEmulator(t, http.MethodPost, accounts+"signInWithPassword?key=fake", credentials, &squatter)
+	refused := func(stage string) {
+		t.Helper()
+		if status, code := e.admit(t, squatter.IDToken); status != http.StatusConflict || code != "ADMISSION_CONFLICT" {
+			t.Errorf("%s = %d %s", stage, status, code)
+		}
+	}
+	refused("verified password")
+	authEmulator(t, http.MethodPost, accounts+"update?key=fake", map[string]any{
+		"idToken": squatter.IDToken, "deleteProvider": []string{"password"},
+	}, &struct{}{})
+	refused("password removed")
+	if listed, err := e.command(t, modeList, ""); err != nil || listed["outcome"] != "pending" {
+		t.Errorf("list = %v, %v", listed, err)
+	}
+}
+
+// A password set after admission must not lock the person out.
+func TestPasswordAddedAfterAdmissionKeepsAccess(t *testing.T) {
+	e := newEnvironment(t)
+	email := e.address(t, "later")
+	if _, err := e.command(t, modeIssue, email); err != nil {
+		t.Fatal(err)
+	}
+	invitee := signInWithLink(t, email)
+	if status, code := e.admit(t, invitee.IDToken); status != http.StatusOK {
+		t.Fatalf("admission = %d %s", status, code)
+	}
+	var updated login
+	authEmulator(t, http.MethodPost, accounts+"update?key=fake", map[string]any{
+		"idToken": invitee.IDToken, "password": t.Name(), "returnSecureToken": true,
+	}, &updated)
+	if status, code := e.admit(t, updated.IDToken); status != http.StatusOK {
+		t.Errorf("after setting a password = %d %s", status, code)
 	}
 }
 

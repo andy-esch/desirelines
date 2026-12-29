@@ -71,9 +71,19 @@ New claims stay off unless `identity_migration/independent_accounts` has boolean
 A missing or malformed document disables them. Turning the gate off leaves
 admitted accounts working.
 
-A login that predates its invitation, has another provider, or belongs to an
-existing account needs owner review. Accounts are never merged by email, and an
-old claim never restores removed access.
+A login that predates its invitation, has ever had a password, has another provider or
+belongs to an existing account needs owner review. Accounts are never merged by
+email, and an old claim never restores removed access.
+
+The password check stops someone who registers an invited address with their own
+password and gets the invitee to open Firebase's address-verification email. That
+person's session survives the verification, a later sign-in link and removal of the
+password, and its token looks like a link's. The
+[login reader](../../packages/apigateway/adapters/firebase/logins.go) checks the login
+itself, including whether it ever had a password. This also refuses an invitee whose link
+removed someone else's unverified password. To resolve a refused claim, confirm who owns the address, delete the login in
+Firebase and have the invitee request a new link. Their open invitation still works.
+A password set after admission doesn't affect access.
 
 The owner issues invitations with an explicit target:
 
@@ -98,10 +108,10 @@ Before enabling invitations:
   from a Strava disconnect and then removes the account, its login and its claimed
   invitation. Unclaimed invitations stay until an operator deletes them.
 - The email sign-in page must be live, with the Firebase email provider on.
-- Verify on a hosted project that a password registered before the invitee follows
-  their link, and any session from it, stop working. Firebase reports passwords and
-  links as the same provider, so the gateway cannot tell them apart. The Auth
-  emulator keeps both working and cannot prove this.
+- Verify on a hosted project, with the gateway's own service account, that a login
+  that has or had a password is refused and a link-only login is admitted. The gateway's
+  role can't read password hashes, so this relies on the other fields Firebase returns.
+  The Auth emulator doesn't enforce roles and cannot prove this.
 
 The gateway checks the verified session on each request. Its positive cache
 keys on UID, provider, email and verification status. Removal can take up to
@@ -228,6 +238,7 @@ See the [local frontend setup](../guides/frontend-local-dev.md).
 |-----------|------|
 | OAuth handler | `packages/apigateway/internal/auth/handler.go` |
 | Email admission | `packages/apigateway/internal/invitation/handler.go` |
+| Firebase login reader | `packages/apigateway/adapters/firebase/logins.go` |
 | Auth interfaces | `packages/apigateway/internal/auth/interfaces.go` |
 | Auth middleware | `packages/apigateway/middleware/auth.go` |
 | Strava OAuth client | `packages/apigateway/adapters/strava/oauth.go` |

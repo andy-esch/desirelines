@@ -122,7 +122,7 @@ function AuthEmail() {
             <h1 className="text-xl font-semibold text-body-text mb-4">Check Your Email</h1>
             <p role="status" className="text-muted-text mb-6 break-words">
               We sent a sign-in link to {sentTo}. Open it in this browser. It can take a few minutes
-              to arrive.
+              to arrive. If you don't see it, check your spam folder.
             </p>
             {problem && (
               <p role="alert" className="mb-4 text-sm text-body-text">

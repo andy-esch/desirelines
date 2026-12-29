@@ -88,7 +88,9 @@ describe("email sign-in", () => {
     open("/auth/email", service);
     await userEvent.type(await screen.findByLabelText("Email address"), " new@example.com ");
     await userEvent.click(screen.getByRole("button", { name: "Email me a link" }));
-    expect(await screen.findByText(/sent a sign-in link to new@example.com/)).toBeInTheDocument();
+    expect(await screen.findByText(/sent a sign-in link to new@example.com/)).toHaveTextContent(
+      "check your spam folder"
+    );
     await userEvent.click(screen.getByRole("button", { name: "Send a new link" }));
     expect(send.mock.calls).toEqual([["new@example.com"], ["new@example.com"]]);
     await userEvent.click(await screen.findByRole("button", { name: "Use another address" }));
