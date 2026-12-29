@@ -6,6 +6,9 @@ Cross-language fixtures keep Go and Python webhook, identity and credential cont
 ownership attributes. Dispatcher, consumer and DLQ replay tests share it. See the
 [handoff guide](../../docs/guides/deauthorization-cleanup.md).
 
+`account_deletion.json` pins the request that the gateway sends to delete an account
+without a provider. Gateway, consumer and DLQ replay tests share it.
+
 ## Why
 
 The `webhook.proto` schema is the source of truth, but each language has a hand-written adapter that maps between Strava JSON and protobuf types. If someone adds a field to the proto without updating both adapters, drift goes undetected until runtime. Shared fixtures catch this at test time.

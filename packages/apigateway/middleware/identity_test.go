@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	firebase "firebase.google.com/go/v4"
 	"firebase.google.com/go/v4/auth"
@@ -32,7 +33,7 @@ func TestIdentityMiddleware(t *testing.T) {
 	}
 	verified := func(context.Context, string) (*auth.Token, error) {
 		return &auth.Token{
-			UID: "uid", Firebase: auth.FirebaseInfo{SignInProvider: "password"},
+			UID: "uid", AuthTime: 1_800_000_000, Firebase: auth.FirebaseInfo{SignInProvider: "password"},
 			Claims: map[string]any{"email": "a@example.com", "email_verified": true},
 		}, nil
 	}
@@ -63,6 +64,9 @@ func TestIdentityMiddleware(t *testing.T) {
 				want := appauth.Session{UID: "uid", Provider: "password", Email: "a@example.com", EmailVerified: true}
 				if !ok || session != want {
 					t.Errorf("session = %+v, %v", session, ok)
+				}
+				if !GetSignInTime(r.Context()).Equal(time.Unix(1_800_000_000, 0)) {
+					t.Errorf("sign-in time = %v", GetSignInTime(r.Context()))
 				}
 				if GetUserID(r.Context()) != "" {
 					t.Error("an unadmitted caller was given a user ID")

@@ -104,14 +104,31 @@ Confirm who owns it, then delete the unused login in Firebase and issue again.
 
 Before enabling invitations:
 
-- An account that never connected Strava needs a way to be deleted. Cleanup starts
-  from a Strava disconnect and then removes the account, its login and its claimed
-  invitation. Unclaimed invitations stay until an operator deletes them.
+- Turn on [account deletion](#account-deletion) so that someone who never connects
+  Strava can be deleted. Unclaimed invitations stay until an operator deletes them.
 - The email sign-in page must be live, with the Firebase email provider on.
 - Verify on a hosted project, with the gateway's own service account, that a login
   that has or had a password is refused and a link-only login is admitted. The gateway's
   role can't read password hashes, so this relies on the other fields Firebase returns.
   The Auth emulator doesn't enforce roles and cannot prove this.
+
+### Account deletion
+
+A connected account is deleted by disconnecting at Strava. `POST /v1/identity/deletion`
+covers people who never connected. It is off unless Terraform sets
+`enable_account_deletion`, and the web app has no button for it yet.
+
+The caller must have signed in by email in the last five minutes and must send their own
+UID as confirmation. In one transaction, the gateway removes admission and sets the
+account to `deleting`. It then asks the deletion service to
+[remove the data and the login](../guides/deauthorization-cleanup.md#account-deletion-without-a-provider).
+
+If that request can't be sent, the caller gets a 503 and can repeat the call, even though
+their access has ended. If they don't, the account stays in `deleting`. The gateway logs
+`Account marked for deletion but cleanup was not requested` with the UID, and an operator
+can [send the request](../runbooks/dlq-deletion-service.md#recover-an-account-deletion).
+
+### Session checks
 
 The gateway checks the verified session on each request. Its positive cache
 keys on UID, provider, email and verification status. Removal can take up to

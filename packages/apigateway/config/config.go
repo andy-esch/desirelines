@@ -170,6 +170,9 @@ type Config struct {
 	// AllowlistCacheTTL controls the positive per-request authorization cache.
 	// Zero disables it; negative decisions and Firestore errors are never cached.
 	AllowlistCacheTTL time.Duration
+	// AccountDeletionTopic is the Pub/Sub topic the deletion service consumes. Empty
+	// turns off the account deletion endpoint.
+	AccountDeletionTopic string
 }
 
 // LoadConfig loads non-secret configuration from environment variables.
@@ -258,6 +261,7 @@ func LoadConfig() (*Config, error) {
 		ReadinessAudience:      readinessAudience,
 		ReadinessCallerSubject: readinessCallerSubject,
 		AllowlistCacheTTL:      allowlistCacheTTL,
+		AccountDeletionTopic:   os.Getenv("ACCOUNT_DELETION_TOPIC"),
 	}, nil
 }
 
@@ -403,5 +407,6 @@ func (c *Config) LogAttrs() []any {
 		"readiness_timeout", c.ReadinessTimeout,
 		"readiness_audience", c.ReadinessAudience,
 		"allowlist_cache_ttl", c.AllowlistCacheTTL,
+		"account_deletion_topic", c.AccountDeletionTopic,
 	}
 }

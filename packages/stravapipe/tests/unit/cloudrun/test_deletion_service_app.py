@@ -14,10 +14,10 @@ from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 from .conftest import make_cloudevent_headers, make_pubsub_body
 
 
-def _contract_fixture() -> dict:
-    path = Path(__file__).parents[5] / "schemas/test-fixtures/deletion_ownership.json"
+def _contract_fixture(name: str = "deletion_ownership.json") -> dict:
+    path = Path(__file__).parents[5] / "schemas/test-fixtures" / name
     if not path.exists():
-        path = Path("test-fixtures/deletion_ownership.json")
+        path = Path("test-fixtures") / name
     return json.loads(path.read_text())
 
 
@@ -748,10 +748,7 @@ def test_login_deletion_needs_its_flag(enabled: bool) -> None:
     delete.assert_called_once_with(session.return_value, "project", "app-user")
 
 
-ACCOUNT_REQUEST = {
-    "account_deletion_version": "1",
-    "account_deletion_uid": "app-user",
-}
+ACCOUNT_REQUEST = _contract_fixture("account_deletion.json")["attributes"]
 
 
 class TestAccountDeletion:

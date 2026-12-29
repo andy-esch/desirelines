@@ -28,8 +28,10 @@ import (
 	firestoreadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/firestore"
 	mockadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/mock"
 	"github.com/andy-esch/desirelines/packages/apigateway/adapters/postgres"
+	pubsubadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/pubsub"
 	stravaadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/strava"
 	"github.com/andy-esch/desirelines/packages/apigateway/config"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/accountdeletion"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/activities"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/health"
@@ -225,6 +227,8 @@ type Dependencies struct {
 	authMiddleware   server.AuthMiddleware
 	identity         server.AuthMiddleware
 	admission        *invitation.Handler
+	accountDeletion  *accountdeletion.Handler
+	deletionRequests *pubsubadapter.AccountDeletionPublisher
 	readinessAuth    server.AuthMiddleware
 	corsHandler      *cors.Handler
 	sportConfig      *config.SportConfig
@@ -249,6 +253,11 @@ func (d *Dependencies) Close() {
 	if d.repo != nil {
 		if err := d.repo.Close(); err != nil {
 			d.logger.Error("Error closing repository", "error", err)
+		}
+	}
+	if d.deletionRequests != nil {
+		if err := d.deletionRequests.Close(); err != nil {
+			d.logger.Error("Error closing account deletion publisher", "error", err)
 		}
 	}
 	if d.firestoreClient != nil {
@@ -498,6 +507,10 @@ func buildRouter(deps *Dependencies) http.Handler {
 		Admission:          deps.admission.HandleAdmission,
 	}
 
+	if deps.accountDeletion != nil {
+		authRoutes.AccountDeletion = deps.accountDeletion.HandleDeletion
+	}
+
 	return server.NewRouter(routerCfg, publicRoutes, authRoutes, deps.logger)
 }
 
@@ -600,6 +613,23 @@ func initAdmission(ctx context.Context, projectID string, deps *Dependencies, au
 	return nil
 }
 
+// initAccountDeletion wires the deletion endpoint if a topic is configured.
+func initAccountDeletion(ctx context.Context, cfg *config.Config, deps *Dependencies, store accountdeletion.Store, log *slog.Logger) error {
+	if cfg.AccountDeletionTopic == "" {
+		return nil
+	}
+	publisher, err := pubsubadapter.NewAccountDeletionPublisher(ctx, cfg.GCPProjectID, cfg.AccountDeletionTopic)
+	if err != nil {
+		return fmt.Errorf("init account deletion: %w", err)
+	}
+	deps.deletionRequests = publisher
+	deps.accountDeletion, err = accountdeletion.NewHandler(store, publisher, log)
+	if err != nil {
+		return fmt.Errorf("init account deletion handler: %w", err)
+	}
+	return nil
+}
+
 func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencies, log *slog.Logger, authHist, accessHist, oauthHist otelmetric.Float64Histogram, tracer trace.Tracer) error {
 	authClient, err := newFirebaseAuthClient(ctx, cfg.GCPProjectID)
 	if err != nil {
@@ -628,6 +658,9 @@ func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 	deps.authMiddleware = authMiddleware
 	if admissionErr := initAdmission(ctx, cfg.GCPProjectID, deps, authClient, firestoreadapter.NewInvitationStore(firestoreClient), log, authHist, tracer); admissionErr != nil {
 		return admissionErr
+	}
+	if deletionErr := initAccountDeletion(ctx, cfg, deps, firestoreadapter.NewAccountDeletionStore(firestoreClient), log); deletionErr != nil {
+		return deletionErr
 	}
 
 	// Pass the uncached checker to the OAuth callback handler: logins are

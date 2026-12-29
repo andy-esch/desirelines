@@ -39,7 +39,8 @@ for a provider connection, registry lookup, cleanup receipt or stored tokens. Le
 for owner review: the grant and the provider's data need the disconnect cleanup first.
 Never set `state` by hand to make a message pass.
 
-If the message is gone, publish `{}` to `desirelines_deauth_events` with both
+If the message is gone, or the gateway logged `cleanup was not requested`, publish `{}`
+to `desirelines_deauth_events` with the version and UID
 [attributes](../guides/deauthorization-cleanup.md#account-deletion-without-a-provider).
 Confirm that `users/<uid>` is gone afterwards.
 

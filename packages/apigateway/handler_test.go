@@ -116,6 +116,7 @@ func newTestRouterWithReadiness(activityRepo repository.ActivityRepository, auth
 		GetActivityByID:    activitiesHandler.HandleGetActivity,
 		SyntheticFault:     syntheticHandler.Fault,
 		Admission:          noopHandler,
+		AccountDeletion:    noopHandler,
 	}
 
 	return server.NewRouter(routerCfg, publicRoutes, authRoutes, logger)

@@ -1,9 +1,9 @@
 // Package server provides HTTP server setup, middleware, and response helpers.
 //
-// Every endpoint is a GET except POST /v1/identity/admission, which reads only the
-// verified token. No handler reads a request body, so no body size limits are
-// needed. Query parameters are validated individually with length limits (see
-// pkg/validate).
+// Every endpoint is a GET except the POST routes under /v1/identity. Admission reads
+// only the verified token. Account deletion reads a small JSON body and limits its
+// size itself, so do the same in any other handler that reads one. Query parameters
+// are validated individually with length limits (see pkg/validate).
 package server
 
 import (
@@ -29,13 +29,13 @@ type RouterConfig struct {
 	CORSHandler    *cors.Handler
 	AuthMiddleware AuthMiddleware
 	// IdentityMiddleware verifies the login but not app access. It guards only
-	// the admission endpoint, which is what grants access.
+	// admission, which grants access, and account deletion, which ends it.
 	IdentityMiddleware AuthMiddleware
 	// ReadinessMiddleware protects the DB-touching /ready endpoint with
 	// service-to-service OIDC. It may be nil only in local development/tests.
 	ReadinessMiddleware AuthMiddleware
 	RateLimiter         *ratelimit.Limiter // per-IP fallback for public/unauthenticated routes
-	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state, callback and admission
+	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state, callback, admission and deletion
 	UserRateLimiter     *ratelimit.Limiter // per-UID limiter on authenticated non-tile routes
 	TileRateLimiter     *ratelimit.Limiter // higher-burst per-UID limiter on the MVT tile route
 	HTTPMetrics         gcplog.RequestMetrics
@@ -75,6 +75,10 @@ type AuthenticatedRoutes struct {
 	// Admission is POST /identity/admission, behind IdentityMiddleware instead of
 	// AuthMiddleware. It is registered only when both are set.
 	Admission http.HandlerFunc
+
+	// AccountDeletion is POST /identity/deletion, behind IdentityMiddleware so it can
+	// be repeated after access has ended. Leave it nil to keep the route off.
+	AccountDeletion http.HandlerFunc
 
 	// SyntheticFault is registered only when EnableSyntheticFaults is
 	// true (typically: any non-production environment). When non-nil
@@ -199,6 +203,9 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 				}
 				r.Use(cfg.IdentityMiddleware.Middleware)
 				r.Post("/identity/admission", auth.Admission)
+				if auth.AccountDeletion != nil {
+					r.Post("/identity/deletion", auth.AccountDeletion)
+				}
 			})
 		}
 

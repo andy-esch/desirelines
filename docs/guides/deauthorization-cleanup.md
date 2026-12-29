@@ -182,20 +182,25 @@ replayed.
 
 The same consumer deletes an account that has no connected provider. A person who
 signed up by email and never connected Strava has no athlete event to trigger the
-cleanup above. No service publishes this request yet.
+cleanup above. The gateway publishes the request when that person
+[deletes their account](../architecture/authentication.md#account-deletion). Tests on both
+sides share a [contract fixture](../../schemas/test-fixtures/account_deletion.json).
 
 | Pub/Sub attribute | Value |
 |---|---|
 | `account_deletion_version` | `1` |
 | `account_deletion_uid` | The app UID |
+| `correlation_id` | Optional ID for log lookup |
 
 The body is an empty JSON object. A message that also carries `deletion_owner_*`
 attributes is rejected.
 
-**The message grants nothing by itself.** The publisher must first remove
-`allowlist/{uid}` and set `users/{uid}.state` to `deleting` in one transaction. The API
-and the Firestore rules refuse that state, so access ends before cleanup starts. The
-[consumer](../../packages/stravapipe/src/stravapipe/adapters/firestore/account_deletion.py)
+**The message grants nothing by itself.** The gateway first removes `allowlist/{uid}`
+and sets `users/{uid}.state` to `deleting` in one transaction. Firestore rules refuse
+that state at once. The API can still accept the session until its admission cache
+expires.
+
+The [consumer](../../packages/stravapipe/src/stravapipe/adapters/firestore/account_deletion.py)
 returns HTTP 409 for any other state. It also returns 409 while the account has a
 connection, a registry lookup, a cleanup receipt or stored provider tokens, because
 those need the provider cleanup.

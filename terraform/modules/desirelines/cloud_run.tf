@@ -322,6 +322,15 @@ resource "google_cloud_run_v2_service" "api_gateway" {
         value = var.app_config.api_allowlist_cache_ttl
       }
 
+      # Without a topic the gateway doesn't serve the account deletion endpoint.
+      dynamic "env" {
+        for_each = var.enable_account_deletion ? [google_pubsub_topic.deauth_events.name] : []
+        content {
+          name  = "ACCOUNT_DELETION_TOPIC"
+          value = env.value
+        }
+      }
+
       # /api/ready performs a real Postgres probe. The service must remain
       # public for Firebase Hosting, so the application validates a Google-signed
       # Cloud Scheduler OIDC token and pins its audience and immutable SA subject.

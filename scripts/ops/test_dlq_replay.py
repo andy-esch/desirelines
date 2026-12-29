@@ -247,10 +247,10 @@ def test_account_deletion_replays_only_a_clear_request(
     change: dict[str, str], accepted: bool
 ) -> None:
     _, topic, subscription = dlq.destinations("deletion-service", "dev")
-    attributes = {
-        "account_deletion_version": "1",
-        "account_deletion_uid": "app-user",
-    } | change
+    path = Path(__file__).parents[2] / "schemas/test-fixtures/account_deletion.json"
+    if not path.exists():
+        path = Path("test-fixtures/account_deletion.json")
+    attributes = json.loads(path.read_text())["attributes"] | change
     transport = Transport([received(b"{}", attributes=attributes)])
     if accepted:
         assert dlq.replay(transport, topic, subscription, "JSON", dry_run=False) == 1

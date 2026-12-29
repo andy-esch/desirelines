@@ -26,6 +26,9 @@ const (
 	userIDKey contextKey = iota
 	// sessionKey holds a verified session that has NOT passed the access check.
 	sessionKey
+	// signInTimeKey holds when the person last signed in, kept apart from the
+	// session because sessions are compared to reuse cached decisions.
+	signInTimeKey
 	// Future context keys belong in this iota block. HTTP and timeout constants
 	// are declared separately below so adding a key cannot change their meaning.
 )
