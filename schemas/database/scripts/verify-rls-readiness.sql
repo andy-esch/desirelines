@@ -2,15 +2,24 @@
 -- Read-only: makes no schema or privilege changes. Exits nonzero on any failed
 -- invariant so it can gate Stage 2 RLS activation and audit live environments.
 --
--- Usage:
+-- Usage (default 'any' mode: accepts uniform 0/7 stage1 or 7/7 stage2):
 --   ./scripts/database/connect.sh dev --admin \
 --     < schemas/database/scripts/verify-rls-readiness.sql
 --
--- Optional strict stage gate (set in the same transaction before running):
---   SET LOCAL app.expected_rls_stage = 'stage1'; -- requires RLS off on all 7 tables
---   SET LOCAL app.expected_rls_stage = 'stage2'; -- requires RLS on on all 7 tables
--- When unset (or 'any'), accepts uniform stage1 (0/7) or uniform stage2 (7/7)
--- and rejects partial activation.
+-- Strict stage gate (connect.sh runs piped stdin inside --single-transaction;
+-- do NOT run SET LOCAL in an interactive autocommit session, where PostgreSQL
+-- warns and silently falls back to 'any' mode, and enable pipefail so a missing
+-- or unreadable SQL file cannot let psql commit a bare SET LOCAL and exit 0):
+--   (set -o pipefail; \
+--     { printf "SET LOCAL app.expected_rls_stage = 'stage2';\n"; \
+--       cat schemas/database/scripts/verify-rls-readiness.sql; } \
+--     | ./scripts/database/connect.sh dev --admin)
+--
+-- Supported values for app.expected_rls_stage:
+--   'stage1'      -- requires RLS off on all 7 protected tables
+--   'stage2'      -- requires RLS on on all 7 protected tables
+--   unset / 'any' -- accepts uniform stage1 (0/7) or uniform stage2 (7/7),
+--                    rejecting partial activation
 --
 -- Invariants checked:
 --   1. row_security is 'on' in this session AND no database- or role-level

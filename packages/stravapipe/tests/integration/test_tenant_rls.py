@@ -1,6 +1,9 @@
 """Verify tenant RLS policies, readiness checks, and every non-API login under active RLS."""
 
 from datetime import UTC, datetime
+import os
+import subprocess
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -29,6 +32,7 @@ GEN_B = "2026-12-25T00:00:00.222222222Z"
 ROUTE = '{"type":"LineString","coordinates":[[-73.99,40.73],[-73.98,40.74]]}'
 GRANTS_SCRIPT = "scripts/grant-activity-connection-access.sql"
 READINESS_SCRIPT = "scripts/verify-rls-readiness.sql"
+SUBPROCESS_TIMEOUT_SECONDS = 30
 
 PROTECTED_TABLES = (
     "activities",
@@ -527,3 +531,133 @@ def test_deletion_and_security_definer_purges_work_under_active_rls(logins):
     captured_b = ActivityOwner(OWNER_B.uid, OWNER_B.subject, GEN_B)
     assert deletion_repo.delete_by_user(OWNER_B.uid, connection=captured_b) == 1
     assert activity_id_for(logins, 9401) is None
+
+
+def _extract_documented_stage2_command() -> str:
+    """Parse the exact piped stage2 readiness command from verify-rls-readiness.sql."""
+    lines = database_resource(READINESS_SCRIPT).read_text().splitlines()
+    cmd_lines: list[str] = []
+    collecting = False
+    for line in lines:
+        if line.startswith("--   (set -o pipefail;"):
+            collecting = True
+        if collecting:
+            if not line.startswith("--   "):
+                break
+            cmd_lines.append(line.removeprefix("--").strip())
+    assert cmd_lines, "strict stage2 command missing from verify-rls-readiness.sql"
+    return "\n".join(cmd_lines)
+
+
+def test_documented_stage2_readiness_command_enforces_active_rls(engine, tmp_path):
+    """Execute the exact piped stage2 readiness command via connect.sh.
+
+    Requires a disposable PostgreSQL cluster because local/init-roles.sql creates
+    cluster-wide runtime logins outside the rolled-back per-test transaction.
+    """
+    command = _extract_documented_stage2_command()
+    repo_root = database_resource(READINESS_SCRIPT).parents[3]
+
+    # When running in a full checkout (outside a minimal Pants sandbox), ensure
+    # docs/guides/postgres-rls.md carries the exact same command verbatim.
+    guide = repo_root / "docs" / "guides" / "postgres-rls.md"
+    if guide.exists():
+        normalized_guide = " ".join(guide.read_text().split())
+        normalized_cmd = " ".join(command.split())
+        assert normalized_cmd in normalized_guide, (
+            "postgres-rls.md strict stage2 command drifted from verify-rls-readiness.sql"
+        )
+
+    operator = f"operator_{uuid4().hex}"
+    operator_pw = uuid4().hex
+    logins_sql = "SELECT rolname FROM pg_roles WHERE rolcanlogin"
+    with engine.connect() as connection:
+        existing = set(connection.execute(text(logins_sql)).scalars())
+
+    gcloud = tmp_path / "gcloud"
+    gcloud.write_text(
+        '#!/bin/sh\ncase "$*" in *secrets*) printf "%s\\n" "$TEST_DSN" ;; esac\n'
+    )
+    gcloud.chmod(0o755)
+    url = engine.url.set(
+        drivername="postgresql", username=operator, password=operator_pw, query={}
+    )
+
+    def run_cmd(cmd: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/bin/bash", "-c", cmd],
+            cwd=repo_root,
+            env=os.environ
+            | {
+                "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                "TEST_DSN": url.render_as_string(hide_password=False),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=SUBPROCESS_TIMEOUT_SECONDS,
+        )
+
+    def toggle_rls(action: str) -> None:
+        with engine.begin() as connection:
+            connection.execute(text("SET LOCAL ROLE desirelines_ddl_grp"))
+            for table in PROTECTED_TABLES:
+                connection.execute(
+                    text(f"ALTER TABLE desirelines.{table} {action} ROW LEVEL SECURITY")
+                )
+            connection.execute(text("RESET ROLE"))
+
+    try:
+        with engine.begin() as connection:
+            for script in ("local/init-roles.sql", GRANTS_SCRIPT):
+                connection.execute(text(database_resource(script).read_text()))
+            connection.execute(
+                text(f"""
+                CREATE ROLE {operator} LOGIN PASSWORD '{operator_pw}'
+                    IN ROLE desirelines_ddl_grp;
+                ALTER ROLE {operator} SET search_path = desirelines, extensions, public;
+            """)
+            )
+
+        try:
+            # With V0025 active, the documented piped command must pass stage2.
+            passed = run_cmd(command)
+            assert passed.returncode == 0, passed.stdout + passed.stderr
+            assert "RLS readiness verified: stage 2" in passed.stderr
+
+            # With RLS disabled, the piped SET LOCAL must stay in the same transaction
+            # and fail with expected stage2 (never silently falling back to 'any').
+            toggle_rls("DISABLE")
+            rejected = run_cmd(command)
+            assert rejected.returncode != 0
+            assert "expected stage2" in rejected.stderr
+
+            # If the SQL script cannot be read, pipefail must fail non-zero rather
+            # than letting psql commit a bare SET LOCAL and exit 0.
+            missing_file_cmd = command.replace(
+                "schemas/database/scripts/verify-rls-readiness.sql",
+                "schemas/database/scripts/does-not-exist.sql",
+            )
+            missing = run_cmd(missing_file_cmd)
+            assert missing.returncode != 0
+            assert "RLS readiness verified" not in missing.stderr
+        finally:
+            toggle_rls("ENABLE")
+    finally:
+        # Independent cleanup block: even if re-enabling RLS failed, drop every
+        # managed login created by this test.
+        managed_logins = {
+            "writer",
+            "backfill",
+            "deletion",
+            "apigateway",
+            "reader",
+            "flyway",
+            "admin",
+            operator,
+        }
+        with engine.begin() as connection:
+            added = set(connection.execute(text(logins_sql)).scalars()) - existing
+            for role in sorted(added & managed_logins):
+                connection.execute(text(f"DROP OWNED BY {role}"))
+                connection.execute(text(f"DROP ROLE {role}"))
