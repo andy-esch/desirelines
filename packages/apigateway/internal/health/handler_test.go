@@ -369,3 +369,364 @@ func TestHandleReady_ContentType(t *testing.T) {
 		t.Errorf("Content-Type = %q, want %q", contentType, "application/json")
 	}
 }
+
+// failingCanaryChecker fails the test if CheckTenantCanary is invoked.
+type failingCanaryChecker struct {
+	t *testing.T
+}
+
+func (c *failingCanaryChecker) CheckTenantCanary(_ context.Context, _ string) (bool, bool, error) {
+	c.t.Helper()
+	c.t.Fatal("CheckTenantCanary must not be called in this scenario")
+	return false, false, nil
+}
+
+type canaryResult struct {
+	hasActivities bool
+	hasRoutes     bool
+	err           error
+}
+
+type sequenceCanaryChecker struct {
+	calls   atomic.Int64
+	userIDs []string
+	results []canaryResult
+}
+
+func (c *sequenceCanaryChecker) CheckTenantCanary(_ context.Context, userID string) (bool, bool, error) {
+	idx := int(c.calls.Add(1) - 1)
+	c.userIDs = append(c.userIDs, userID)
+	if idx >= len(c.results) {
+		idx = len(c.results) - 1
+	}
+	r := c.results[idx]
+	return r.hasActivities, r.hasRoutes, r.err
+}
+
+type structuredLogRecord struct {
+	Severity      string `json:"severity"`
+	Message       string `json:"message"`
+	Event         string `json:"event"`
+	Reason        string `json:"reason"`
+	Operation     string `json:"operation"`
+	HasActivities *bool  `json:"has_activities"`
+	HasRoutes     *bool  `json:"has_routes"`
+}
+
+func parseStructuredLogs(t *testing.T, raw string) []structuredLogRecord {
+	t.Helper()
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var records []structuredLogRecord
+	for _, line := range strings.Split(trimmed, "\n") {
+		if line == "" {
+			continue
+		}
+		var rec structuredLogRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line is not JSON: %q (%v)", line, err)
+		}
+		records = append(records, rec)
+	}
+	return records
+}
+
+func TestHandleLive_NeverCallsTenantCanary(t *testing.T) {
+	logger := gcplog.NewNoOpLogger()
+	h := NewHandler(&failingPinger{t: t}, logger).
+		WithTenantCanary(&failingCanaryChecker{t: t}, "canary-user-1")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	w := httptest.NewRecorder()
+	h.HandleLive(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	body := w.Body.String()
+	if strings.Contains(body, "database") || strings.Contains(body, "tenant_read") {
+		t.Errorf("HandleLive response must omit database and tenant_read, got: %s", body)
+	}
+}
+
+const testCanaryUID = "canary-uid-secret-value-999"
+
+func countEvents(records []structuredLogRecord) (dbUnhealthy, rlsErrors int) {
+	for _, rec := range records {
+		switch rec.Event {
+		case LogEventReadinessDBUnhealthy:
+			dbUnhealthy++
+		case LogEventTenantRLSError:
+			rlsErrors++
+		}
+	}
+	return dbUnhealthy, rlsErrors
+}
+
+func assertRLSCanaryEmptyLogContract(t *testing.T, rawLogs string, wantActivities, wantRoutes bool) {
+	t.Helper()
+	if strings.Contains(rawLogs, testCanaryUID) {
+		t.Fatalf("canary log leaked raw user ID %q: %s", testCanaryUID, rawLogs)
+	}
+	records := parseStructuredLogs(t, rawLogs)
+	dbUnhealthy, rlsErrors := countEvents(records)
+	if rlsErrors != 1 {
+		t.Errorf("postgres_tenant_rls_error events = %d, want 1 (logs: %s)", rlsErrors, rawLogs)
+	}
+	if dbUnhealthy != 0 {
+		t.Errorf("readiness_db_unhealthy events = %d, want 0 (logs: %s)", dbUnhealthy, rawLogs)
+	}
+	for _, rec := range records {
+		if rec.Event != LogEventTenantRLSError {
+			continue
+		}
+		if rec.Severity != "ERROR" {
+			t.Errorf("severity = %q, want ERROR", rec.Severity)
+		}
+		if rec.Reason != ReasonReadinessCanaryEmpty {
+			t.Errorf("reason = %q, want %q", rec.Reason, ReasonReadinessCanaryEmpty)
+		}
+		if rec.Operation != OperationReadinessCanary {
+			t.Errorf("operation = %q, want %q", rec.Operation, OperationReadinessCanary)
+		}
+		if rec.HasActivities == nil || *rec.HasActivities != wantActivities {
+			t.Errorf("has_activities = %v, want %v", rec.HasActivities, wantActivities)
+		}
+		if rec.HasRoutes == nil || *rec.HasRoutes != wantRoutes {
+			t.Errorf("has_routes = %v, want %v", rec.HasRoutes, wantRoutes)
+		}
+	}
+}
+
+func TestHandleReady_TenantCanary_Healthy(t *testing.T) {
+	var buf bytes.Buffer
+	logger := gcplog.NewWithOptions(gcplog.Options{Writer: &buf})
+	checker := &sequenceCanaryChecker{
+		results: []canaryResult{{hasActivities: true, hasRoutes: true}},
+	}
+	h := NewHandlerWithOptions(&mockPinger{}, logger, DefaultHealthCheckTimeout, 0).
+		WithTenantCanary(checker, testCanaryUID)
+
+	w := httptest.NewRecorder()
+	h.HandleReady(w, httptest.NewRequest(http.MethodGet, "/api/ready", nil))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got := checker.calls.Load(); got != 1 {
+		t.Errorf("CheckTenantCanary calls = %d, want 1", got)
+	}
+	if len(checker.userIDs) != 1 || checker.userIDs[0] != testCanaryUID {
+		t.Errorf("CheckTenantCanary userIDs = %v, want [%q]", checker.userIDs, testCanaryUID)
+	}
+
+	var resp Response
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	want := Response{Status: StatusHealthy, Database: StatusHealthy, TenantRead: StatusHealthy}
+	if resp != want {
+		t.Errorf("response = %+v, want %+v", resp, want)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("healthy canary should not emit warning/error logs, got: %s", buf.String())
+	}
+}
+
+// TestHandleReady_TenantCanary_EmptyFailsClosedAndEmitsRLSError pins the
+// structured-log monitoring contract shared with
+// google_logging_metric.postgres_tenant_rls_errors (reason=readiness_canary_empty).
+func TestHandleReady_TenantCanary_EmptyFailsClosedAndEmitsRLSError(t *testing.T) {
+	emptyCases := []struct {
+		name          string
+		hasActivities bool
+		hasRoutes     bool
+	}{
+		{name: "empty activities fails closed immediately", hasActivities: false, hasRoutes: true},
+		{name: "empty routes fails closed immediately", hasActivities: true, hasRoutes: false},
+		{name: "both empty fails closed immediately", hasActivities: false, hasRoutes: false},
+	}
+
+	for _, tc := range emptyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := gcplog.NewWithOptions(gcplog.Options{Writer: &buf})
+			checker := &sequenceCanaryChecker{
+				results: []canaryResult{{hasActivities: tc.hasActivities, hasRoutes: tc.hasRoutes}},
+			}
+			h := NewHandlerWithOptions(&mockPinger{}, logger, DefaultHealthCheckTimeout, 0).
+				WithTenantCanary(checker, testCanaryUID)
+
+			w := httptest.NewRecorder()
+			h.HandleReady(w, httptest.NewRequest(http.MethodGet, "/api/ready", nil))
+
+			if w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", w.Code)
+			}
+			// Clean empty read under RLS must NOT retry (a 1s sleep will not fix broken RLS context).
+			if got := checker.calls.Load(); got != 1 {
+				t.Errorf("CheckTenantCanary calls = %d, want 1 (no retry on clean empty read)", got)
+			}
+			if strings.Contains(w.Body.String(), testCanaryUID) {
+				t.Fatalf("HTTP response leaked raw user ID %q: %s", testCanaryUID, w.Body.String())
+			}
+
+			var resp Response
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			want := Response{Status: StatusUnhealthy, Database: StatusHealthy, TenantRead: StatusUnhealthy}
+			if resp != want {
+				t.Errorf("response = %+v, want %+v", resp, want)
+			}
+			assertRLSCanaryEmptyLogContract(t, buf.String(), tc.hasActivities, tc.hasRoutes)
+		})
+	}
+}
+
+func TestHandleReady_TenantCanary_RetryAndDBErrors(t *testing.T) {
+	t.Run("transient canary DB error recovers on retry with no monitored events", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &buf})
+		checker := &sequenceCanaryChecker{
+			results: []canaryResult{
+				{err: errors.New("transient neon wake timeout")},
+				{hasActivities: true, hasRoutes: true},
+			},
+		}
+		h := NewHandlerWithOptions(&mockPinger{}, logger, DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(checker, testCanaryUID)
+
+		w := httptest.NewRecorder()
+		h.HandleReady(w, httptest.NewRequest(http.MethodGet, "/api/ready", nil))
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		if got := checker.calls.Load(); got != 2 {
+			t.Errorf("CheckTenantCanary calls = %d, want 2", got)
+		}
+		dbUnhealthy, rlsErrors := countEvents(parseStructuredLogs(t, buf.String()))
+		if dbUnhealthy != 0 || rlsErrors != 0 {
+			t.Errorf("recovered retry emitted monitored events: dbUnhealthy=%d rlsErrors=%d", dbUnhealthy, rlsErrors)
+		}
+	})
+
+	t.Run("persistent canary DB error returns 503 after retry and emits readiness_db_unhealthy only", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &buf})
+		checker := &sequenceCanaryChecker{
+			results: []canaryResult{
+				{err: errors.New("connection reset")},
+				{err: errors.New("connection reset")},
+			},
+		}
+		h := NewHandlerWithOptions(&mockPinger{}, logger, DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(checker, testCanaryUID)
+
+		w := httptest.NewRecorder()
+		h.HandleReady(w, httptest.NewRequest(http.MethodGet, "/api/ready", nil))
+
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", w.Code)
+		}
+		if got := checker.calls.Load(); got != 2 {
+			t.Errorf("CheckTenantCanary calls = %d, want 2", got)
+		}
+
+		var resp Response
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		want := Response{Status: StatusUnhealthy, Database: StatusUnhealthy, TenantRead: StatusUnhealthy}
+		if resp != want {
+			t.Errorf("response = %+v, want %+v", resp, want)
+		}
+
+		rawLogs := buf.String()
+		if strings.Contains(rawLogs, testCanaryUID) {
+			t.Fatalf("persistent error log leaked canary UID %q: %s", testCanaryUID, rawLogs)
+		}
+		dbUnhealthy, rlsErrors := countEvents(parseStructuredLogs(t, rawLogs))
+		if dbUnhealthy != 1 || rlsErrors != 0 {
+			t.Errorf("monitored events = (dbUnhealthy=%d, rlsErrors=%d), want (1, 0)", dbUnhealthy, rlsErrors)
+		}
+	})
+}
+
+func TestHandleReady_TenantCanary_Guardrails(t *testing.T) {
+	t.Run("nil checker with configured canary UID fails closed with 503", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &buf})
+		h := NewHandlerWithOptions(&mockPinger{}, logger, DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(nil, testCanaryUID)
+
+		w := httptest.NewRecorder()
+		h.HandleReady(w, httptest.NewRequest(http.MethodGet, "/api/ready", nil))
+
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", w.Code)
+		}
+		var resp Response
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if resp.TenantRead != StatusUnhealthy || resp.Status != StatusUnhealthy {
+			t.Errorf("response = %+v, want unhealthy status and tenant_read", resp)
+		}
+		dbUnhealthy, _ := countEvents(parseStructuredLogs(t, buf.String()))
+		if dbUnhealthy != 1 {
+			t.Errorf("readiness_db_unhealthy events = %d, want 1", dbUnhealthy)
+		}
+	})
+
+	t.Run("empty canary UID skips canary and omits tenant_read", func(t *testing.T) {
+		logger := gcplog.NewNoOpLogger()
+		h := NewHandlerWithOptions(&mockPinger{}, logger, DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(&failingCanaryChecker{t: t}, "")
+
+		w := httptest.NewRecorder()
+		h.HandleReady(w, httptest.NewRequest(http.MethodGet, "/api/ready", nil))
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		if strings.Contains(w.Body.String(), "tenant_read") {
+			t.Errorf("response should omit tenant_read when canary is disabled, got: %s", w.Body.String())
+		}
+	})
+
+	t.Run("failed database ping skips canary", func(t *testing.T) {
+		logger := gcplog.NewNoOpLogger()
+		h := NewHandlerWithOptions(&mockPinger{pingErr: errors.New("db down")}, logger, DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(&failingCanaryChecker{t: t}, testCanaryUID)
+
+		w := httptest.NewRecorder()
+		h.HandleReady(w, httptest.NewRequest(http.MethodGet, "/api/ready", nil))
+
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", w.Code)
+		}
+		if strings.Contains(w.Body.String(), "tenant_read") {
+			t.Errorf("response should omit tenant_read when DB ping failed, got: %s", w.Body.String())
+		}
+	})
+
+	t.Run("WithTenantCanary does not mutate base handler", func(t *testing.T) {
+		logger := gcplog.NewNoOpLogger()
+		base := NewHandlerWithOptions(&mockPinger{}, logger, DefaultHealthCheckTimeout, 0)
+		_ = base.WithTenantCanary(&failingCanaryChecker{t: t}, testCanaryUID)
+
+		w := httptest.NewRecorder()
+		base.HandleReady(w, httptest.NewRequest(http.MethodGet, "/api/ready", nil))
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		if strings.Contains(w.Body.String(), "tenant_read") {
+			t.Errorf("base handler should remain without tenant canary, got: %s", w.Body.String())
+		}
+	})
+}

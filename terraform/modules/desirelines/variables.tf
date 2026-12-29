@@ -241,6 +241,26 @@ variable "readiness_probe_schedule" {
   default     = "0 * * * *"
 }
 
+variable "readiness_canary_user_id" {
+  description = "Optional tenant user ID probed by apigateway's authenticated /api/ready endpoint to detect silently empty activity or route reads under active PostgreSQL RLS. Leave empty to skip the canary. Marked sensitive so the user ID is redacted from Terraform plan output."
+  type        = string
+  default     = ""
+  nullable    = false
+  sensitive   = true
+
+  validation {
+    condition = (
+      var.readiness_canary_user_id == "" ||
+      (
+        length(var.readiness_canary_user_id) <= 128 &&
+        trimspace(var.readiness_canary_user_id) == var.readiness_canary_user_id &&
+        !can(regex("[[:cntrl:]]", var.readiness_canary_user_id))
+      )
+    )
+    error_message = "readiness_canary_user_id must be empty or a trimmed string of at most 128 characters with no control characters."
+  }
+}
+
 variable "infisical_project_id" {
   description = "Infisical Project ID (used as suffix for integration Service Account)"
   type        = string

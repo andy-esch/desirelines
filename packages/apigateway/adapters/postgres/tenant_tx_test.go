@@ -388,6 +388,13 @@ func TestAllRepositoryMethods_RouteThroughTenantSeam(t *testing.T) {
 				return err
 			},
 		},
+		{
+			name: "CheckTenantCanary",
+			call: func(r *ActivityRepository) error {
+				_, _, err := r.CheckTenantCanary(context.Background(), uid)
+				return err
+			},
+		},
 	}
 
 	for _, tc := range cases {

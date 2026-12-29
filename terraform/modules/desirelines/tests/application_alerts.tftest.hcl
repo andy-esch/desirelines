@@ -154,10 +154,60 @@ run "dev_application_alerts" {
       one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).threshold_value == 0 &&
       one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).duration == "0s" &&
       toset(one(one(google_monitoring_alert_policy.postgres_tenant_rls_error.conditions[0].condition_threshold).aggregations).group_by_fields) == toset(["metric.label.reason"]) &&
-      one(one(google_monitoring_alert_policy.postgres_tenant_rls_error.alert_strategy).notification_channel_strategy).renotify_interval == "86400s"
+      one(one(google_monitoring_alert_policy.postgres_tenant_rls_error.alert_strategy).notification_channel_strategy).renotify_interval == "86400s" &&
+      strcontains(one(google_monitoring_alert_policy.postgres_tenant_rls_error.documentation).content, "readiness_canary_empty")
     )
-    error_message = "The RLS error alert must bind to the RLS log-based metric and page immediately (>0 in 5m) grouped by reason with the critical renotify cadence."
+    error_message = "The RLS error alert must bind to the RLS log-based metric, page immediately (>0 in 5m) grouped by reason with the critical renotify cadence, and document readiness_canary_empty."
   }
+
+  assert {
+    condition = length([
+      for e in one(one(google_cloud_run_v2_service.api_gateway.template).containers).env : e
+      if e.name == "READINESS_CANARY_USER_ID"
+    ]) == 0
+    error_message = "When readiness_canary_user_id is empty, READINESS_CANARY_USER_ID must be omitted from api_gateway env vars."
+  }
+}
+
+run "readiness_canary_configured" {
+  command = plan
+  variables {
+    readiness_canary_user_id = "canary-fixture-user-1"
+  }
+
+  assert {
+    condition = (
+      one([
+        for e in one(one(google_cloud_run_v2_service.api_gateway.template).containers).env : nonsensitive(e.value)
+        if e.name == "READINESS_CANARY_USER_ID"
+      ]) == "canary-fixture-user-1"
+    )
+    error_message = "When readiness_canary_user_id is set, api_gateway must receive READINESS_CANARY_USER_ID."
+  }
+}
+
+run "readiness_canary_rejects_padded_uid" {
+  command = plan
+  variables {
+    readiness_canary_user_id = " canary-fixture-user-1 "
+  }
+  expect_failures = [var.readiness_canary_user_id]
+}
+
+run "readiness_canary_rejects_control_chars" {
+  command = plan
+  variables {
+    readiness_canary_user_id = "canary-user\nline2"
+  }
+  expect_failures = [var.readiness_canary_user_id]
+}
+
+run "readiness_canary_rejects_oversized_uid" {
+  command = plan
+  variables {
+    readiness_canary_user_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+  expect_failures = [var.readiness_canary_user_id]
 }
 
 run "slos_without_application_metrics" {

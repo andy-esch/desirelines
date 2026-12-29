@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -46,6 +47,10 @@ const (
 	// short positive-only cache avoids one Firestore read per map tile while
 	// keeping revocation bounded. Set API_ALLOWLIST_CACHE_TTL to 0 to disable.
 	DefaultAllowlistCacheTTL = 30 * time.Second
+	// maxReadinessCanaryUserIDRunes mirrors Firebase Auth's 128-character UID
+	// limit and postgres.maxTenantIDRunes so a misconfigured canary UID fails
+	// boot immediately rather than failing every /api/ready probe.
+	maxReadinessCanaryUserIDRunes = 128
 )
 
 // Environment is the deployment environment. Use the IsLocal /
@@ -167,6 +172,10 @@ type Config struct {
 	// ReadinessCallerSubject is the scheduler service account's immutable numeric
 	// unique ID (the OIDC sub claim). It is intentionally not logged.
 	ReadinessCallerSubject string
+	// ReadinessCanaryUserID is an optional designated account UID known to have
+	// activities and routes. When set, /api/ready runs a read-only tenant canary
+	// under active RLS to catch silent zero-row responses. Intentionally not logged.
+	ReadinessCanaryUserID string
 	// AllowlistCacheTTL controls the positive per-request authorization cache.
 	// Zero disables it; negative decisions and Firestore errors are never cached.
 	AllowlistCacheTTL time.Duration
@@ -211,27 +220,7 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 
-	readTimeout, err := parseDurationEnvSeconds("SERVER_READ_TIMEOUT", DefaultReadTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	writeTimeout, err := parseDurationEnvSeconds("SERVER_WRITE_TIMEOUT", DefaultWriteTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	readHeaderTimeout, err := parseDurationEnvSeconds("SERVER_READ_HEADER_TIMEOUT", DefaultReadHeaderTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	shutdownTimeout, err := parseDurationEnvSeconds("SERVER_SHUTDOWN_TIMEOUT", DefaultShutdownTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	readinessTimeout, err := parseDurationEnvSeconds("READINESS_TIMEOUT", DefaultReadinessTimeout)
+	timeouts, err := loadServerTimeouts()
 	if err != nil {
 		return nil, err
 	}
@@ -246,6 +235,11 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 
+	readinessCanaryUserID, err := loadOptionalCanaryUserID("READINESS_CANARY_USER_ID")
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		GCPProjectID:           gcpProjectID,
 		FirestoreDatabase:      firestoreDatabase,
@@ -253,15 +247,54 @@ func LoadConfig() (*Config, error) {
 		AuthCallbackURL:        authCallbackURL,
 		AllowedOrigins:         parseCommaSeparated(os.Getenv("ALLOWED_ORIGINS")),
 		Environment:            environment,
-		ReadTimeout:            readTimeout,
-		WriteTimeout:           writeTimeout,
-		ReadHeaderTimeout:      readHeaderTimeout,
-		ShutdownTimeout:        shutdownTimeout,
-		ReadinessTimeout:       readinessTimeout,
+		ReadTimeout:            timeouts.read,
+		WriteTimeout:           timeouts.write,
+		ReadHeaderTimeout:      timeouts.readHeader,
+		ShutdownTimeout:        timeouts.shutdown,
+		ReadinessTimeout:       timeouts.readiness,
 		ReadinessAudience:      readinessAudience,
 		ReadinessCallerSubject: readinessCallerSubject,
+		ReadinessCanaryUserID:  readinessCanaryUserID,
 		AllowlistCacheTTL:      allowlistCacheTTL,
 		AccountDeletionTopic:   os.Getenv("ACCOUNT_DELETION_TOPIC"),
+	}, nil
+}
+
+type serverTimeouts struct {
+	read       time.Duration
+	write      time.Duration
+	readHeader time.Duration
+	shutdown   time.Duration
+	readiness  time.Duration
+}
+
+func loadServerTimeouts() (serverTimeouts, error) {
+	readTimeout, err := parseDurationEnvSeconds("SERVER_READ_TIMEOUT", DefaultReadTimeout)
+	if err != nil {
+		return serverTimeouts{}, err
+	}
+	writeTimeout, err := parseDurationEnvSeconds("SERVER_WRITE_TIMEOUT", DefaultWriteTimeout)
+	if err != nil {
+		return serverTimeouts{}, err
+	}
+	readHeaderTimeout, err := parseDurationEnvSeconds("SERVER_READ_HEADER_TIMEOUT", DefaultReadHeaderTimeout)
+	if err != nil {
+		return serverTimeouts{}, err
+	}
+	shutdownTimeout, err := parseDurationEnvSeconds("SERVER_SHUTDOWN_TIMEOUT", DefaultShutdownTimeout)
+	if err != nil {
+		return serverTimeouts{}, err
+	}
+	readinessTimeout, err := parseDurationEnvSeconds("READINESS_TIMEOUT", DefaultReadinessTimeout)
+	if err != nil {
+		return serverTimeouts{}, err
+	}
+	return serverTimeouts{
+		read:       readTimeout,
+		write:      writeTimeout,
+		readHeader: readHeaderTimeout,
+		shutdown:   shutdownTimeout,
+		readiness:  readinessTimeout,
 	}, nil
 }
 
@@ -278,6 +311,25 @@ func parseDurationEnvAllowZero(key string, defaultValue time.Duration) (time.Dur
 		return 0, fmt.Errorf("%s must not be negative", key)
 	}
 	return duration, nil
+}
+
+func loadOptionalCanaryUserID(key string) (string, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return "", nil
+	}
+	if strings.TrimSpace(value) != value || !utf8.ValidString(value) {
+		return "", fmt.Errorf("%s must be valid UTF-8 without leading or trailing whitespace", key)
+	}
+	if utf8.RuneCountInString(value) > maxReadinessCanaryUserIDRunes {
+		return "", fmt.Errorf("%s must be at most %d characters", key, maxReadinessCanaryUserIDRunes)
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("%s must not contain control characters", key)
+		}
+	}
+	return value, nil
 }
 
 func loadReadinessOIDCConfig(environment Environment) (string, string, error) {
@@ -406,6 +458,7 @@ func (c *Config) LogAttrs() []any {
 		"shutdown_timeout", c.ShutdownTimeout,
 		"readiness_timeout", c.ReadinessTimeout,
 		"readiness_audience", c.ReadinessAudience,
+		"readiness_canary_configured", c.ReadinessCanaryUserID != "",
 		"allowlist_cache_ttl", c.AllowlistCacheTTL,
 		"account_deletion_topic", c.AccountDeletionTopic,
 	}

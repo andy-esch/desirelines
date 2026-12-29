@@ -3,12 +3,16 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,7 +24,9 @@ import (
 	"time"
 
 	"github.com/andy-esch/desirelines/packages/apigateway/adapters/postgres"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/health"
 	"github.com/andy-esch/desirelines/packages/apigateway/repository"
+	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 	"github.com/andy-esch/desirelines/packages/shared/otel"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -316,6 +322,10 @@ func TestIntegration_RLS_AdversarialIsolation(t *testing.T) {
 
 	t.Run("Repository_AllMethods_AsAPIGatewayRole", func(t *testing.T) {
 		assertRepositoryUnderRLS(t, env, &f)
+	})
+
+	t.Run("ReadinessTenantCanary_ActiveAndSimulatedMissingContext", func(t *testing.T) {
+		assertReadinessTenantCanaryUnderRLS(t, env)
 	})
 
 	t.Run("ExplainAnalyze_ProductionQueriesUnderRLS", func(t *testing.T) {
@@ -617,6 +627,124 @@ func assertRepositoryUnderRLS(t *testing.T, env *rlsTestEnv, f *tenantFixtures) 
 	}
 }
 
+// assertReadinessTenantCanaryUnderRLS proves against real active PostgreSQL RLS:
+//  1. With the real production poolBackend, /ready returns 200 (tenant_read=healthy)
+//     for a seeded canary account with activities and routes, with zero error logs.
+//  2. With a simulated missing tenant context (omitting set_config), /ready
+//     returns 503 (tenant_read=unhealthy) and emits the monitored ERROR
+//     postgres_tenant_rls_error event (reason=readiness_canary_empty) without
+//     leaking the canary UID.
+//  3. An account with zero activities continues to return empty results cleanly
+//     without triggering any RLS or canary error logs.
+func assertReadinessTenantCanaryUnderRLS(t *testing.T, env *rlsTestEnv) {
+	t.Helper()
+	ctx := t.Context()
+
+	t.Run("healthy under active RLS with production poolBackend", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &logBuf})
+		pool, err := postgres.NewPool(ctx, env.apiConnStr, logger, nil)
+		if err != nil {
+			t.Fatalf("NewPool: %v", err)
+		}
+		repo := postgres.NewActivityRepository(pool, nil, nil)
+		defer func() { _ = repo.Close() }() //nolint:errcheck // Close always returns nil
+
+		h := health.NewHandlerWithOptions(repo, logger, health.DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(repo, tenantUserA)
+		rec := httptest.NewRecorder()
+		h.HandleReady(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("/ready status = %d, want 200; body=%s logs=%s", rec.Code, rec.Body.String(), logBuf.String())
+		}
+		var body health.Response
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal /ready body: %v", err)
+		}
+		if body.Database != health.StatusHealthy || body.TenantRead != health.StatusHealthy {
+			t.Errorf("/ready body = %+v, want database=healthy tenant_read=healthy", body)
+		}
+		if strings.Contains(logBuf.String(), health.LogEventTenantRLSError) {
+			t.Errorf("unexpected RLS error log on healthy canary: %s", logBuf.String())
+		}
+	})
+
+	t.Run("simulated missing tenant context triggers 503 and monitored ERROR event", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &logBuf})
+		pool, err := postgres.NewPool(ctx, env.apiConnStr, logger, nil)
+		if err != nil {
+			t.Fatalf("NewPool: %v", err)
+		}
+		unscopedRepo := postgres.NewUnscopedPoolRepositoryForTest(pool)
+		defer func() { _ = unscopedRepo.Close() }() //nolint:errcheck // Close always returns nil
+
+		h := health.NewHandlerWithOptions(unscopedRepo, logger, health.DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(unscopedRepo, tenantUserA)
+		rec := httptest.NewRecorder()
+		h.HandleReady(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("/ready status = %d, want 503; body=%s", rec.Code, rec.Body.String())
+		}
+		var body health.Response
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal /ready body: %v", err)
+		}
+		if body.Database != health.StatusHealthy || body.TenantRead != health.StatusUnhealthy {
+			t.Errorf("/ready body = %+v, want database=healthy tenant_read=unhealthy", body)
+		}
+		if strings.Contains(logBuf.String(), tenantUserA) {
+			t.Errorf("canary error log leaked canary UID %q: %s", tenantUserA, logBuf.String())
+		}
+		found := false
+		for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				continue
+			}
+			if entry["event"] == health.LogEventTenantRLSError &&
+				entry["reason"] == health.ReasonReadinessCanaryEmpty &&
+				entry["operation"] == health.OperationReadinessCanary &&
+				entry["severity"] == "ERROR" &&
+				entry["has_activities"] == false &&
+				entry["has_routes"] == false {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing expected monitored ERROR log event in: %s", logBuf.String())
+		}
+	})
+
+	t.Run("normal account with zero activities does not trigger canary alert", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &logBuf})
+		pool, err := postgres.NewPool(ctx, env.apiConnStr, logger, nil)
+		if err != nil {
+			t.Fatalf("NewPool: %v", err)
+		}
+		repo := postgres.NewActivityRepository(pool, nil, nil)
+		defer func() { _ = repo.Close() }() //nolint:errcheck // Close always returns nil
+
+		listResp, err := repo.ListActivities(ctx, repository.ActivityListFilter{UserID: tenantUserEmpty, Limit: 10})
+		if err != nil || len(listResp.Activities) != 0 {
+			t.Fatalf("empty account ListActivities = (%v, %v), want 0 rows nil err", listResp, err)
+		}
+		dataset, err := repo.GetMapDataset(ctx, tenantUserEmpty)
+		if err != nil || len(dataset) != 0 {
+			t.Fatalf("empty account GetMapDataset = (%d, %v), want 0 rows nil err", len(dataset), err)
+		}
+		if strings.Contains(logBuf.String(), health.LogEventTenantRLSError) {
+			t.Errorf("empty account read emitted RLS error event: %s", logBuf.String())
+		}
+	})
+}
+
 // assertProductionPlansUnderRLS seeds 20 tenants x 100 activities with
 // scattered geometries across distinct tiles and regions, executes EVERY real
 // ActivityRepository method through NewCapturingPoolRepository to capture exact
@@ -770,6 +898,9 @@ func captureAllProductionQueries(t *testing.T, repo *postgres.ActivityRepository
 	if _, err = repo.GetMapTile(ctx, planUser, 4, lx, ly); err != nil {
 		t.Fatalf("capture GetMapTile low-zoom: %v", err)
 	}
+	if hasAct, hasRoutes, err := repo.CheckTenantCanary(ctx, planUser); err != nil || !hasAct || !hasRoutes {
+		t.Fatalf("capture CheckTenantCanary: (%v, %v, %v), want (true, true, nil)", hasAct, hasRoutes, err)
+	}
 
 	return []string{
 		"GetActivityByID",
@@ -783,6 +914,7 @@ func captureAllProductionQueries(t *testing.T, repo *postgres.ActivityRepository
 		"GetMapDataset",
 		"GetMapTile_HighZoomLines",
 		"GetMapTile_LowZoomPoints",
+		"CheckTenantCanary",
 	}
 }
 
