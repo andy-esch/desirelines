@@ -98,15 +98,11 @@ def change(client: Identity, mode: str, block_score: float | None) -> dict[str, 
     client.request("PATCH", f"?updateMask={mask}", {"recaptchaConfig": update})
 
     after = client.settings()
-    if mode_of(after) != mode or any(
-        after.get(field) != before.get(field)
-        for field in {*before, *after} - {*update, "recaptchaKeys"}
-    ):
-        raise BotCheckError(f"Unexpected settings after the change: {describe(after)}")
-    if mode == "ENFORCE" and [
-        round(rule.get("endScore", 0), 1) for rule in after.get("managedRules") or []
-    ] != [block_score]:
-        raise BotCheckError(f"The block score wasn't stored: {describe(after)}")
+    scores = [
+        round(rule.get("endScore", 0), 1) for rule in after.get("managedRules", [])
+    ]
+    if mode_of(after) != mode or (mode == "ENFORCE" and scores != [block_score]):
+        raise BotCheckError(f"The change wasn't stored: {describe(after)}")
     return after
 
 

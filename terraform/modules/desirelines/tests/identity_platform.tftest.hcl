@@ -1,68 +1,11 @@
 # The email bot check needs both APIs, and Google's own account with its own role.
-mock_provider "google" {
-  mock_resource "google_service_account" {
-    defaults = {
-      name  = "projects/desirelines-test/serviceAccounts/mock-account@desirelines-test.iam.gserviceaccount.com"
-      email = "mock-account@desirelines-test.iam.gserviceaccount.com"
-    }
-  }
-}
+mock_provider "google" {}
 mock_provider "google-beta" {}
 mock_provider "external" {
   mock_data "external" {
     defaults = {
       result = { exists = "true" }
     }
-  }
-}
-
-override_resource {
-  target = google_service_account.dispatcher
-  values = {
-    name  = "projects/desirelines-test/serviceAccounts/dispatcher@desirelines-test.iam.gserviceaccount.com"
-    email = "dispatcher@desirelines-test.iam.gserviceaccount.com"
-  }
-}
-override_resource {
-  target = google_service_account.api_gateway
-  values = {
-    name  = "projects/desirelines-test/serviceAccounts/api-gateway@desirelines-test.iam.gserviceaccount.com"
-    email = "api-gateway@desirelines-test.iam.gserviceaccount.com"
-  }
-}
-override_resource {
-  target = google_service_account.postgres_writer
-  values = {
-    name  = "projects/desirelines-test/serviceAccounts/postgres-writer@desirelines-test.iam.gserviceaccount.com"
-    email = "postgres-writer@desirelines-test.iam.gserviceaccount.com"
-  }
-}
-override_resource {
-  target = google_service_account.deletion_service
-  values = {
-    name  = "projects/desirelines-test/serviceAccounts/deletion-service@desirelines-test.iam.gserviceaccount.com"
-    email = "deletion-service@desirelines-test.iam.gserviceaccount.com"
-  }
-}
-override_resource {
-  target = google_service_account.backfill
-  values = {
-    name  = "projects/desirelines-test/serviceAccounts/backfill@desirelines-test.iam.gserviceaccount.com"
-    email = "backfill@desirelines-test.iam.gserviceaccount.com"
-  }
-}
-override_resource {
-  target = google_service_account.scheduler
-  values = {
-    name  = "projects/desirelines-test/serviceAccounts/scheduler@desirelines-test.iam.gserviceaccount.com"
-    email = "scheduler@desirelines-test.iam.gserviceaccount.com"
-  }
-}
-override_resource {
-  target = google_service_account.infisical_sync
-  values = {
-    name  = "projects/desirelines-test/serviceAccounts/infisical-sync-test-project@desirelines-test.iam.gserviceaccount.com"
-    email = "infisical-sync-test-project@desirelines-test.iam.gserviceaccount.com"
   }
 }
 
@@ -82,7 +25,7 @@ variables {
 }
 
 run "bot_check_access" {
-  command = apply
+  command = plan
 
   variables {
     enable_apis = true

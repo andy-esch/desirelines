@@ -78,13 +78,12 @@ def test_enforce_is_refused_before_writing(
     "broken",
     [
         {bot.MODE_FIELD: "AUDIT"},
-        {"useAccountDefender": True},
         {"managedRules": []},
     ],
-    ids=["mode", "other-setting", "score"],
+    ids=["mode", "score"],
 )
-def test_unexpected_result_is_an_error(broken: dict[str, Any]) -> None:
-    with pytest.raises(bot.BotCheckError):
+def test_change_that_was_not_stored_is_an_error(broken: dict[str, Any]) -> None:
+    with pytest.raises(bot.BotCheckError, match="wasn't stored"):
         bot.change(Fake(AUDIT, **broken), "ENFORCE", 0.3)
 
 

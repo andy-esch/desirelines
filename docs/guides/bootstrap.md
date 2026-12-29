@@ -53,9 +53,9 @@ terraform init
 infisical run --env=dev --path=/ci/deploy -- terraform apply
 ```
 
-## Enable Email Sign-In (Optional)
+## Upgrade to Identity Platform (Optional)
 
-The [bot check](../architecture/authentication.md#bot-check) needs Identity Platform. In the
+Only the [bot check](../architecture/authentication.md#bot-check) for email sign-in needs this. In the
 Firebase console, open **Authentication** and choose the upgrade. Do this once per project.
 It changes how Authentication is billed, so set a budget alert first, and treat it as
 permanent. Then [turn on the check](operations.md#change-the-email-bot-check).
