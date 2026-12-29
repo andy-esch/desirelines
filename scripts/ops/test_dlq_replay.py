@@ -254,8 +254,11 @@ def test_account_deletion_replays_only_a_clear_request(
     transport = Transport([received(b"{}", attributes=attributes)])
     if accepted:
         assert dlq.replay(transport, topic, subscription, "JSON", dry_run=False) == 1
-        message = transport.bodies("publish")[0]["messages"][0]
-        assert message["attributes"] == attributes | {"replayed_from_dlq": "true"}
+        body = transport.bodies("publish")[0]
+        assert body is not None
+        assert body["messages"][0]["attributes"] == attributes | {
+            "replayed_from_dlq": "true"
+        }
     else:
         with pytest.raises(dlq.ReplayError, match="account deletion request"):
             dlq.replay(transport, topic, subscription, "JSON", dry_run=False)
