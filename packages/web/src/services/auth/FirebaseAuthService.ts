@@ -7,6 +7,7 @@
 
 import {
   beforeAuthStateChanged,
+  initializeRecaptchaConfig,
   isSignInWithEmailLink,
   sendSignInLinkToEmail,
   signInWithEmailLink,
@@ -15,6 +16,8 @@ import {
   onAuthStateChanged as firebaseOnAuthStateChanged,
   type User as FirebaseUser,
 } from "firebase/auth";
+import { FirebaseError } from "firebase/app";
+import { getConfig } from "../../lib/config";
 import { auth, waitForAuthReady as firebaseWaitForAuthReady } from "../../lib/firebase";
 import type { AuthService, User } from "./AuthService";
 import { forgetEmail, rememberEmail } from "./emailLink";
@@ -32,6 +35,24 @@ function toUser(firebaseUser: FirebaseUser): User {
     // Firebase lists email links as "password". Strava sign-ins list no provider.
     viaEmail: firebaseUser.providerData.some(({ providerId }) => providerId === "password"),
   };
+}
+
+const SEND_TIMEOUT_MS = 20_000;
+
+/** Reject if Firebase never answers, which happens when part of reCAPTCHA is blocked. */
+async function withTimeout(work: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new FirebaseError("auth/timeout", "No answer")),
+      SEND_TIMEOUT_MS
+    );
+  });
+  try {
+    await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Run a sign-in that must start signed out and end as the expected account. */
@@ -56,6 +77,8 @@ async function withoutReplacingSession(
 }
 
 export class FirebaseAuthService implements AuthService {
+  private botCheck: Promise<void> | null = null;
+
   getCurrentUser(): User | null {
     const firebaseUser = auth.currentUser;
     if (!firebaseUser) return null;
@@ -77,11 +100,33 @@ export class FirebaseAuthService implements AuthService {
     );
   }
 
-  async sendSignInLink(email: string): Promise<void> {
-    await sendSignInLinkToEmail(auth, email, {
-      url: `${window.location.origin}/auth/email`,
-      handleCodeInApp: true,
+  prepareSignInLink(): void {
+    void this.loadBotCheck();
+  }
+
+  /**
+   * Tell the SDK whether the project uses the bot check, so that the first request
+   * carries a token. Without this, Firebase's AUDIT mode records everyone as having none.
+   */
+  private loadBotCheck(): Promise<void> {
+    if (getConfig().emulators.enabled) return Promise.resolve();
+    // It rejects where the check is off. Send anyway: if a token turns out to be
+    // needed, the server says so and the SDK gets one.
+    this.botCheck ??= initializeRecaptchaConfig(auth).catch(() => {
+      this.botCheck = null;
     });
+    return this.botCheck;
+  }
+
+  async sendSignInLink(email: string): Promise<void> {
+    await withTimeout(
+      this.loadBotCheck().then(() =>
+        sendSignInLinkToEmail(auth, email, {
+          url: `${window.location.origin}/auth/email`,
+          handleCodeInApp: true,
+        })
+      )
+    );
     rememberEmail(email);
   }
 

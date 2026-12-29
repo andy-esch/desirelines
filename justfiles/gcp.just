@@ -23,6 +23,10 @@ webhook action env:
 dlq-replay service env *flags:
     ./scripts/ops/dlq-replay.sh {{service}} {{env}} {{flags}}
 
+# Show or change the bot check on emailed sign-in links: --set OFF|AUDIT|ENFORCE
+email-bot-check env *flags:
+    @PYTHONPATH=scripts python3 -m ops.email_bot_check {{env}} {{flags}}
+
 # Build and Publish Docker images (tag: optional git sha)
 build-publish tag='':
     ./scripts/ops/deploy/build-and-publish.sh {{tag}}

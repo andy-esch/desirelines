@@ -120,6 +120,28 @@ Fix the failure first, then `just dlq-replay <service> <env>` for a dry run and
 again with `--execute`. Full procedure:
 [Redriving a DLQ](../runbooks/dlq-redrive.md).
 
+### Change the email bot check
+
+See [how it works](../architecture/authentication.md#bot-check). You need an Identity Platform
+project, the Terraform module applied, and your gcloud login set to that project.
+
+```bash
+just email-bot-check dev                                      # show the mode
+just email-bot-check dev --set AUDIT
+just email-bot-check dev --set ENFORCE --block-score 0.3      # block 0.3 and lower
+just email-bot-check dev --set OFF
+```
+
+1. Start with `AUDIT`. Google takes a few minutes to create its key.
+2. Request some links, then look in Monitoring at the
+   `identitytoolkit.googleapis.com/recaptcha/` metrics. Real requests should have valid tokens.
+   Note their scores: 0.0 is probably a bot and 1.0 is probably a person.
+3. Choose a block score below what real people get, then set `ENFORCE`. The script refuses to
+   skip `AUDIT`.
+
+**If real people are blocked**, set `AUDIT`. If the email page still says the security check
+failed, set `OFF`.
+
 ### Cut a new Terraform module tag
 
 Module changes ship via a `tf-*` tag that the deploy repo pins. Look at the

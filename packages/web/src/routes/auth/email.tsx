@@ -15,6 +15,8 @@ const PROBLEMS: Record<EmailProblem, string> = {
   limited: "Too many attempts. Please wait a while, then try again.",
   off: "Email sign-in isn't available yet.",
   network: "Couldn't connect. Check your connection and try again.",
+  check:
+    "The security check didn't load or didn't pass. Turn off any content blocker for this page, reload it and try again.",
   unknown: "Something went wrong. Please try again.",
 };
 
@@ -76,6 +78,10 @@ function AuthEmail() {
     autoStarted.current = true;
     void finish(remembered, link);
   }, [loading, user, link, finish]);
+
+  useEffect(() => {
+    if (!loading && !user && !link) authService.prepareSignInLink();
+  }, [loading, user, link, authService]);
 
   if (loading || (busy && link)) {
     return (

@@ -44,6 +44,35 @@ is off, so requesting a link fails there.
 
 Strava sessions skip step 4. The API and Firestore rules check every session either way.
 
+#### Bot check
+
+Anyone can ask the page to email a link to any address. Firebase's reCAPTCHA integration
+limits how many a bot can send. It has three modes:
+
+| Mode | Effect |
+|---|---|
+| `OFF` | No check. This is the default |
+| `AUDIT` | Google scores each request and blocks nothing |
+| `ENFORCE` | Requests without a token are refused, and so are low scores |
+
+`ENFORCE` alone only requires a token, which a bot can also get. The score limit is what
+blocks bots, so [the script](../guides/operations.md#change-the-email-bot-check) that sets
+the mode requires one.
+
+- The check doesn't decide who gets access. [Invitations](#invitations) do.
+- The page asks Firebase for the mode when it opens. It loads reCAPTCHA, with its badge,
+  only in `AUDIT` or `ENFORCE`.
+- **A content blocker can stop the email even in `AUDIT`**, because the Firebase SDK gives up
+  when reCAPTCHA doesn't load. The page explains this.
+- Google creates and uses its own reCAPTCHA key. Don't delete it or make one by hand.
+
+[Terraform](../../terraform/modules/desirelines/identity_platform.tf) owns the APIs and the
+access Google's service account needs. The mode isn't in Terraform because the provider
+doesn't support it.
+
+**App Check is a different feature** and the web app doesn't send its tokens. Don't enforce it
+for Authentication or Firestore, or sign-in and saved data will stop working.
+
 ## Session admission
 
 [The API](../../packages/apigateway/internal/auth/session.go) and
@@ -106,7 +135,8 @@ Before enabling invitations:
 
 - Turn on [account deletion](#account-deletion) so that someone who never connects
   Strava can be deleted. Unclaimed invitations stay until an operator deletes them.
-- The email sign-in page must be live, with the Firebase email provider on.
+- The email sign-in page must be live, with the Firebase email provider on and the
+  [bot check](#bot-check) in `ENFORCE`.
 - Verify on a hosted project, with the gateway's own service account, that a login
   that has or had a password is refused and a link-only login is admitted. The gateway's
   role can't read password hashes, so this relies on the other fields Firebase returns.
@@ -236,6 +266,7 @@ reaching Firestore or the demo's storage around it.
   [Compose emulator](../../local-dev/containers/firebase-emulators/README.md#files)
   runs open. CI mounts the actual Firestore rules.
 - Firebase Emulator UI available at `http://localhost:4000`
+- The email page skips the bot check with the emulator
 
 ```
 Local dev flow:
