@@ -80,6 +80,8 @@ describe("DeleteAccount", () => {
     signOut.mockRejectedValue(new Error("offline"));
     const { user } = await openConfirmation();
     await user.click(screen.getByRole("button", { name: "Permanently delete" }));
-    expect(await screen.findByText(/Couldn't sign you out/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/is being deleted, but we couldn't sign you out/)
+    ).toBeInTheDocument();
   });
 });

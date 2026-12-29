@@ -32,11 +32,11 @@ export function DeleteAccount({ uid }: { uid: string }) {
     if (confirming) keepRef.current?.focus();
   }, [confirming]);
 
-  const leave = async (message: string, to: "/" | "/auth/email") => {
+  const leave = async (message: string, stuck: string, to: "/" | "/auth/email") => {
     try {
       await authService.signOut();
     } catch {
-      showToast("Couldn't sign you out. Please sign out yourself.", "warning");
+      showToast(stuck, "warning");
       return;
     }
     showToast(message);
@@ -48,7 +48,10 @@ export function DeleteAccount({ uid }: { uid: string }) {
     setProblem(null);
     const reason = await requestAccountDeletion(uid);
     if (reason) setProblem(reason);
-    else await leave("Your account is being deleted", "/");
+    else {
+      const started = "Your account is being deleted";
+      await leave(started, `${started}, but we couldn't sign you out. Please sign out.`, "/");
+    }
     setBusy(false);
   };
 
@@ -63,13 +66,19 @@ export function DeleteAccount({ uid }: { uid: string }) {
   return (
     <div>
       <p className="mt-0 mb-4 text-body-text">
-        This deletes your goals, preferences and sign-in, and signs you out. It can&apos;t be
+        This deletes your account and everything saved in it, and signs you out. It can&apos;t be
         undone.
       </p>
       {problem && <InlineAlert className="mb-4">{PROBLEMS[problem]}</InlineAlert>}
       <div className="flex flex-wrap gap-3">
         {problem === "sign_in" ? (
-          <Button type="button" size="sm" onClick={() => void leave("Signed out", "/auth/email")}>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() =>
+              void leave("Signed out", "Couldn't sign you out. Please try again.", "/auth/email")
+            }
+          >
             Sign in again
           </Button>
         ) : (
