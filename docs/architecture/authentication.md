@@ -28,8 +28,8 @@ Signed-out users see client-side demo data.
 
 ### Email sign-in
 
-Nothing in the app links to `/auth/email` yet, and the Firebase email provider is
-off, so requesting a link fails there.
+Nothing sends a signed-out visitor to `/auth/email` yet, and the Firebase email provider
+is off, so requesting a link fails there.
 
 1. [The email page](../../packages/web/src/routes/auth/email.tsx) asks Firebase to
    send a link and remembers the address in the browser for an hour.

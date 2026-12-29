@@ -32,15 +32,13 @@ export function DeleteAccount({ uid }: { uid: string }) {
     if (confirming) keepRef.current?.focus();
   }, [confirming]);
 
-  const leave = async (message: string, stuck: string, to: "/" | "/auth/email") => {
+  const leave = async (to: "/" | "/auth/email") => {
     try {
       await authService.signOut();
+      void navigate({ to, replace: true });
     } catch {
-      showToast(stuck, "warning");
-      return;
+      showToast("We couldn't sign you out. Please sign out yourself.", "warning");
     }
-    showToast(message);
-    void navigate({ to, replace: true });
   };
 
   const remove = async () => {
@@ -49,8 +47,8 @@ export function DeleteAccount({ uid }: { uid: string }) {
     const reason = await requestAccountDeletion(uid);
     if (reason) setProblem(reason);
     else {
-      const started = "Your account is being deleted";
-      await leave(started, `${started}, but we couldn't sign you out. Please sign out.`, "/");
+      showToast("Your account is being deleted");
+      await leave("/");
     }
     setBusy(false);
   };
@@ -72,13 +70,7 @@ export function DeleteAccount({ uid }: { uid: string }) {
       {problem && <InlineAlert className="mb-4">{PROBLEMS[problem]}</InlineAlert>}
       <div className="flex flex-wrap gap-3">
         {problem === "sign_in" ? (
-          <Button
-            type="button"
-            size="sm"
-            onClick={() =>
-              void leave("Signed out", "Couldn't sign you out. Please try again.", "/auth/email")
-            }
-          >
+          <Button type="button" size="sm" onClick={() => void leave("/auth/email")}>
             Sign in again
           </Button>
         ) : (
@@ -86,8 +78,11 @@ export function DeleteAccount({ uid }: { uid: string }) {
             type="button"
             variant="destructive"
             size="sm"
-            disabled={busy}
-            onClick={() => void remove()}
+            // Not disabled: that would drop keyboard focus to the page.
+            aria-disabled={busy}
+            onClick={() => {
+              if (!busy) void remove();
+            }}
           >
             {busy ? "Deleting..." : "Permanently delete"}
           </Button>

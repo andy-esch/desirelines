@@ -80,8 +80,20 @@ describe("DeleteAccount", () => {
     signOut.mockRejectedValue(new Error("offline"));
     const { user } = await openConfirmation();
     await user.click(screen.getByRole("button", { name: "Permanently delete" }));
-    expect(
-      await screen.findByText(/is being deleted, but we couldn't sign you out/)
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/couldn't sign you out/)).toBeInTheDocument();
+    expect(screen.getByText("Your account is being deleted")).toBeInTheDocument();
+  });
+
+  it("keeps focus and ignores more clicks while it waits", async () => {
+    let answer!: (problem: string) => void;
+    requestAccountDeletion.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { user } = await openConfirmation();
+    await user.click(screen.getByRole("button", { name: "Permanently delete" }));
+    const waiting = screen.getByRole("button", { name: "Deleting..." });
+    await user.click(waiting);
+    expect(waiting).toHaveFocus();
+    expect(requestAccountDeletion).toHaveBeenCalledOnce();
+    answer("limited");
+    expect(await screen.findByRole("button", { name: "Permanently delete" })).toHaveFocus();
   });
 });
