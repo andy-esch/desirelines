@@ -85,7 +85,10 @@ describe("email sign-in", () => {
   it("sends a link, resends it and lets the person change the address", async () => {
     const service = new MockAuthService();
     const send = vi.spyOn(service, "sendSignInLink");
+    const prepare = vi.spyOn(service, "prepareSignInLink");
     open("/auth/email", service);
+    await screen.findByLabelText("Email address");
+    expect(prepare).toHaveBeenCalledOnce();
     await userEvent.type(await screen.findByLabelText("Email address"), " new@example.com ");
     await userEvent.click(screen.getByRole("button", { name: "Email me a link" }));
     expect(await screen.findByText(/sent a sign-in link to new@example.com/)).toHaveTextContent(
@@ -101,6 +104,7 @@ describe("email sign-in", () => {
     ["auth/operation-not-allowed", "Email sign-in isn't available yet."],
     ["auth/too-many-requests", "Too many attempts. Please wait a while, then try again."],
     ["auth/invalid-email", "Enter a valid email address."],
+    ["auth/internal-error", "Turn off any content blocker"],
     ["auth/new-code", "Something went wrong. Please try again."],
   ])("explains %s when a link can't be sent", async (code, message) => {
     const service = new MockAuthService();
@@ -116,7 +120,9 @@ describe("email sign-in", () => {
     const answer = pendingAnswer();
     const { router, service } = open(LINK, new MockAuthService(), strict);
     const finish = vi.spyOn(service, "signInWithLink");
+    const prepare = vi.spyOn(service, "prepareSignInLink");
     expect(await screen.findByText("Checking your access...")).toBeInTheDocument();
+    expect(prepare).not.toHaveBeenCalled();
     expect(window.location.search).toBe("");
     expect(mocks.pageSaw).not.toHaveBeenCalled();
     await answer(null);

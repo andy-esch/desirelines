@@ -31,6 +31,7 @@ const mockAuthService: AuthService = {
   }),
   signIn: vi.fn(),
   signInWithToken: vi.fn(),
+  prepareSignInLink: vi.fn(),
   sendSignInLink: vi.fn(),
   isSignInLink: vi.fn(),
   signInWithLink: vi.fn(),

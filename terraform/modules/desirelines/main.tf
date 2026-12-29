@@ -56,6 +56,8 @@ resource "google_project_service" "required_apis" {
     "monitoring.googleapis.com",
     "telemetry.googleapis.com",
     "cloudscheduler.googleapis.com",
+    "identitytoolkit.googleapis.com",
+    "recaptchaenterprise.googleapis.com",
   ]) : []
 
   project = var.gcp_project_id

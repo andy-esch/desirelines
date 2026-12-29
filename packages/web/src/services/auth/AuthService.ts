@@ -32,6 +32,12 @@ export interface AuthService {
   signInWithToken(customToken: string): Promise<void>;
 
   /**
+   * Load the bot check that protects sendSignInLink. Call it early on the page that
+   * sends links, so it has time to load, and nowhere else.
+   */
+  prepareSignInLink(): void;
+
+  /**
    * Email a sign-in link that returns to this site's /auth/email.
    */
   sendSignInLink(email: string): Promise<void>;
