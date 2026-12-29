@@ -311,6 +311,7 @@ Each package has GoDoc documentation viewable via `go doc`:
 | [config](./config/) | Sport category configuration |
 | [repository](./repository/) | Domain interfaces (ActivityRepository) |
 | [adapters/strava](./adapters/strava/) | Strava API OAuth client |
+| [adapters/firebase](./adapters/firebase/) | Firebase login lookup for the admission check |
 | [adapters/firestore](./adapters/firestore/) | Session admission, invitations, ownership and credential storage |
 
 Logging uses the shared [gcplog](../shared/gcplog/) package.

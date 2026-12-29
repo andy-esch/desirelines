@@ -108,9 +108,10 @@ type Claimant struct {
 	// LoginCreatedAt is when Firebase created the login. One older than the
 	// invitation may not belong to the invitee.
 	LoginCreatedAt time.Time
-	// EmailOnly reports that the current login is enabled, still holds this
-	// verified address and has no other sign-in provider.
-	EmailOnly bool
+	// LinkOnly reports that the current login is enabled, still holds this
+	// verified address, and has no password or other sign-in provider. Whoever
+	// set a password may not be the person who verified the address.
+	LinkOnly bool
 }
 
 // Claimable decides whether a pending invitation can admit a new account.
@@ -132,7 +133,7 @@ func (r *Record) Claimable(c *Claimant, enabled bool, now time.Time) error {
 		return ErrExpired
 	}
 	// Firebase reports creation in milliseconds; compare at that precision.
-	if !c.EmailOnly || c.LoginCreatedAt.Before(r.IssuedAt.Truncate(time.Millisecond)) {
+	if !c.LinkOnly || c.LoginCreatedAt.Before(r.IssuedAt.Truncate(time.Millisecond)) {
 		return ErrConflict
 	}
 	return nil

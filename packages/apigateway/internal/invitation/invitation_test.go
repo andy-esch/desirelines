@@ -89,11 +89,11 @@ func TestClaimable(t *testing.T) {
 			i.claimant.LoginCreatedAt = issued.Truncate(time.Millisecond)
 		}, nil},
 		"unknown login age": {func(i *input) { i.claimant.LoginCreatedAt = time.Time{} }, ErrConflict},
-		"another provider":  {func(i *input) { i.claimant.EmailOnly = false }, ErrConflict},
+		"not link only":     {func(i *input) { i.claimant.LinkOnly = false }, ErrConflict},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := input{record: pending(), enabled: true, now: issued.Add(time.Hour), claimant: Claimant{
-				Session: auth.Session{UID: "me"}, LoginCreatedAt: issued.Add(time.Minute), EmailOnly: true,
+				Session: auth.Session{UID: "me"}, LoginCreatedAt: issued.Add(time.Minute), LinkOnly: true,
 			}}
 			tc.change(&in)
 			if err := in.record.Claimable(&in.claimant, in.enabled, in.now); !errors.Is(err, tc.want) {
