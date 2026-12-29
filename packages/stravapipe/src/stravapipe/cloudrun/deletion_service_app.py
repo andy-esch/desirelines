@@ -1,4 +1,4 @@
-"""Consume athlete deauthorization events and purge the captured owner's data.
+"""Purge an owner's data after a Strava deauthorization or an account deletion.
 
 See docs/guides/deauthorization-cleanup.md for scope, retries and rollout.
 """
@@ -19,6 +19,11 @@ from opentelemetry.metrics import Histogram
 from opentelemetry.trace import Tracer, get_current_span
 from sqlalchemy.orm import Session, sessionmaker
 
+from stravapipe.adapters.firestore.account_deletion import (
+    finish_account_deletion,
+    purge_account_documents,
+    verify_account_deletion,
+)
 from stravapipe.adapters.firestore.activity_connection import (
     PROVIDER,
     ConnectionConflictError,
@@ -67,6 +72,8 @@ from stravapipe.shared.tracing import (
 )
 
 logger = setup_logging(__name__)
+
+ACCOUNT_VERSION_ATTRIBUTE = "account_deletion_version"
 
 
 @dataclass
@@ -233,6 +240,63 @@ def _delete_connection(
     return True
 
 
+def _delete_account(result: DeletionResult, deps: _DeletionDeps) -> bool:
+    """Delete an account that has no provider, keeping its record until the end.
+
+    The login goes after the data and before the record that authorizes a retry.
+    BigQuery is skipped: its rows are keyed by athlete, and this account has none.
+    """
+    uid, delete = result.user_id, deps.delete_login
+    if delete is None:
+        raise RuntimeError("account deletion requires login deletion")
+    if not verify_account_deletion(deps.firestore_client, uid):
+        return False
+    get_current_span().set_attribute("desirelines.user_id", uid)
+
+    def purge_postgres() -> None:
+        with SqlAlchemyUnitOfWork(deps.session_factory) as uow:
+            deleted = uow.activities.delete_by_user(uid)
+            uow.commit()
+        result.pg_deleted = deleted
+
+    def purge_documents() -> None:
+        result.firestore_user_docs_deleted = purge_account_documents(
+            deps.firestore_client, uid
+        )
+
+    def purge_login() -> None:
+        outcome = "deleted" if delete(uid) else "was already gone"
+        logger.info("Firebase Auth login %s", outcome)
+
+    for store, work in (
+        ("postgres", purge_postgres),
+        ("firestore_docs", purge_documents),
+        ("firebase_auth", purge_login),
+        (
+            "account_record",
+            partial(finish_account_deletion, deps.firestore_client, uid),
+        ),
+    ):
+        _try_delete_step(result, deps.tracer, deps.deletion_hist, store, work)
+        if result.has_errors:
+            break
+    return True
+
+
+def _requested_account(req: PubSubRequestContext) -> str:
+    attrs = req.message_attributes
+    uid = attrs.get("account_deletion_uid", "")
+    if attrs[ACCOUNT_VERSION_ATTRIBUTE] != "1" or any(
+        key.startswith("deletion_owner_") for key in attrs
+    ):
+        raise HTTPException(422, "Unsupported account deletion request")
+    try:
+        validate_uid(uid)
+    except ValueError as error:
+        raise HTTPException(422, "Missing or invalid account deletion UID") from error
+    return uid
+
+
 def _captured_owner(req: PubSubRequestContext) -> ActivityOwner:
     event = req.event_data
     if not isinstance(event, dict):
@@ -392,6 +456,56 @@ async def ready(request: Request) -> JSONResponse:
     return build_ready_response(checks)
 
 
+def _deletion_deps(request: Request) -> _DeletionDeps:
+    state = request.app.state
+    return _DeletionDeps(
+        session_factory=state.session_factory,
+        bq_service=state.bq_deletion_service,
+        firestore_client=state.firestore_client,
+        tracer=state.tracer,
+        deletion_hist=state.deletion_histogram,
+        delete_login=state.delete_login,
+    )
+
+
+def _report_outcome(request: Request, result: DeletionResult, kind: str) -> None:
+    """Count the attempt, and fail the delivery if any store needs a retry."""
+    if request.app.state.deletion_counter:
+        request.app.state.deletion_counter.add(
+            1, {"result": "partial_failure" if result.has_errors else "success"}
+        )
+    if result.has_errors:
+        logger.error("%s failed for user %s: %s", kind, result.user_id, result.errors)
+        raise HTTPException(500, f"Partial deletion failure: {result.errors}")
+
+
+def _handle_account_deletion(
+    request: Request, req: PubSubRequestContext
+) -> UserDeletionResponse:
+    result = DeletionResult(user_id=_requested_account(req))
+    found = _delete_account(result, _deletion_deps(request))
+    if found:
+        _report_outcome(request, result, "Account deletion")
+        logger.info(
+            "Account deletion complete for user %s",
+            result.user_id,
+            extra={
+                "cleanup_scope": "account",
+                "pg_deleted": result.pg_deleted,
+                "firestore_docs_deleted": result.firestore_user_docs_deleted,
+            },
+        )
+    else:
+        logger.info("Account was already deleted")
+    return UserDeletionResponse(
+        status=ResponseStatus.DELETED if found else ResponseStatus.SKIPPED,
+        correlation_id=req.correlation_id,
+        user_id=result.user_id,
+        pg_deleted=result.pg_deleted,
+        bq_live_deleted=0,
+    )
+
+
 @app.post("/")
 async def handle_deauth_event(request: Request) -> UserDeletionResponse:
     """Check the captured owner and retry incomplete cleanup via Pub/Sub."""
@@ -424,17 +538,13 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                 },
             )
 
+            if ACCOUNT_VERSION_ATTRIBUTE in req.message_attributes:
+                return _handle_account_deletion(request, req)
+
             owner = _captured_owner(req)
             user_id = owner.uid
             result = DeletionResult(user_id=user_id)
-            deps = _DeletionDeps(
-                session_factory=request.app.state.session_factory,
-                bq_service=request.app.state.bq_deletion_service,
-                firestore_client=request.app.state.firestore_client,
-                tracer=tracer,
-                deletion_hist=request.app.state.deletion_histogram,
-                delete_login=request.app.state.delete_login,
-            )
+            deps = _deletion_deps(request)
             purge_guarded_analytics = request.app.state.purge_guarded_analytics
             if purge_guarded_analytics is not None:
                 authorized = _delete_connection(
@@ -469,25 +579,7 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                     bq_live_deleted=0,
                 )
 
-            # Record metric
-            if request.app.state.deletion_counter:
-                request.app.state.deletion_counter.add(
-                    1,
-                    {
-                        "result": "partial_failure" if result.has_errors else "success",
-                    },
-                )
-
-            if result.has_errors:
-                logger.error(
-                    "Deauthorization cleanup failed for user %s: %s",
-                    user_id,
-                    result.errors,
-                )
-                raise HTTPException(  # noqa: TRY301 — FastAPI idiom; passthrough via `except HTTPException: raise` preserves 500 status
-                    status_code=500,
-                    detail=f"Partial deletion failure: {result.errors}",
-                )
+            _report_outcome(request, result, "Deauthorization cleanup")
 
             cleanup_details = {
                 "cleanup_scope": "connection",

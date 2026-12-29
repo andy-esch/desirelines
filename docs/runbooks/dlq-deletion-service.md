@@ -27,6 +27,22 @@ registry on delivery. Confirm cleanup across PostgreSQL, BigQuery, Firebase Auth
 and Firestore after replay. See [Python readiness failures](python-readiness-failing.md) if
 the service is unhealthy.
 
+## Recover an account deletion
+
+A message with `account_deletion_version` comes from
+[account deletion without a provider](../guides/deauthorization-cleanup.md#account-deletion-without-a-provider).
+The person has already lost access. `users/<uid>` stays in Firestore with `state`
+set to `deleting` until cleanup finishes.
+
+After a store failure, resolve it and [redrive the DLQ](dlq-redrive.md). For a 409, look
+for a provider connection, registry lookup, cleanup receipt or stored tokens. Leave those
+for owner review: the grant and the provider's data need the disconnect cleanup first.
+Never set `state` by hand to make a message pass.
+
+If the message is gone, publish `{}` to `desirelines_deauth_events` with both
+[attributes](../guides/deauthorization-cleanup.md#account-deletion-without-a-provider).
+Confirm that `users/<uid>` is gone afterwards.
+
 ## Recover a disconnect hold
 
 In [scoped cleanup mode](../guides/deauthorization-cleanup.md#disconnect-hold-preparation),

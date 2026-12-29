@@ -234,6 +234,34 @@ def test_unbound_deletion_stays_on_the_dlq(
     ]
 
 
+@pytest.mark.parametrize(
+    ("change", "accepted"),
+    [
+        ({}, True),
+        ({"account_deletion_version": "2"}, False),
+        ({"account_deletion_uid": ""}, False),
+        ({"deletion_owner_uid": "captured-uid"}, False),
+    ],
+)
+def test_account_deletion_replays_only_a_clear_request(
+    change: dict[str, str], accepted: bool
+) -> None:
+    _, topic, subscription = dlq.destinations("deletion-service", "dev")
+    attributes = {
+        "account_deletion_version": "1",
+        "account_deletion_uid": "app-user",
+    } | change
+    transport = Transport([received(b"{}", attributes=attributes)])
+    if accepted:
+        assert dlq.replay(transport, topic, subscription, "JSON", dry_run=False) == 1
+        message = transport.bodies("publish")[0]["messages"][0]
+        assert message["attributes"] == attributes | {"replayed_from_dlq": "true"}
+    else:
+        with pytest.raises(dlq.ReplayError, match="account deletion request"):
+            dlq.replay(transport, topic, subscription, "JSON", dry_run=False)
+        assert not transport.bodies("publish")
+
+
 def test_application_json_is_not_unwrapped_as_a_dead_letter_envelope() -> None:
     data = b'{"message":{"data":"nested application data"},"aspect_type":"create"}'
     transport = Transport([received(data)])

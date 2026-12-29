@@ -232,6 +232,16 @@ def release_pending(
 
 
 def _validate_deauth_replay_attributes(attrs: dict[str, str]) -> None:
+    if "account_deletion_version" in attrs:
+        if (
+            attrs["account_deletion_version"] != "1"
+            or not attrs.get("account_deletion_uid")
+            or any(key.startswith("deletion_owner_") for key in attrs)
+        ):
+            raise ReplayError(
+                "Invalid account deletion request. Review the deletion DLQ before retrying."
+            )
+        return
     version = attrs.get("deletion_owner_version")
     generation = attrs.get("deletion_owner_generation")
     if (

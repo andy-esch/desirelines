@@ -72,7 +72,7 @@
   "firestore_collections": {
     "users": {
       "status": "covered",
-      "reason": "users/{uid} holds account state and the sign-in email; deleted in delete_user_documents. Scoped cleanup keeps it. Also the parent of private, config and connections."
+      "reason": "users/{uid} holds account state and the sign-in email; deleted in delete_user_documents. Scoped cleanup keeps it. Account deletion removes it last, because its deleting state authorizes retries. Also the parent of private, config and connections."
     },
     "private": {
       "status": "covered",
@@ -118,7 +118,7 @@
     },
     "users/{uid}/config/{version}": {
       "status": "runtime_gap",
-      "reason": "The rules allow any version, but cleanup and the web app use only v1. A drift test fails if the web default changes."
+      "reason": "The rules allow any version, but deauthorization cleanup and the web app use only v1. A drift test fails if the web default changes. Account deletion removes every version."
     }
   },
   "firebase_auth_fields": {

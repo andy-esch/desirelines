@@ -349,7 +349,7 @@ def verify_deletion_owner(
     )
 
 
-def _claimed_invitations(
+def claimed_invitations(
     transaction: Transaction, client: Client, uid: str
 ) -> list[DocumentReference]:
     """Find by UID, because the key is a digest of an address we may not have."""
@@ -393,7 +393,7 @@ def delete_user_documents(
             _user_config_ref(user),
             client.collection("allowlist").document(uid),
             user,  # Firestore doesn't delete a parent with its subcollections.
-            *_claimed_invitations(transaction, client, uid),
+            *claimed_invitations(transaction, client, uid),
             *registry_refs,
         ]
         for ref in refs:

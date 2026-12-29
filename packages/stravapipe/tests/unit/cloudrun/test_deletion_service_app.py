@@ -746,3 +746,110 @@ def test_login_deletion_needs_its_flag(enabled: bool) -> None:
         assert configured is not None
         configured("app-user")
     delete.assert_called_once_with(session.return_value, "project", "app-user")
+
+
+ACCOUNT_REQUEST = {
+    "account_deletion_version": "1",
+    "account_deletion_uid": "app-user",
+}
+
+
+class TestAccountDeletion:
+    """Deleting an account that has no provider connection."""
+
+    @pytest.fixture
+    def stores(self, client, mock_services):
+        app = "stravapipe.cloudrun.deletion_service_app"
+        calls = MagicMock()
+        calls.verify.return_value = True
+        calls.documents.return_value = 5
+        calls.login.return_value = True
+        mock_services["delete_login"].side_effect = calls.login
+        with (
+            patch(f"{app}.verify_account_deletion", calls.verify),
+            patch(f"{app}.purge_account_documents", calls.documents),
+            patch(f"{app}.finish_account_deletion", calls.finish),
+            patch(f"{app}.SqlAlchemyUnitOfWork") as uow,
+        ):
+            repository = uow.return_value.__enter__.return_value.activities
+            repository.delete_by_user.side_effect = calls.postgres
+            calls.postgres.return_value = 0
+            yield calls
+
+    def _post(self, client, attributes, payload=None):
+        return client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(payload or {}, attributes=attributes),
+        )
+
+    def test_deletes_the_login_after_the_data_and_the_record_last(
+        self, client, mock_services, stores, caplog
+    ):
+        caplog.set_level("INFO")
+        response = self._post(client, ACCOUNT_REQUEST)
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "deleted"
+        firestore = mock_services["firestore_client"]
+        assert stores.mock_calls == [
+            call.verify(firestore, "app-user"),
+            call.postgres("app-user"),
+            call.documents(firestore, "app-user"),
+            call.login("app-user"),
+            call.finish(firestore, "app-user"),
+        ]
+        mock_services["bq_deletion_service"].run.assert_not_called()
+        # "legacy_account" alerts the operator to confirm a Strava disconnect.
+        assert _finished_scopes(caplog) == ["account"]
+
+    @pytest.mark.parametrize(
+        ("failing", "later"),
+        [
+            ("postgres", ["documents", "login", "finish"]),
+            ("documents", ["login", "finish"]),
+            ("login", ["finish"]),
+            ("finish", []),
+        ],
+    )
+    def test_failure_stops_and_asks_for_a_retry(
+        self, client, stores, caplog, failing, later
+    ):
+        getattr(stores, failing).side_effect = OSError("down")
+        assert self._post(client, ACCOUNT_REQUEST).status_code == 500
+        for store in later:
+            getattr(stores, store).assert_not_called()
+        assert _finished_scopes(caplog) == []
+
+    def test_finished_account_is_acknowledged(self, client, stores):
+        stores.verify.return_value = False
+        response = self._post(client, ACCOUNT_REQUEST)
+        assert (response.status_code, response.json()["status"]) == (200, "skipped")
+        stores.postgres.assert_not_called()
+
+    def test_account_that_never_asked_is_refused(self, client, stores):
+        stores.verify.side_effect = ConnectionConflictError("not requested")
+        assert self._post(client, ACCOUNT_REQUEST).status_code == 409
+        stores.postgres.assert_not_called()
+
+    def test_needs_login_deletion_before_touching_a_store(self, client, stores):
+        from stravapipe.cloudrun.deletion_service_app import app
+
+        app.state.delete_login = None
+        assert self._post(client, ACCOUNT_REQUEST).status_code == 500
+        assert stores.mock_calls == []
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"account_deletion_version": "2"},
+            {"account_deletion_uid": ""},
+            {"account_deletion_uid": "users/other"},
+            _ownership(),
+        ],
+        ids=["version", "missing", "path", "mixed"],
+    )
+    def test_unclear_request_touches_nothing(self, client, stores, change):
+        response = self._post(client, ACCOUNT_REQUEST | change, _make_deauth_payload())
+        assert response.status_code == 422
+        assert stores.mock_calls == []

@@ -178,6 +178,40 @@ original generation. After five failed deliveries the message moves to the
 [deletion DLQ](../runbooks/dlq-deletion-service.md) and the hold stays until it's
 replayed.
 
+## Account deletion without a provider
+
+The same consumer deletes an account that has no connected provider. A person who
+signed up by email and never connected Strava has no athlete event to trigger the
+cleanup above. No service publishes this request yet.
+
+| Pub/Sub attribute | Value |
+|---|---|
+| `account_deletion_version` | `1` |
+| `account_deletion_uid` | The app UID |
+
+The body is an empty JSON object. A message that also carries `deletion_owner_*`
+attributes is rejected.
+
+**The message grants nothing by itself.** The publisher must first remove
+`allowlist/{uid}` and set `users/{uid}.state` to `deleting` in one transaction. The API
+and the Firestore rules refuse that state, so access ends before cleanup starts. The
+[consumer](../../packages/stravapipe/src/stravapipe/adapters/firestore/account_deletion.py)
+returns HTTP 409 for any other state. It also returns 409 while the account has a
+connection, a registry lookup, a cleanup receipt or stored provider tokens, because
+those need the provider cleanup.
+
+Cleanup stops at the first failure and starts again on redelivery:
+
+1. PostgreSQL rows for the UID.
+2. Firestore profile, preferences, admission and the claimed invitation.
+3. The Firebase Auth login, which ends every session.
+4. The `users/{uid}` record. It authorizes each retry, so it goes last.
+
+A message for an account that no longer exists is acknowledged. BigQuery is skipped,
+because its rows are keyed by athlete. The final log entry has
+`cleanup_scope="account"`, which doesn't send the
+[written confirmation alert](../runbooks/account-deleted.md) for Strava disconnects.
+
 ## Deployment and rollback
 
 Verify V2 consumer and replay support in each environment before switching the
