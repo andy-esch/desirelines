@@ -28,8 +28,8 @@ Signed-out users see client-side demo data.
 
 ### Email sign-in
 
-Nothing in the app links to `/auth/email` yet, and the Firebase email provider is
-off, so requesting a link fails there.
+Nothing sends a signed-out visitor to `/auth/email` yet, and the Firebase email provider
+is off, so requesting a link fails there.
 
 1. [The email page](../../packages/web/src/routes/auth/email.tsx) asks Firebase to
    send a link and remembers the address in the browser for an hour.
@@ -116,7 +116,7 @@ Before enabling invitations:
 
 A connected account is deleted by disconnecting at Strava. `POST /v1/identity/deletion`
 covers people who never connected. It is off unless Terraform sets
-`enable_account_deletion`, and the web app has no button for it yet.
+`enable_account_deletion`. The button is in Settings and only appears for email sessions.
 
 The caller must have signed in by email in the last five minutes and must send their own
 UID as confirmation. In one transaction, the gateway removes admission and sets the

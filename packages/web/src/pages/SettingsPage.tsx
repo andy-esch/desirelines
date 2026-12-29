@@ -6,6 +6,7 @@ import { usePreferences } from "../hooks/usePreferences";
 import { SettingsSection } from "../components/settings/SettingsSection";
 import { SettingRow } from "../components/settings/SettingRow";
 import { ThemePicker } from "../components/settings/ThemePicker";
+import { DeleteAccount } from "../components/settings/DeleteAccount";
 import { GoalManagementTable } from "../components/settings/GoalManagementTable";
 import { SportVisibilitySettings } from "../components/settings/SportVisibilitySettings";
 import { CheckIcon } from "../components/icons";
@@ -297,6 +298,13 @@ export default function SettingsPage() {
       <SettingsSection title="Goals" description="Manage your goals across all sports and years">
         <GoalManagementTable />
       </SettingsSection>
+
+      {/* An account from Strava sign-in is deleted by disconnecting there. */}
+      {user?.viaEmail && (
+        <SettingsSection title="Delete Account" description="Permanently remove your account">
+          <DeleteAccount uid={user.uid} />
+        </SettingsSection>
+      )}
 
       {/* The dropdowns stay enabled while saving: disabling the focused one would drop
           keyboard focus to the page. */}

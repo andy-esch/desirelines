@@ -27,6 +27,10 @@ vi.mock("../components/settings/GoalManagementTable", () => ({
   GoalManagementTable: () => <div data-testid="goal-management-table" />,
 }));
 
+vi.mock("../components/settings/DeleteAccount", () => ({
+  DeleteAccount: ({ uid }: { uid: string }) => <div data-testid="delete-account">{uid}</div>,
+}));
+
 import { useAuth } from "../hooks/useAuth";
 import { useUserProfile } from "../hooks/useUserProfile";
 import { usePreferences } from "../hooks/usePreferences";
@@ -118,6 +122,8 @@ describe("SettingsPage", () => {
     expect(screen.queryAllByRole("link", { name: /Strava Profile/ })).toHaveLength(
       viaEmail ? 0 : 1
     );
+    // A Strava account is deleted by disconnecting at Strava.
+    expect(screen.queryAllByTestId("delete-account")).toHaveLength(viaEmail ? 1 : 0);
   });
 
   it("renders settings page for unauthenticated user", async () => {
@@ -151,6 +157,7 @@ describe("SettingsPage", () => {
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     // No user card for unauthenticated
     expect(screen.queryByText("Authenticated Athlete")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("delete-account")).not.toBeInTheDocument();
   });
 
   it("renders user card for authenticated user", async () => {

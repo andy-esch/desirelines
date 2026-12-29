@@ -1,6 +1,7 @@
 import axios from "axios";
 import getClient from "./client";
 import { redactAuthorizationHeader, throwApiError } from "./errors";
+import { logger } from "../lib/logger";
 
 const DENIALS = [
   "NOT_INVITED",
@@ -35,5 +36,46 @@ export async function requestAdmission(signal: AbortSignal): Promise<AdmissionDe
       return DENIALS.find((denial) => denial === code) ?? "REFUSED";
     }
     return throwApiError(err, "requestAdmission");
+  }
+}
+
+/**
+ * Why deletion didn't start. `unfinished` may already have ended access, so offer a
+ * retry and don't say that nothing happened.
+ */
+export type DeletionProblem = "sign_in" | "connected" | "review" | "off" | "limited" | "unfinished";
+
+const DELETION_PROBLEMS: Record<string, DeletionProblem> = {
+  RECENT_SIGN_IN_REQUIRED: "sign_in",
+  PROVIDER_CONNECTED: "connected",
+  ACCOUNT_CONFLICT: "review",
+  ACCOUNT_NOT_FOUND: "review",
+};
+
+/**
+ * Permanently delete the signed-in account. Returns null once deletion has started.
+ *
+ * Takes no abort signal: the server finishes even if the request is cancelled, so
+ * cancelling would only hide the result.
+ */
+export async function requestAccountDeletion(uid: string): Promise<DeletionProblem | null> {
+  try {
+    const { data } = await getClient().post<{ status?: unknown } | undefined>("identity/deletion", {
+      confirm_uid: uid,
+    });
+    return data?.status === "deleting" ? null : "unfinished";
+  } catch (err) {
+    redactAuthorizationHeader(err);
+    const response = axios.isAxiosError(err) ? err.response : undefined;
+    const body: unknown = response?.data;
+    const code = typeof body === "object" && body && "code" in body ? String(body.code) : "";
+    const known = DELETION_PROBLEMS[code];
+    if (known) return known;
+    if (response?.status === 401) return "sign_in";
+    // Without a known code, the route isn't there.
+    if (response?.status === 404) return "off";
+    if (response?.status === 429) return "limited";
+    logger.error("Account deletion failed:", response?.status ?? "no response");
+    return "unfinished";
   }
 }
