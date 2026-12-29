@@ -37,7 +37,7 @@ func lookup(t *testing.T, status int, body string) (*invitation.Login, error) {
 }
 
 const linkLogin = `"localId":"uid","email":"New@example.com","emailVerified":true,"createdAt":"1800000000123",` +
-	`"providerUserInfo":[{"providerId":"password"}]`
+	`"emailLinkSignin":true,"providerUserInfo":[{"providerId":"password"}]`
 
 func TestLoginReportsAPassword(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -45,9 +45,10 @@ func TestLoginReportsAPassword(t *testing.T) {
 		want   bool
 	}{
 		"link only":                    {"", false},
-		"password removed by a link":   {`,"passwordUpdatedAt":1800000000456`, false},
+		"password since removed":       {`,"passwordUpdatedAt":1800000000456`, true},
 		"password":                     {`,"passwordHash":"aGFzaA==","passwordUpdatedAt":1800000000456`, true},
 		"password without hash access": {`,"passwordHash":"UkVEQUNURUQ="`, true},
+		"date sent as text":            {`,"passwordUpdatedAt":"1800000000456"`, true},
 	} {
 		login, err := lookup(t, http.StatusOK, `{"users":[{`+linkLogin+tc.fields+`}]}`)
 		if err != nil {
@@ -55,7 +56,7 @@ func TestLoginReportsAPassword(t *testing.T) {
 		}
 		want := &invitation.Login{
 			Email: "New@example.com", EmailVerified: true, CreatedAt: time.UnixMilli(1_800_000_000_123),
-			Providers: []string{"password"}, HasPassword: tc.want,
+			Providers: []string{"password"}, UsedEmailLink: true, EverHadPassword: tc.want,
 		}
 		if !reflect.DeepEqual(login, want) {
 			t.Errorf("%s: login = %+v", name, login)

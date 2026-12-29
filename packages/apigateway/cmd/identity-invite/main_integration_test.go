@@ -243,7 +243,9 @@ func TestUnverifiedPasswordCannotClaim(t *testing.T) {
 }
 
 // Firebase will email a verification link for a login someone else registered. If the
-// invitee opens it, the password still works and the session looks like a link's.
+// invitee opens it, that person's session looks like a link's, and removing the password
+// doesn't end it. On the hosted service a later sign-in link reuses this login. The
+// emulator makes a separate one, so it can't show that step.
 func TestVerifiedPasswordCannotClaim(t *testing.T) {
 	e := newEnvironment(t)
 	email := e.address(t, "verified")
@@ -257,9 +259,17 @@ func TestVerifiedPasswordCannotClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	authEmulator(t, http.MethodPost, accounts+"signInWithPassword?key=fake", credentials, &squatter)
-	if status, code := e.admit(t, squatter.IDToken); status != http.StatusConflict || code != "ADMISSION_CONFLICT" {
-		t.Errorf("verified password = %d %s", status, code)
+	refused := func(stage string) {
+		t.Helper()
+		if status, code := e.admit(t, squatter.IDToken); status != http.StatusConflict || code != "ADMISSION_CONFLICT" {
+			t.Errorf("%s = %d %s", stage, status, code)
+		}
 	}
+	refused("verified password")
+	authEmulator(t, http.MethodPost, accounts+"update?key=fake", map[string]any{
+		"idToken": squatter.IDToken, "deleteProvider": []string{"password"},
+	}, &struct{}{})
+	refused("password removed")
 	if listed, err := e.command(t, modeList, ""); err != nil || listed["outcome"] != "pending" {
 		t.Errorf("list = %v, %v", listed, err)
 	}

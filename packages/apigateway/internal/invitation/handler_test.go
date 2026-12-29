@@ -44,7 +44,7 @@ func emailSession() auth.Session {
 
 func emailLogin() *Login {
 	return &Login{
-		Email: testEmail, EmailVerified: true, Providers: []string{"password"},
+		Email: testEmail, EmailVerified: true, UsedEmailLink: true, Providers: []string{"password"},
 		CreatedAt: time.UnixMilli(1_800_000_000_123),
 	}
 }
@@ -133,7 +133,8 @@ func TestOnlyACurrentLinkOnlyLoginCanClaim(t *testing.T) {
 		"unverified":      func(l *Login) { l.EmailVerified = false },
 		"changed address": func(l *Login) { l.Email = "other@example.com" },
 		"extra provider":  func(l *Login) { l.Providers = append(l.Providers, "google.com") },
-		"password":        func(l *Login) { l.HasPassword = true },
+		"ever a password": func(l *Login) { l.EverHadPassword = true },
+		"never a link":    func(l *Login) { l.UsedEmailLink = false },
 	} {
 		login := emailLogin()
 		change(login)

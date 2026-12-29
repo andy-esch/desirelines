@@ -31,7 +31,9 @@ type Login struct {
 	Disabled      bool
 	CreatedAt     time.Time
 	Providers     []string
-	HasPassword   bool
+	UsedEmailLink bool
+	// EverHadPassword stays true after the password is removed.
+	EverHadPassword bool
 }
 
 // LoginReader returns an error unless it can read the whole login.
@@ -94,7 +96,8 @@ func newClaimant(session auth.Session, login *Login) *Claimant {
 		return claimant
 	}
 	claimant.LoginCreatedAt = login.CreatedAt
-	claimant.LinkOnly = !login.Disabled && login.EmailVerified && login.Email == session.Email && !login.HasPassword
+	claimant.LinkOnly = !login.Disabled && login.EmailVerified && login.Email == session.Email &&
+		login.UsedEmailLink && !login.EverHadPassword
 	for _, provider := range login.Providers {
 		if provider != emailProvider {
 			claimant.LinkOnly = false

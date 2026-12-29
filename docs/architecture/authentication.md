@@ -71,15 +71,17 @@ New claims stay off unless `identity_migration/independent_accounts` has boolean
 A missing or malformed document disables them. Turning the gate off leaves
 admitted accounts working.
 
-A login that predates its invitation, has a password or another provider, or
+A login that predates its invitation, has ever had a password, has another provider or
 belongs to an existing account needs owner review. Accounts are never merged by
 email, and an old claim never restores removed access.
 
 The password check stops someone who registers an invited address with their own
 password and gets the invitee to open Firebase's address-verification email. That
-password keeps working after verification, and the token looks like a link's. The
+person's session survives the verification, a later sign-in link and removal of the
+password, and its token looks like a link's. The
 [login reader](../../packages/apigateway/adapters/firebase/logins.go) checks the login
-itself. To resolve a refused claim, confirm who owns the address, delete the login in
+itself, including whether it ever had a password. This also refuses an invitee whose link
+removed someone else's unverified password. To resolve a refused claim, confirm who owns the address, delete the login in
 Firebase and have the invitee request a new link. Their open invitation still works.
 A password set after admission doesn't affect access.
 
@@ -107,8 +109,8 @@ Before enabling invitations:
   invitation. Unclaimed invitations stay until an operator deletes them.
 - The email sign-in page must be live, with the Firebase email provider on.
 - Verify on a hosted project, with the gateway's own service account, that a login
-  with a password is refused and a link-only login is admitted. The gateway's role can't
-  read password hashes, so this relies on Firebase returning a placeholder for them.
+  that has or had a password is refused and a link-only login is admitted. The gateway's
+  role can't read password hashes, so this relies on the other fields Firebase returns.
   The Auth emulator doesn't enforce roles and cannot prove this.
 
 The gateway checks the verified session on each request. Its positive cache

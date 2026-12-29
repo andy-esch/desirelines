@@ -109,8 +109,9 @@ type Claimant struct {
 	// invitation may not belong to the invitee.
 	LoginCreatedAt time.Time
 	// LinkOnly reports that the current login is enabled, still holds this
-	// verified address, and has no password or other sign-in provider. Whoever
-	// set a password may not be the person who verified the address.
+	// verified address, and has only ever used email links. Whoever set a password
+	// may not be the person who verified the address, and removing the password
+	// doesn't end their session.
 	LinkOnly bool
 }
 

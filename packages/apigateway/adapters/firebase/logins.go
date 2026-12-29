@@ -24,7 +24,7 @@ const (
 )
 
 // LoginReader reads logins from the Identity Toolkit API. The Admin SDK can't be
-// used here: its GetUser drops the only field that shows a login has a password.
+// used here: its GetUser drops the fields that show how a login has been used.
 type LoginReader struct {
 	client *http.Client
 	url    string
@@ -70,9 +70,12 @@ type lookupResponse struct {
 		ProviderUserInfo []struct {
 			ProviderID string `json:"providerId"`
 		} `json:"providerUserInfo"`
-		// Present whenever the login has a password. Callers without access to
-		// hashes get a fixed placeholder, so never compare or log the value.
+		EmailLinkSignin bool `json:"emailLinkSignin"`
+		// Callers without access to hashes get a fixed placeholder, so never
+		// compare or log the value.
 		PasswordHash string `json:"passwordHash"`
+		// Stays after the password is removed.
+		PasswordUpdatedAt json.RawMessage `json:"passwordUpdatedAt"`
 	} `json:"users"`
 }
 
@@ -106,7 +109,8 @@ func (l *LoginReader) Login(ctx context.Context, uid string) (*invitation.Login,
 	user := &found.Users[0]
 	login := &invitation.Login{
 		Email: user.Email, EmailVerified: user.EmailVerified, Disabled: user.Disabled,
-		CreatedAt: time.UnixMilli(user.CreatedAt), HasPassword: user.PasswordHash != "",
+		CreatedAt: time.UnixMilli(user.CreatedAt), UsedEmailLink: user.EmailLinkSignin,
+		EverHadPassword: user.PasswordHash != "" || len(user.PasswordUpdatedAt) > 0,
 	}
 	for _, provider := range user.ProviderUserInfo {
 		login.Providers = append(login.Providers, provider.ProviderID)
