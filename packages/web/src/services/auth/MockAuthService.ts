@@ -41,6 +41,21 @@ export class MockAuthService implements AuthService {
     return Promise.resolve();
   }
 
+  prepareSignInLink(): void {}
+
+  sendSignInLink(_email: string): Promise<void> {
+    return Promise.resolve();
+  }
+
+  isSignInLink(url: string): boolean {
+    return new URL(url).searchParams.get("mode") === "signIn";
+  }
+
+  signInWithLink(email: string, _link: string): Promise<void> {
+    this.setCurrentUser(MockAuthService.createMockUser({ email, viaEmail: true }));
+    return Promise.resolve();
+  }
+
   signOut(): Promise<void> {
     this.currentUser = null;
     this.notifyListeners();

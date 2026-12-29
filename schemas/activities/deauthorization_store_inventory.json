@@ -72,7 +72,7 @@
   "firestore_collections": {
     "users": {
       "status": "covered",
-      "reason": "Parent collection for per-user subcollections (private, config, connections)."
+      "reason": "users/{uid} holds account state and the sign-in email; deleted in delete_user_documents. Scoped cleanup keeps it. Account deletion removes it last, because its deleting state authorizes retries. Also the parent of private, config and connections."
     },
     "private": {
       "status": "covered",
@@ -99,8 +99,8 @@
       "reason": "Ephemeral V2 retry receipt (subject, generation) cleared when retry converges."
     },
     "invitations": {
-      "status": "staged_gap",
-      "reason": "Holds the invited email address and, once claimed, the app UID. Issuing is disabled. Account deletion must remove it before invitations are enabled."
+      "status": "covered",
+      "reason": "delete_user_documents deletes the invitation the account claimed, which holds its email address. Scoped cleanup keeps it. Unclaimed invitations belong to no account and stay until an operator deletes them."
     },
     "identity_migration": {
       "status": "exempt",
@@ -118,7 +118,7 @@
     },
     "users/{uid}/config/{version}": {
       "status": "runtime_gap",
-      "reason": "The rules allow any version, but cleanup and the web app use only v1. A drift test fails if the web default changes."
+      "reason": "The rules allow any version, but deauthorization cleanup and the web app use only v1. A drift test fails if the web default changes. Account deletion removes every version."
     }
   },
   "firebase_auth_fields": {
@@ -173,6 +173,27 @@
       "retention_seconds": 1209600,
       "status": "covered",
       "reason": "Alerted pull sub for operator triage of exhausted deauth deliveries."
+    },
+    "google_pubsub_topic.account_deletion": {
+      "retention_seconds": 604800,
+      "status": "covered",
+      "reason": "7d queue of account deletion requests. Each holds only the app UID."
+    },
+    "google_pubsub_subscription.account_deletion": {
+      "retention_seconds": 604800,
+      "max_delivery_attempts": 5,
+      "status": "covered",
+      "reason": "Retries unfinished account deletions up to 5 attempts before dead-lettering."
+    },
+    "google_pubsub_topic.account_deletion_dead_letter": {
+      "retention_seconds": 1209600,
+      "status": "covered",
+      "reason": "14d DLQ for failed account deletions; alerted and replayable via dlq_replay.py."
+    },
+    "google_pubsub_subscription.account_deletion_dlq_monitoring": {
+      "retention_seconds": 1209600,
+      "status": "covered",
+      "reason": "Alerted pull sub for operator triage of failed account deletions."
     },
     "google_pubsub_topic.activity_rows": {
       "retention_seconds": 604800,

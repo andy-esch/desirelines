@@ -26,6 +26,53 @@ Signed-out users see client-side demo data.
    before Firebase synchronizes tabs. Firebase verifies the signature and
    issues the ID token used by the API and Firestore.
 
+### Email sign-in
+
+Nothing sends a signed-out visitor to `/auth/email` yet, and the Firebase email provider
+is off, so requesting a link fails there.
+
+1. [The email page](../../packages/web/src/routes/auth/email.tsx) asks Firebase to
+   send a link and remembers the address in the browser for an hour.
+2. The link returns to the same page, which removes it from the URL. If this browser
+   didn't request it, the page asks for the address. It never takes one from the URL,
+   where someone else could have put theirs.
+3. A link never replaces a signed-in session. The person has to sign out first.
+4. [`AuthProvider`](../../packages/web/src/contexts/AuthContext.tsx) asks for
+   [admission](#invitations) at each page load. Until the server confirms it, `user` is
+   null, `loading` stays true and the root layout shows the access notice instead of
+   any page. A failed check offers a retry and never counts as a denial.
+
+Strava sessions skip step 4. The API and Firestore rules check every session either way.
+
+#### Bot check
+
+Anyone can ask the page to email a link to any address. Firebase's reCAPTCHA integration
+limits how many a bot can send. It has three modes:
+
+| Mode | Effect |
+|---|---|
+| `OFF` | No check. This is the default |
+| `AUDIT` | Google scores each request and blocks nothing |
+| `ENFORCE` | Requests without a token are refused, and so are low scores |
+
+`ENFORCE` alone only requires a token, which a bot can also get. The score limit is what
+blocks bots, so [the script](../guides/operations.md#change-the-email-bot-check) that sets
+the mode requires one.
+
+- The check doesn't decide who gets access. [Invitations](#invitations) do.
+- The page asks Firebase for the mode when it opens. It loads reCAPTCHA, with its badge,
+  only in `AUDIT` or `ENFORCE`.
+- **A content blocker can stop the email even in `AUDIT`**, because the Firebase SDK gives up
+  when reCAPTCHA doesn't load. The page explains this.
+- Google creates and uses its own reCAPTCHA key. Don't delete it or make one by hand.
+
+[Terraform](../../terraform/modules/desirelines/identity_platform.tf) owns the APIs and the
+access Google's service account needs. The mode isn't in Terraform because the provider
+doesn't support it.
+
+**App Check is a different feature** and the web app doesn't send its tokens. Don't enforce it
+for Authentication or Firestore, or sign-in and saved data will stop working.
+
 ## Session admission
 
 [The API](../../packages/apigateway/internal/auth/session.go) and
@@ -43,9 +90,9 @@ compatibility path. Seed and verify the account state before removing it.
 ### Invitations
 
 A Firebase login alone grants nothing. After email sign-in, the client calls
-`POST /v1/identity/admission`, the only route that accepts a login without app
-access. It confirms an admitted session, or claims one open invitation and creates
-`allowlist/{uid}` and `users/{uid}` in the same
+`POST /v1/identity/admission`, which accepts a login without app access. So does
+[account deletion](#account-deletion). Admission confirms an admitted session, or claims
+one open invitation and creates `allowlist/{uid}` and `users/{uid}` in the same
 [transaction](../../packages/apigateway/adapters/firestore/invitation_store.go).
 
 New claims stay off unless `identity_migration/independent_accounts` has boolean
@@ -53,9 +100,19 @@ New claims stay off unless `identity_migration/independent_accounts` has boolean
 A missing or malformed document disables them. Turning the gate off leaves
 admitted accounts working.
 
-A login that predates its invitation, has another provider, or belongs to an
-existing account needs owner review. Accounts are never merged by email, and an
-old claim never restores removed access.
+A login that predates its invitation, has ever had a password, has another provider or
+belongs to an existing account needs owner review. Accounts are never merged by
+email, and an old claim never restores removed access.
+
+The password check stops someone who registers an invited address with their own
+password and gets the invitee to open Firebase's address-verification email. That
+person's session survives the verification, a later sign-in link and removal of the
+password, and its token looks like a link's. The
+[login reader](../../packages/apigateway/adapters/firebase/logins.go) checks the login
+itself, including whether it ever had a password. This also refuses an invitee whose link
+removed someone else's unverified password. To resolve a refused claim, confirm who owns the address, delete the login in
+Firebase and have the invitee request a new link. Their open invitation still works.
+A password set after admission doesn't affect access.
 
 The owner issues invitations with an explicit target:
 
@@ -76,12 +133,33 @@ Confirm who owns it, then delete the unused login in Firebase and issue again.
 
 Before enabling invitations:
 
-- Account deletion must also remove the invitation record.
-- The email sign-in page must be live.
-- Verify on a hosted project that a password registered before the invitee follows
-  their link, and any session from it, stop working. Firebase reports passwords and
-  links as the same provider, so the gateway cannot tell them apart. The Auth
-  emulator keeps both working and cannot prove this.
+- Turn on [account deletion](#account-deletion) so that someone who never connects
+  Strava can be deleted. Unclaimed invitations stay until an operator deletes them.
+- The email sign-in page must be live, with the Firebase email provider on and the
+  [bot check](#bot-check) in `ENFORCE`.
+- Verify on a hosted project, with the gateway's own service account, that a login
+  that has or had a password is refused and a link-only login is admitted. The gateway's
+  role can't read password hashes, so this relies on the other fields Firebase returns.
+  The Auth emulator doesn't enforce roles and cannot prove this.
+
+### Account deletion
+
+A connected account is deleted by disconnecting at Strava. `POST /v1/identity/deletion`
+covers people who never connected. It is off unless Terraform sets
+`enable_account_deletion`. The button is in Settings and only appears for email sessions.
+
+The caller must have signed in by email in the last five minutes and must send their own
+UID as confirmation. In one transaction, the gateway removes admission and sets the
+account to `deleting`. It then asks the deletion service to
+[remove the data and the login](../guides/deauthorization-cleanup.md#account-deletion-without-a-provider).
+
+Closing the page doesn't interrupt this. If a step fails, the caller gets a 503 and can
+repeat the call, even though their access may have ended. If they don't, the account can
+stay in `deleting`. The gateway logs `Account deletion did not finish` with the UID and
+an alert tells the operator to
+[send the request](../runbooks/dlq-deletion-service.md#recover-an-account-deletion).
+
+### Session checks
 
 The gateway checks the verified session on each request. Its positive cache
 keys on UID, provider, email and verification status. Removal can take up to
@@ -188,6 +266,7 @@ reaching Firestore or the demo's storage around it.
   [Compose emulator](../../local-dev/containers/firebase-emulators/README.md#files)
   runs open. CI mounts the actual Firestore rules.
 - Firebase Emulator UI available at `http://localhost:4000`
+- The email page skips the bot check with the emulator
 
 ```
 Local dev flow:
@@ -208,6 +287,7 @@ See the [local frontend setup](../guides/frontend-local-dev.md).
 |-----------|------|
 | OAuth handler | `packages/apigateway/internal/auth/handler.go` |
 | Email admission | `packages/apigateway/internal/invitation/handler.go` |
+| Firebase login reader | `packages/apigateway/adapters/firebase/logins.go` |
 | Auth interfaces | `packages/apigateway/internal/auth/interfaces.go` |
 | Auth middleware | `packages/apigateway/middleware/auth.go` |
 | Strava OAuth client | `packages/apigateway/adapters/strava/oauth.go` |
@@ -218,6 +298,7 @@ See the [local frontend setup](../guides/frontend-local-dev.md).
 | Auth service | `packages/web/src/services/auth/FirebaseAuthService.ts` |
 | Auth context | `packages/web/src/contexts/AuthContext.tsx` |
 | Auth start route | `packages/web/src/routes/auth/start.tsx` |
+| Email sign-in route | `packages/web/src/routes/auth/email.tsx` |
 | Auth complete route | `packages/web/src/routes/auth/complete.tsx` |
 | Auth error route | `packages/web/src/routes/auth/error.tsx` |
 | API client | `packages/web/src/api/client.ts` |

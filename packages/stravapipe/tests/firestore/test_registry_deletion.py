@@ -36,6 +36,10 @@ from tests.integration.helpers import (
 )
 
 
+def account(uid: str) -> dict:
+    return {"state": "active", "sign_in_email": f"{uid}@example.com"}
+
+
 def seed(client: Client, uid: str, subject: str) -> dict:
     record = {
         "schema_version": 1,
@@ -48,6 +52,7 @@ def seed(client: Client, uid: str, subject: str) -> dict:
         "bootstrap_id": "test",
     }
     client.document(f"allowlist/{uid}").set({})
+    client.document(f"users/{uid}").set(account(uid))
     client.document(f"users/{uid}/private/strava_tokens").set({"canary": "private"})
     client.document(f"users/{uid}/private/profile").set(
         {"strava_athlete_id": int(subject)}
@@ -62,9 +67,9 @@ def test_deletion_is_idempotent_and_preserves_other_owner(client: Client) -> Non
     seed(client, "app-user", "111")
     other = seed(client, "111", "222")
     verify_deletion_owner(client, "app-user", "111")
-    assert delete_user_documents(client, "app-user", "111") == 6
+    assert delete_user_documents(client, "app-user", "111") == 7
     verify_deletion_owner(client, "app-user", "111")  # Reply lost after commit.
-    assert delete_user_documents(client, "app-user", "111") == 4
+    assert delete_user_documents(client, "app-user", "111") == 5
     for path in (
         "allowlist/app-user",
         "provider_accounts/strava:111",
@@ -99,7 +104,7 @@ def test_v2_partial_cleanup_resumes_from_its_receipt(client: Client) -> None:
         delete_user_documents(
             client, "app-user", "111", generation=generation, retry_pending=True
         )
-        == 6
+        == 7
     )
     assert not client.document("provider_accounts/strava:111").get().exists
     assert not client.document("users/app-user/connections/strava").get().exists
@@ -188,7 +193,7 @@ def test_conflict_aborts_all_firestore_deletes_and_can_retry(
     assert client.document("allowlist/app-user").get().exists
     assert client.document("users/app-user/private/strava_tokens").get().exists
     ref.set(record)
-    assert delete_user_documents(client, "app-user", "111") == 6
+    assert delete_user_documents(client, "app-user", "111") == 7
 
 
 def test_bootstrap_racing_deletion_cannot_resurrect_mapping(client: Client) -> None:
@@ -350,7 +355,7 @@ def test_cleanup_leaves_only_app_owned_documents(client: Client, scoped: bool) -
     before_update = config.set(APP_CONFIG).update_time
     unrelated = ("allowlist/111", "provider_accounts/strava:222", "users/111")
     before = _stored(client, *unrelated)
-    assert len(before) == 6
+    assert len(before) == 7
     generation = _generation(client, "111")
 
     if scoped:
@@ -368,11 +373,39 @@ def test_cleanup_leaves_only_app_owned_documents(client: Client, scoped: bool) -
         f"{PENDING_DEAUTH_COLLECTION}/app-user",
     )
     assert remaining == (
-        {"allowlist/app-user": {}, "users/app-user/config/v1": APP_CONFIG}
+        {
+            "allowlist/app-user": {},
+            "users/app-user": account("app-user"),
+            "users/app-user/config/v1": APP_CONFIG,
+        }
         if scoped
         else {}
     )
     assert _stored(client, *unrelated) == before
+
+
+@pytest.mark.parametrize("scoped", [True, False], ids=["scoped", "legacy"])
+def test_only_account_deletion_removes_its_claimed_invitation(
+    client: Client, scoped: bool
+) -> None:
+    seed(client, "app-user", "111")
+    invitations = {
+        "invitations/mine": {"status": "claimed", "claimed_uid": "app-user"},
+        "invitations/other": {"status": "claimed", "claimed_uid": "111"},
+        # Go writes an empty UID until an invitation is claimed.
+        "invitations/pending": {"status": "pending", "claimed_uid": ""},
+    }
+    for path, invitation in invitations.items():
+        client.document(path).set(invitation)
+    generation = _generation(client, "111")
+
+    if scoped:
+        hold_connection_for_cleanup(client, "app-user", "111", generation=generation)
+        finalize_connection_cleanup(client, "app-user", "111", generation=generation)
+    else:
+        delete_user_documents(client, "app-user", "111", generation=generation)
+        del invitations["invitations/mine"]
+    assert _stored(client, *invitations, "invitations/mine") == invitations
 
 
 def test_scoped_cleanup_removes_strava_links_from_annotations(client: Client) -> None:
@@ -518,7 +551,9 @@ def seeded_connection(client: Client):
             )
             insert_mapped_activity(operator, 55, 100, uid=uid, subject=subject)
             insert_mapped_activity(operator, 56, 100, uid=subject, subject="111")
-        deps = _DeletionDeps(sessionmaker(engine), MagicMock(), client, None, None)
+        deps = _DeletionDeps(
+            sessionmaker(engine), MagicMock(), client, None, None, MagicMock()
+        )
         yield engine, ActivityOwner(uid, subject, generation), deps
 
 

@@ -14,6 +14,12 @@ import (
 	"google.golang.org/api/iterator"
 )
 
+// Values of users/{uid}.state. Only an active account has access.
+const (
+	accountActive   = "active"
+	accountDeleting = "deleting"
+)
+
 // InvitationStore issues, revokes and claims invitations. Every decision is made
 // inside one Firestore transaction and timed by Firestore's clock, so operator
 // machines and gateway instances cannot disagree about expiry.
@@ -112,7 +118,7 @@ func (s *InvitationStore) Admit(ctx context.Context, claimant *invitation.Claima
 			// No bridge_retired_at: only a legacy account can use Strava sign-in.
 			// Keep the token's exact address, which session checks compare against.
 			tx.Create(refs[1], map[string]any{
-				"state": "active", "sign_in_email": session.Email, "email_enrolled_at": now,
+				"state": accountActive, "sign_in_email": session.Email, "email_enrolled_at": now,
 			}),
 		)
 	})
@@ -130,7 +136,7 @@ func checkAdmitted(session auth.Session, docs []*firestore.DocumentSnapshot) err
 	if allowed {
 		return nil
 	}
-	if docs[1].Exists() && docs[1].Data()["state"] != "active" {
+	if docs[1].Exists() && docs[1].Data()["state"] != accountActive {
 		return invitation.ErrNotInvited
 	}
 	return invitation.ErrConflict

@@ -113,7 +113,7 @@ const THEME_OPTIONS: readonly { value: ThemePreference; label: string; icon: Rea
  * Account dropdown menu for the header
  *
  * Shows user information and auth controls in a dropdown:
- * - Authenticated: display name, Strava status, Settings link, Sign Out
+ * - Authenticated: display name, Strava status or email, Settings link, Sign Out
  * - Demo mode: "Not logged in", Settings link, Sign In button
  */
 export function AccountDropdown({
@@ -297,7 +297,7 @@ export function AccountDropdown({
                   style={{ color: "var(--color-success)", fontSize: "0.75rem" }}
                 >
                   <CheckIcon />
-                  <span>Connected to Strava</span>
+                  <span>{user.viaEmail ? user.email : "Connected to Strava"}</span>
                 </div>
               </>
             ) : (

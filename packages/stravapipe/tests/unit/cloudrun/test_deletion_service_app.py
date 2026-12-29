@@ -14,10 +14,10 @@ from stravapipe.domain.ownership import ActivityOwner, ActivityOwnershipError
 from .conftest import make_cloudevent_headers, make_pubsub_body
 
 
-def _contract_fixture() -> dict:
-    path = Path(__file__).parents[5] / "schemas/test-fixtures/deletion_ownership.json"
+def _contract_fixture(name: str = "deletion_ownership.json") -> dict:
+    path = Path(__file__).parents[5] / "schemas/test-fixtures" / name
     if not path.exists():
-        path = Path("test-fixtures/deletion_ownership.json")
+        path = Path("test-fixtures") / name
     return json.loads(path.read_text())
 
 
@@ -67,6 +67,7 @@ def mock_services():
         "bq_deletion_service": MagicMock(),
         "firestore_client": MagicMock(),
         "delete_login": MagicMock(return_value=True),
+        "delete_account_login": MagicMock(return_value=True),
     }
 
 
@@ -109,6 +110,7 @@ def client(mock_deletion_config, mock_services):
             app.state.bq_deletion_service = mock_services["bq_deletion_service"]
             app.state.firestore_client = mock_services["firestore_client"]
             app.state.delete_login = mock_services["delete_login"]
+            app.state.delete_account_login = mock_services["delete_account_login"]
             # Override the MagicMock timeout that lifespan picked up from the
             # mocked config — asyncio.wait_for needs a real number.
             app.state.readiness_timeout = 5.0
@@ -729,7 +731,7 @@ def test_scoped_mode_rejects_unreviewed_analytics_target(scoped_mode, setting):
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_login_deletion_needs_its_flag(enabled: bool) -> None:
+def test_only_legacy_login_deletion_needs_its_flag(enabled: bool) -> None:
     from stravapipe.cloudrun import deletion_service_app as service
 
     config = MagicMock(enable_legacy_login_deletion=enabled, project_id="project")
@@ -738,11 +740,153 @@ def test_login_deletion_needs_its_flag(enabled: bool) -> None:
         patch.object(service, "AuthorizedSession") as session,
         patch.object(service, "delete_login") as delete,
     ):
-        configured = service._configure_login_deletion(config)
-        if not enabled:
-            assert configured is None
-            adc.assert_not_called()
-            return
-        assert configured is not None
-        configured("app-user")
+        account, legacy = service._configure_login_deletion(config)
+        adc.assert_not_called()  # Local development starts without credentials.
+        assert legacy == (account if enabled else None)
+        account("app-user")
     delete.assert_called_once_with(session.return_value, "project", "app-user")
+
+
+ACCOUNT_REQUEST = _contract_fixture("account_deletion.json")["attributes"]
+
+
+class TestAccountDeletion:
+    """Deleting an account that has no provider connection."""
+
+    @pytest.fixture
+    def stores(self, client, mock_services):
+        app = "stravapipe.cloudrun.deletion_service_app"
+        calls = MagicMock()
+        calls.verify.return_value = True
+        calls.documents.return_value = 5
+        calls.login.return_value = True
+        mock_services["delete_account_login"].side_effect = calls.login
+        with (
+            patch(f"{app}.verify_account_deletion", calls.verify),
+            patch(f"{app}.purge_account_documents", calls.documents),
+            patch(f"{app}.finish_account_deletion", calls.finish),
+            patch(f"{app}.SqlAlchemyUnitOfWork") as uow,
+        ):
+            repository = uow.return_value.__enter__.return_value.activities
+            repository.delete_by_user.side_effect = calls.postgres
+            repository.require_no_connection.side_effect = calls.unbound
+            calls.postgres.return_value = 0
+            yield calls
+
+    def _post(self, client, attributes, payload=None, path="/account-deletion"):
+        return client.post(
+            path,
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(payload or {}, attributes=attributes),
+        )
+
+    def test_deletes_the_login_after_the_data_and_the_record_last(
+        self, client, mock_services, stores, caplog
+    ):
+        caplog.set_level("INFO")
+        response = self._post(client, ACCOUNT_REQUEST)
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "deleted"
+        firestore = mock_services["firestore_client"]
+        assert stores.mock_calls == [
+            call.verify(firestore, "app-user"),
+            call.unbound("app-user"),
+            call.postgres("app-user"),
+            call.documents(firestore, "app-user"),
+            call.login("app-user"),
+            call.finish(firestore, "app-user"),
+        ]
+        mock_services["bq_deletion_service"].run.assert_not_called()
+        # "legacy_account" alerts the operator to confirm a Strava disconnect.
+        assert _finished_scopes(caplog) == ["account"]
+        mock_services["delete_login"].assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("failing", "later"),
+        [
+            ("postgres", ["documents", "login", "finish"]),
+            ("documents", ["login", "finish"]),
+            ("login", ["finish"]),
+            ("finish", []),
+        ],
+    )
+    def test_failure_stops_and_asks_for_a_retry(
+        self, client, stores, caplog, failing, later
+    ):
+        getattr(stores, failing).side_effect = OSError("down")
+        assert self._post(client, ACCOUNT_REQUEST).status_code == 500
+        for store in later:
+            getattr(stores, store).assert_not_called()
+        assert _finished_scopes(caplog) == []
+
+    def test_finished_account_is_acknowledged(self, client, stores):
+        stores.verify.return_value = False
+        response = self._post(client, ACCOUNT_REQUEST)
+        assert (response.status_code, response.json()["status"]) == (200, "skipped")
+        stores.postgres.assert_not_called()
+
+    def test_account_that_never_asked_is_refused(self, client, stores):
+        stores.verify.side_effect = ConnectionConflictError("not requested")
+        assert self._post(client, ACCOUNT_REQUEST).status_code == 409
+        stores.postgres.assert_not_called()
+
+    @pytest.mark.parametrize("store", ["documents", "finish"])
+    def test_conflict_during_cleanup_is_not_a_store_failure(
+        self, client, stores, store
+    ):
+        getattr(stores, store).side_effect = ConnectionConflictError("reconnected")
+        assert self._post(client, ACCOUNT_REQUEST).status_code == 409
+
+    def test_leftover_sql_binding_stops_before_any_delete(self, client, stores):
+        stores.unbound.side_effect = ActivityOwnershipError("still bound")
+        assert self._post(client, ACCOUNT_REQUEST).status_code == 409
+        for store in ("postgres", "documents", "login", "finish"):
+            getattr(stores, store).assert_not_called()
+
+    @pytest.mark.parametrize("failing", [False, True])
+    def test_counts_each_attempt(self, client, stores, failing):
+        from stravapipe.cloudrun.deletion_service_app import app
+
+        app.state.deletion_counter = MagicMock()
+        if failing:
+            stores.postgres.side_effect = OSError("down")
+        self._post(client, ACCOUNT_REQUEST)
+        app.state.deletion_counter.add.assert_called_once_with(
+            1, {"result": "partial_failure" if failing else "success"}
+        )
+
+    @pytest.mark.parametrize("path", ["/", "/account-deletion"])
+    def test_each_route_refuses_the_other_topics_messages(
+        self, client, mock_services, stores, path
+    ):
+        # The gateway can publish to the account topic only. A Strava ownership claim
+        # must be worthless there, because "/" acts on it without a stored request.
+        if path == "/":
+            response = self._post(client, ACCOUNT_REQUEST, path=path)
+        else:
+            response = self._post(client, _ownership(), _make_deauth_payload())
+        assert response.status_code == 422
+        assert stores.mock_calls == []
+        mock_services["purge"].assert_not_called()
+        mock_services["bq_deletion_service"].run.assert_not_called()
+
+    @pytest.mark.parametrize("payload", [_make_deauth_payload(), ["x"]])
+    def test_body_must_be_empty(self, client, stores, payload):
+        response = self._post(client, ACCOUNT_REQUEST, payload)
+        assert response.status_code == 422
+        assert stores.mock_calls == []
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"account_deletion_version": "2"},
+            {"account_deletion_uid": ""},
+            {"account_deletion_uid": "users/other"},
+        ],
+        ids=["version", "missing", "path"],
+    )
+    def test_unclear_request_touches_nothing(self, client, stores, change):
+        response = self._post(client, ACCOUNT_REQUEST | change)
+        assert response.status_code == 422
+        assert stores.mock_calls == []

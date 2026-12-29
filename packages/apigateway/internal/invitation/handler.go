@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	firebaseauth "firebase.google.com/go/v4/auth"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/server"
 	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
@@ -25,9 +24,21 @@ type Admitter interface {
 	Admit(ctx context.Context, claimant *Claimant) error
 }
 
-// LoginReader reads the current Firebase login.
+// Login is the current state of a Firebase login.
+type Login struct {
+	Email         string
+	EmailVerified bool
+	Disabled      bool
+	CreatedAt     time.Time
+	Providers     []string
+	UsedEmailLink bool
+	// EverHadPassword stays true after the password is removed.
+	EverHadPassword bool
+}
+
+// LoginReader returns an error unless it can read the whole login.
 type LoginReader interface {
-	GetUser(ctx context.Context, uid string) (*firebaseauth.UserRecord, error)
+	Login(ctx context.Context, uid string) (*Login, error)
 }
 
 // Handler serves the admission check that follows email sign-in.
@@ -66,7 +77,7 @@ func (h *Handler) HandleAdmission(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), admissionTimeout)
 	defer cancel()
 	// Read the login here: the claim runs in a transaction that may retry.
-	login, err := h.logins.GetUser(ctx, session.UID)
+	login, err := h.logins.Login(ctx, session.UID)
 	if err != nil {
 		h.unavailable(w, r, session, err)
 		return
@@ -79,16 +90,17 @@ func (h *Handler) HandleAdmission(w http.ResponseWriter, r *http.Request) {
 	h.deny(w, r, session, err)
 }
 
-func newClaimant(session auth.Session, login *firebaseauth.UserRecord) *Claimant {
+func newClaimant(session auth.Session, login *Login) *Claimant {
 	claimant := &Claimant{Session: session}
-	if login == nil || login.UserInfo == nil || login.UserMetadata == nil {
+	if login == nil {
 		return claimant
 	}
-	claimant.LoginCreatedAt = time.UnixMilli(login.UserMetadata.CreationTimestamp)
-	claimant.EmailOnly = !login.Disabled && login.EmailVerified && login.Email == session.Email
-	for _, provider := range login.ProviderUserInfo {
-		if provider == nil || provider.ProviderID != emailProvider {
-			claimant.EmailOnly = false
+	claimant.LoginCreatedAt = login.CreatedAt
+	claimant.LinkOnly = !login.Disabled && login.EmailVerified && login.Email == session.Email &&
+		login.UsedEmailLink && !login.EverHadPassword
+	for _, provider := range login.Providers {
+		if provider != emailProvider {
+			claimant.LinkOnly = false
 		}
 	}
 	return claimant

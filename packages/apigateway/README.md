@@ -307,11 +307,14 @@ Each package has GoDoc documentation viewable via `go doc`:
 | [pkg/cors](./pkg/cors/) | CORS origin handling |
 | [middleware](./middleware/) | Firebase JWT authentication |
 | [internal/invitation](./internal/invitation/) | Invitation rules and the email admission endpoint |
+| [internal/accountdeletion](./internal/accountdeletion/) | Account deletion rules and endpoint |
 | [cmd/identity-invite](./cmd/identity-invite/) | Owner command to invite people by email |
 | [config](./config/) | Sport category configuration |
 | [repository](./repository/) | Domain interfaces (ActivityRepository) |
 | [adapters/strava](./adapters/strava/) | Strava API OAuth client |
-| [adapters/firestore](./adapters/firestore/) | Session admission, invitations, ownership and credential storage |
+| [adapters/firebase](./adapters/firebase/) | Firebase login lookup for the admission check |
+| [adapters/firestore](./adapters/firestore/) | Session admission, invitations, account deletion, ownership and credential storage |
+| [adapters/pubsub](./adapters/pubsub/) | Account deletion requests to the deletion service |
 
 Logging uses the shared [gcplog](../shared/gcplog/) package.
 

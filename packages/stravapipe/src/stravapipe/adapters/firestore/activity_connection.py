@@ -6,7 +6,7 @@ from typing import Any, cast
 from unicodedata import category
 
 from google.api_core.datetime_helpers import DatetimeWithNanoseconds
-from google.cloud.firestore_v1 import Client, Transaction, transactional
+from google.cloud.firestore_v1 import Client, FieldFilter, Transaction, transactional
 from google.cloud.firestore_v1.document import DocumentReference
 
 from stravapipe.domain.ownership import ActivityOwner
@@ -15,6 +15,7 @@ from stravapipe.exceptions import StravaPipeError
 LOOKUPS_COLLECTION = "provider_accounts"
 CONNECTIONS_COLLECTION = "connections"
 PENDING_DEAUTH_COLLECTION = "deauthorization_cleanup_pending"
+INVITATIONS_COLLECTION = "invitations"
 PROVIDER = "strava"
 DISCONNECTED = "disconnected"
 MAX_UID_LENGTH = 128
@@ -348,6 +349,18 @@ def verify_deletion_owner(
     )
 
 
+def claimed_invitations(
+    transaction: Transaction, client: Client, uid: str
+) -> list[DocumentReference]:
+    """Find by UID, because the key is a digest of an address we may not have."""
+    invitations = client.collection(INVITATIONS_COLLECTION)
+    claimed = invitations.where(filter=FieldFilter("claimed_uid", "==", uid))
+    return [
+        invitations.document(snapshot.id)
+        for snapshot in claimed.get(transaction=transaction)
+    ]
+
+
 def delete_user_documents(
     client: Client,
     uid: str,
@@ -379,6 +392,8 @@ def delete_user_documents(
             *_strava_private_refs(user),
             _user_config_ref(user),
             client.collection("allowlist").document(uid),
+            user,  # Firestore doesn't delete a parent with its subcollections.
+            *claimed_invitations(transaction, client, uid),
             *registry_refs,
         ]
         for ref in refs:

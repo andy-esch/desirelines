@@ -28,6 +28,14 @@ describe("AccountDropdown", () => {
     fireEvent.click(screen.getByRole("button", { name: /account menu/i }));
   };
 
+  it("shows an email account's address instead of a Strava connection", () => {
+    const user = { uid: "u", email: "rider@example.com", displayName: null, viaEmail: true };
+    render(<AccountDropdown user={user} onSignIn={vi.fn()} onSignOut={vi.fn()} />);
+    openMenu();
+    expect(screen.getByText("rider@example.com")).toBeInTheDocument();
+    expect(screen.queryByText("Connected to Strava")).not.toBeInTheDocument();
+  });
+
   it("toggles actionLoading during sign-in and closes the menu on success", async () => {
     // Controllable promise so we can observe the pending (actionLoading) state.
     let resolveSignIn!: () => void;

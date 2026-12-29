@@ -240,6 +240,7 @@ export default defineConfig(({ mode }) => {
     "src/hooks/**/*.{test,spec}.ts", // React hooks via renderHook
     "src/lib/configErrorPage.test.ts", // DOM rendering via document.createElement
     "src/lib/global-error-handlers.test.ts", // window ErrorEvent dispatch
+    "src/services/auth/FirebaseAuthService.test.ts", // localStorage + window.location
     "src/themes/bootScript.test.ts", // document.head / dataset / matchMedia
     "src/themes/fontPreloads.test.ts", // document.head <link> queries
     "src/utils/chunkLoadHandler.test.ts", // sessionStorage + window.location

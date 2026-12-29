@@ -320,6 +320,16 @@ def test_legacy_cleanup_closes_only_the_captured_binding_and_retries(logins):
         logins.execute(CHECK, BINDING)
 
 
+def test_account_deletion_check_refuses_a_binding_and_closes_none(logins):
+    become(logins, "deletion")
+    repo = SqlAlchemyActivityRepository(logins)
+    repo.require_no_connection("never-connected")
+    with pytest.raises(ActivityOwnershipError, match="still has"):
+        repo.require_no_connection(OWNER.uid)
+    become(logins, "writer")
+    logins.execute(CHECK, BINDING)
+
+
 @pytest.mark.parametrize(
     "captured",
     [

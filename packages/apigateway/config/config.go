@@ -116,7 +116,7 @@ func loadEnvironment() (Environment, error) {
 // emulatorHostVars are the emulator switches honored by the SDKs the gateway
 // uses. Each one silently redirects its SDK, and the Firebase Auth emulator
 // mode also skips ID token signature checks.
-var emulatorHostVars = []string{"FIREBASE_AUTH_EMULATOR_HOST", "FIRESTORE_EMULATOR_HOST"}
+var emulatorHostVars = []string{"FIREBASE_AUTH_EMULATOR_HOST", "FIRESTORE_EMULATOR_HOST", "PUBSUB_EMULATOR_HOST"}
 
 // rejectEmulatorsOutsideLocal fails boot when a dev or prod service would
 // start against an emulator, for example from an env block copied from local.
@@ -170,6 +170,9 @@ type Config struct {
 	// AllowlistCacheTTL controls the positive per-request authorization cache.
 	// Zero disables it; negative decisions and Firestore errors are never cached.
 	AllowlistCacheTTL time.Duration
+	// AccountDeletionTopic is the Pub/Sub topic the deletion service consumes. Empty
+	// turns off the account deletion endpoint.
+	AccountDeletionTopic string
 }
 
 // LoadConfig loads non-secret configuration from environment variables.
@@ -258,6 +261,7 @@ func LoadConfig() (*Config, error) {
 		ReadinessAudience:      readinessAudience,
 		ReadinessCallerSubject: readinessCallerSubject,
 		AllowlistCacheTTL:      allowlistCacheTTL,
+		AccountDeletionTopic:   os.Getenv("ACCOUNT_DELETION_TOPIC"),
 	}, nil
 }
 
@@ -403,5 +407,6 @@ func (c *Config) LogAttrs() []any {
 		"readiness_timeout", c.ReadinessTimeout,
 		"readiness_audience", c.ReadinessAudience,
 		"allowlist_cache_ttl", c.AllowlistCacheTTL,
+		"account_deletion_topic", c.AccountDeletionTopic,
 	}
 }

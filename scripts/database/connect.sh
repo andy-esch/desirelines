@@ -29,7 +29,7 @@ if [[ -z "$ENVIRONMENT" ]]; then
   echo ""
   echo "Roles:"
   echo "  --admin      Full admin access (default)"
-  echo "  --apigateway Read-only access (apigateway role)"
+  echo "  --apigateway Read-only access (apigateway role); no activity rows unless app.current_user_id is set"
   echo "  --writer     Write access (postgres-writer role)"
   echo "  --backfill   Write access (backfill job role)"
   echo "  --deletion   Write access (deletion-service role)"

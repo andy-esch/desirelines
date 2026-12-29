@@ -347,6 +347,11 @@ class ActivityRepository(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def require_no_connection(self, user_id: str) -> None:
+        """Raise ActivityOwnershipError if a provider connection is still bound."""
+        raise NotImplementedError
+
+    @abstractmethod
     def purge_connection(self, owner: ActivityOwner) -> int:
         """Close the captured connection and purge its owned activity rows."""
         raise NotImplementedError

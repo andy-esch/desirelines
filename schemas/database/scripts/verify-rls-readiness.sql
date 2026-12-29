@@ -22,7 +22,8 @@
 --   3. Every table in schema desirelines is explicitly classified as either
 --      protected (7 tables) or exempt (3 non-tenant/metadata tables).
 --   4. Every protected table is owned by desirelines_ddl_grp, has FORCE RLS
---      disabled, has zero PUBLIC privileges, and grants ro_grp only SELECT on
+--      disabled, has zero PUBLIC privileges, and grants ro_grp and the read-only
+--      logins (table-wide, per-column or directly) only SELECT on
 --      the 4 API-readable tables (zero privileges on fences, tombstones, and
 --      connection bindings).
 --   5. No view without security_invoker=true and no materialized view in
@@ -43,6 +44,7 @@ DECLARE
     setting_rec RECORD;
     tbl TEXT;
     cls_rec RECORD;
+    ro_role TEXT;
     unclassified_tbl TEXT;
     bad_view RECORD;
     bad_func RECORD;
@@ -109,7 +111,8 @@ BEGIN
               drs.setrole = 0
               OR r.rolname = ANY(runtime_logins || ARRAY['desirelines_ro_grp', 'desirelines_dml_grp'])
           )
-          AND lower(s) ~ '^row_security\s*=\s*(off|false|0|no)$'
+          AND split_part(s, '=', 1) = 'row_security'
+          AND NOT split_part(s, '=', 2)::boolean
     LOOP
         RAISE EXCEPTION 'persisted row_security override on %: %', setting_rec.target, setting_rec.setting;
     END LOOP;
@@ -207,23 +210,31 @@ BEGIN
             RAISE EXCEPTION 'table desirelines.% has FORCE ROW LEVEL SECURITY enabled (breaks owner inventory/SECURITY DEFINER assumptions)', tbl;
         END IF;
 
-        IF has_table_privilege('public', 'desirelines.' || tbl,
-                'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') THEN
+        IF has_any_column_privilege('public', 'desirelines.' || tbl,
+                'SELECT, INSERT, UPDATE, REFERENCES')
+           OR has_table_privilege('public', 'desirelines.' || tbl,
+                'DELETE, TRUNCATE, TRIGGER, MAINTAIN') THEN
             RAISE EXCEPTION 'PUBLIC has unexpected privileges on desirelines.%', tbl;
         END IF;
 
-        IF tbl = ANY(deny_ro_tables) THEN
-            IF has_table_privilege('desirelines_ro_grp', 'desirelines.' || tbl,
-                    'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') THEN
-                RAISE EXCEPTION 'desirelines_ro_grp has unexpected privileges on denied table desirelines.%', tbl;
+        -- Check the logins as well as the group, to catch direct grants.
+        -- has_any_column_privilege covers both table-wide and column grants.
+        FOR ro_role IN
+            SELECT rolname FROM pg_roles
+            WHERE rolname IN ('desirelines_ro_grp', 'apigateway', 'reader')
+        LOOP
+            IF has_any_column_privilege(ro_role, 'desirelines.' || tbl,
+                    'INSERT, UPDATE, REFERENCES')
+               OR has_table_privilege(ro_role, 'desirelines.' || tbl,
+                    'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
+               OR (tbl = ANY(deny_ro_tables)
+                   AND has_any_column_privilege(ro_role, 'desirelines.' || tbl, 'SELECT'))
+               OR (tbl = ANY(api_readable_tables)
+                   AND NOT has_table_privilege(ro_role, 'desirelines.' || tbl, 'SELECT'))
+            THEN
+                RAISE EXCEPTION '% has unexpected privileges on desirelines.%', ro_role, tbl;
             END IF;
-        ELSIF tbl = ANY(api_readable_tables) THEN
-            IF NOT has_table_privilege('desirelines_ro_grp', 'desirelines.' || tbl, 'SELECT')
-               OR has_table_privilege('desirelines_ro_grp', 'desirelines.' || tbl,
-                    'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') THEN
-                RAISE EXCEPTION 'desirelines_ro_grp has unexpected privileges on API table desirelines.%', tbl;
-            END IF;
-        END IF;
+        END LOOP;
 
         IF cls_rec.relrowsecurity THEN
             enabled_count := enabled_count + 1;

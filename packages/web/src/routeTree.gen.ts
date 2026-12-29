@@ -20,6 +20,7 @@ import { Route as SettingsRouteImport } from "./routes/settings";
 import { Route as SportIndexRouteImport } from "./routes/$sport.index";
 import { Route as SportYearRouteImport } from "./routes/$sport.$year";
 import { Route as AuthCompleteRouteImport } from "./routes/auth/complete";
+import { Route as AuthEmailRouteImport } from "./routes/auth/email";
 import { Route as AuthErrorRouteImport } from "./routes/auth/error";
 import { Route as AuthStartRouteImport } from "./routes/auth/start";
 import { Route as DemoIndexRouteImport } from "./routes/demo/index";
@@ -83,6 +84,11 @@ const AuthCompleteRoute = AuthCompleteRouteImport.update({
   path: "/auth/complete",
   getParentRoute: () => rootRouteImport,
 } as any);
+const AuthEmailRoute = AuthEmailRouteImport.update({
+  id: "/auth/email",
+  path: "/auth/email",
+  getParentRoute: () => rootRouteImport,
+} as any);
 const AuthErrorRoute = AuthErrorRouteImport.update({
   id: "/auth/error",
   path: "/auth/error",
@@ -130,6 +136,7 @@ export interface FileRoutesByFullPath {
   "/settings": typeof SettingsRoute;
   "/$sport/$year": typeof SportYearRoute;
   "/auth/complete": typeof AuthCompleteRoute;
+  "/auth/email": typeof AuthEmailRoute;
   "/auth/error": typeof AuthErrorRoute;
   "/auth/start": typeof AuthStartRoute;
   "/demo/$sport": typeof DemoSportRouteWithChildren;
@@ -149,6 +156,7 @@ export interface FileRoutesByTo {
   "/settings": typeof SettingsRoute;
   "/$sport/$year": typeof SportYearRoute;
   "/auth/complete": typeof AuthCompleteRoute;
+  "/auth/email": typeof AuthEmailRoute;
   "/auth/error": typeof AuthErrorRoute;
   "/auth/start": typeof AuthStartRoute;
   "/dev/themes": typeof DevThemesRoute;
@@ -169,6 +177,7 @@ export interface FileRoutesById {
   "/settings": typeof SettingsRoute;
   "/$sport/$year": typeof SportYearRoute;
   "/auth/complete": typeof AuthCompleteRoute;
+  "/auth/email": typeof AuthEmailRoute;
   "/auth/error": typeof AuthErrorRoute;
   "/auth/start": typeof AuthStartRoute;
   "/demo/$sport": typeof DemoSportRouteWithChildren;
@@ -191,6 +200,7 @@ export interface FileRouteTypes {
     | "/settings"
     | "/$sport/$year"
     | "/auth/complete"
+    | "/auth/email"
     | "/auth/error"
     | "/auth/start"
     | "/demo/$sport"
@@ -210,6 +220,7 @@ export interface FileRouteTypes {
     | "/settings"
     | "/$sport/$year"
     | "/auth/complete"
+    | "/auth/email"
     | "/auth/error"
     | "/auth/start"
     | "/dev/themes"
@@ -229,6 +240,7 @@ export interface FileRouteTypes {
     | "/settings"
     | "/$sport/$year"
     | "/auth/complete"
+    | "/auth/email"
     | "/auth/error"
     | "/auth/start"
     | "/demo/$sport"
@@ -249,6 +261,7 @@ export interface RootRouteChildren {
   RoutesRoute: typeof RoutesRoute;
   SettingsRoute: typeof SettingsRoute;
   AuthCompleteRoute: typeof AuthCompleteRoute;
+  AuthEmailRoute: typeof AuthEmailRoute;
   AuthErrorRoute: typeof AuthErrorRoute;
   AuthStartRoute: typeof AuthStartRoute;
   DemoSportRoute: typeof DemoSportRouteWithChildren;
@@ -333,6 +346,13 @@ declare module "@tanstack/react-router" {
       path: "/auth/complete";
       fullPath: "/auth/complete";
       preLoaderRoute: typeof AuthCompleteRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
+    "/auth/email": {
+      id: "/auth/email";
+      path: "/auth/email";
+      fullPath: "/auth/email";
+      preLoaderRoute: typeof AuthEmailRouteImport;
       parentRoute: typeof rootRouteImport;
     };
     "/auth/error": {
@@ -423,6 +443,7 @@ const rootRouteChildren: RootRouteChildren = {
   RoutesRoute: RoutesRoute,
   SettingsRoute: SettingsRoute,
   AuthCompleteRoute: AuthCompleteRoute,
+  AuthEmailRoute: AuthEmailRoute,
   AuthErrorRoute: AuthErrorRoute,
   AuthStartRoute: AuthStartRoute,
   DemoSportRoute: DemoSportRouteWithChildren,

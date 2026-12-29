@@ -552,7 +552,9 @@ jobs:
         # -coverpkg=./... attributes coverage across all apigateway packages the
         # integration tests exercise (e.g. the repository SQL), so it counts in
         # Codecov instead of looking uncovered.
-        run: go test -tags=integration -v -race -coverpkg=./... -coverprofile=coverage.integration.out ./adapters/postgres/...
+        # -count=1: Go's test cache does not track the migration SQL these tests
+        # apply, so a SQL-only change would otherwise reuse an old pass.
+        run: go test -count=1 -tags=integration -v -race -coverpkg=./... -coverprofile=coverage.integration.out ./adapters/postgres/...
 
       - name: Upload Go integration coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1

@@ -264,6 +264,75 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /v1/identity/deletion:
+    post:
+      tags: [Auth]
+      summary: Delete the signed-in account
+      description: |
+        Ends access and starts deleting the account, its data and its login. This
+        cannot be undone. Requires a verified email session from the last five
+        minutes. The token decides which account is deleted and the body confirms
+        it. Accounts with a connected provider are refused. Repeating the request
+        is safe. The route returns 404 where account deletion is turned off.
+      operationId: deleteAccount
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm_uid]
+              properties:
+                confirm_uid:
+                  type: string
+                  description: UID of the signed-in account
+      responses:
+        '202':
+          description: Access has ended and deletion has started
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [deleting]
+        '400':
+          description: CONFIRMATION_REQUIRED. The body doesn't name the signed-in account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: EMAIL_SIGN_IN_REQUIRED or RECENT_SIGN_IN_REQUIRED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: ACCOUNT_NOT_FOUND, or account deletion is turned off.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: >-
+            PROVIDER_CONNECTED if a provider must be disconnected first, or
+            ACCOUNT_CONFLICT if the account needs owner review.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /v1/activities:
     get:
       tags: [Activities]

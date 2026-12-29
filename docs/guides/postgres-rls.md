@@ -75,7 +75,7 @@ also runs `ALTER DEFAULT PRIVILEGES FOR ROLE desirelines_ddl_grp REVOKE EXECUTE 
 so future `SECURITY DEFINER` functions do not inherit PostgreSQL's default
 `PUBLIC EXECUTE` grant.
 
-### Child-Table `EXISTS` Trade-Offs and Stage 2 Performance Gate
+### Child-Table `EXISTS` Trade-Offs and Performance
 
 `activity_routes`, `activity_regions`, and `activity_external_ids` carry
 `activity_id` without a `user_id` column. V0024 proves ownership through
@@ -84,17 +84,33 @@ so future `SECURITY DEFINER` functions do not inherit PostgreSQL's default
 - **Strengths**: Single source of truth (`activities.user_id`), 1-hop DAG (no
   recursion), zero write amplification in `stravapipe`, unchanged cascades, and
   inline `(SELECT NULLIF(...))` evaluates once per query as an `InitPlan`.
-- **Known performance cost under RLS** (local, emulated PostgreSQL 17 with a
-  5,000-activity tenant; treat absolute times as indicative):
-  - PostGIS `&&` (`geometry_overlaps`) and `ST_Intersects` are not marked
-    `LEAKPROOF`, so when RLS is active on `activity_routes`, PostgreSQL refuses
-    to push spatial predicates into `idx_activity_routes_geom`. High-zoom tile
-    queries scan all of the tenant's routes instead of using the GiST index
-    (under 1 ms / ~20 to 50 buffers without RLS, ~22 to 26 ms / 55k buffers with it).
-  - Correlated `EXISTS` child policies push `GetMapDataset` toward per-row
-    probes. Runs varied widely: ~26 to 56 ms in one, ~35 to 281 ms in another.
-  - **Do not enable RLS** until these costs are measured on a Neon branch of
-    prod. See [Stage 2](#stage-2-enable-rls).
+- **Known performance cost under RLS**: PostGIS `&&` (`geometry_overlaps`) and
+  `ST_Intersects` are not marked `LEAKPROOF`, so PostgreSQL cannot push spatial
+  predicates into `idx_activity_routes_geom`. Every tile request scans all of
+  the tenant's routes instead.
+
+Measured on a Neon branch of prod as `apigateway` (0.25 CU, a few
+thousand activities, under 1,000 routes). Milliseconds, planning plus execution:
+
+| Query | Warm median, off / on | Cold, RLS off | Cold, RLS on | Limit (warm / cold) |
+| --- | --- | --- | --- | --- |
+| z14 lines, busiest tile | 44 / 46 | 88, 98, 105 | 181, 104, 88 | 100 / 250 |
+| z12 and z10 lines, busiest tile | 50 / 52, 44 / 46 | not measured | not measured | 100 / 250 |
+| z8 lines, busiest tile | 41 / 43 | 98, 184, 86 | 104, 98, 188 | 100 / 250 |
+| z7 points | 8 / 10 | not measured | not measured | 100 / 250 |
+| z4 points | 8 / 10 | 50, 298, 61 | 71, 63, **416** | 100 / 250 |
+| z14 sparse or empty tile | 0.9 / 2.3, 0.6 / 1.9 | not measured | not measured | 100 / 250 |
+| `GetMapDataset` | 10 / 13 | 33, 37, 39 | 43, 40, 66 | 250 / 500 |
+| `GetMapRegionSummary` | 11 / 12 | 34, 40, 37 | 73, 39, 39 | 250 / 500 |
+
+Every warm result meets its limit. Cold z4 tiles do not: one of three runs
+exceeded it with RLS on, and one of three with RLS off. Three runs are too few to
+say whether RLS made the slow run slower. Cold sparse and empty tiles, which lose
+the most from the missing index, were not measured.
+
+Tile cost grows with routes per tenant: a local, emulated 5,000-activity tenant
+took about 26 ms per z14 tile, against under 1 ms without RLS. Re-measure before
+onboarding a tenant with several thousand routes.
 
 ## PgBouncer-Safe 1-RTT Transaction Seam (`apigateway`)
 
@@ -150,29 +166,20 @@ creates an empty-data window while older revisions run without `set_config`.
 
 ### Stage 2: Enable RLS
 
-Choose the smallest change that meets an agreed latency limit. Set the limit
-first, then run `GetMapTile` (z14 lines and low-zoom points), `GetMapDataset`
-and `GetMapRegionSummary` with `EXPLAIN (ANALYZE, BUFFERS)` as `apigateway` on a
-Neon branch of prod. Compare RLS off with RLS on using the V0024 policies
-unchanged, and include cold-cache runs.
+[V0025](../../schemas/database/migrations/V0025__enable_tenant_rls.sql) enables
+RLS on all 7 protected tables with the V0024 policies unchanged. All warm
+[measurements](#child-table-exists-trade-offs-and-performance) meet the latency
+limits; cold tiles are not fully covered, and one cold run exceeded its limit.
 
-| Benchmark result | Change |
-| --- | --- |
-| All queries within the limit | One migration that enables RLS |
-| Only tiles exceed it | Add tile functions, deploy the `apigateway` that calls them, then enable RLS in a later migration |
-| Other queries exceed it | Design a child-table `user_id` rollout before enabling RLS |
+The migration can hit its 5 second lock timeout behind a slow read. It then
+changes nothing; re-run the deployment.
 
-**Tile functions** would be `SECURITY DEFINER`, so they bypass RLS and must
-filter by tenant themselves. Read the tenant only from `app.current_user_id`,
-never from a parameter, and return an empty tile when it is unset. Pin
-`search_path`, and account for PostGIS living in `public` locally and
-`extensions` on Neon. Grant `EXECUTE` to `desirelines_ro_grp` explicitly, and
-allowlist only those functions in `verify-rls-readiness.sql`, which otherwise
-rejects them.
-
-**Child-table `user_id`** is the fallback because it also changes every
-`stravapipe` insert and makes older writers incompatible once the column is
-`NOT NULL`. It needs its own staged plan and a writer compatibility floor.
+If tiles later exceed the limit, move them into `SECURITY DEFINER` functions.
+Those bypass RLS, so they must read the tenant only from `app.current_user_id`
+(never a parameter) and return an empty tile when it is unset. Pin
+`search_path`, account for PostGIS living in `public` locally and `extensions`
+on Neon, grant `EXECUTE` to `desirelines_ro_grp` explicitly, and allowlist only
+those functions in `verify-rls-readiness.sql`, which otherwise rejects them.
 
 Before enabling RLS in either environment:
 
@@ -188,25 +195,42 @@ Before enabling RLS in either environment:
    `terraform/modules/desirelines/monitoring.tf`) is applied. It catches `42501`
    and `set_config` errors, not a missing tenant context that returns zero rows.
 
-Enable dev first. Then run `verify-rls-readiness.sql` with
+Merging V0025 applies it to dev. Then run `verify-rls-readiness.sql` with
 `SET LOCAL app.expected_rls_stage = 'stage2'` and
 `python3 scripts/ops/bola_smoke.py --env dev`, which is the check for silently
-empty data. Promote to prod only after both pass, then repeat the readiness
-check there.
+empty data. Promote to prod only after both pass. In prod, repeat the readiness
+check, then sign in and confirm that the activity list and map still show data:
+the smoke test runs only in dev, and neither the readiness check nor the alert
+detects empty responses.
 
 ### Emergency Rollback
 
 Never widen `apigateway` grants, add `apigateway` to `desirelines_dml_grp` or
 `desirelines_ddl_grp`, or grant `BYPASSRLS` to recover availability.
 
-- **Before Stage 2**: Rolling back `apigateway` is lossless; `V0024` policies
-  remain dormant and `apigateway` never reads the revoked fence/tombstone tables.
+- **Before Stage 2**: Rolling back `apigateway` is lossless; the policies are
+  dormant and `apigateway` never reads the revoked fence/tombstone tables.
 - **After Stage 2**: Pre-Stage-1 `apigateway` images are incompatible with
   active RLS. Prefer a forward-fix release. If an emergency availability restore
-  is required while rolling back, connect as `admin` and temporarily run
-  `ALTER TABLE desirelines.<table> DISABLE ROW LEVEL SECURITY` on all 7
-  protected tables in a single transaction, drain the broken revision, and
-  re-enable via a forward-fix migration once resolved.
+  is required while rolling back, connect as `admin`, run the transaction below,
+  drain the broken revision, and re-enable via a forward-fix migration once
+  resolved. The deploy guard does not cover traffic moved by hand: never shift
+  traffic to a revision older than `c16eeed6` while RLS is on.
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE desirelines.activity_connection_generations DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activity_external_ids DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activities DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activity_deletion_fences DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.deleted_activities DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activity_routes DISABLE ROW LEVEL SECURITY;
+ALTER TABLE desirelines.activity_regions DISABLE ROW LEVEL SECURITY;
+COMMIT;
+```
+
+If any statement fails, `COMMIT` rolls everything back; run it again.
 
 ## Verification
 
@@ -214,7 +238,7 @@ Never widen `apigateway` grants, add `apigateway` to `desirelines_dml_grp` or
   repository methods, `buildSetConfigQuery`, invalid tenant ID rejection,
   `42501` structured logging without PII, `pgx.BatchTracer`, `CacheDescribe`).
 - Go adversarial Postgres integration tests: `rls_integration_test.go`
-  (stage-1 dormancy + post-enable omitted-predicate proof, direct cross-tenant
+  (RLS enabled by the migrations, omitted-predicate proof, direct cross-tenant
   PK lookups, child-table isolation, `42501` on fences/tombstones/bindings,
   fail-closed malformed contexts, privilege-escalation blocking, 1-connection
   pool reuse through `poolBackend` across commit/SQL error/cancel/panic, full
