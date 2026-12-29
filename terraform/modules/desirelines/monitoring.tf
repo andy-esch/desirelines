@@ -442,6 +442,8 @@ output "alert_policy_ids" {
     webhook_deauth_incomplete       = one(google_monitoring_alert_policy.webhook_deauth_incomplete[*].id)
     unknown_sport_type_detected     = google_monitoring_alert_policy.unknown_sport_type_detected.id
     account_deleted                 = google_monitoring_alert_policy.account_deleted.id
+    account_deletion_incomplete     = google_monitoring_alert_policy.account_deletion_incomplete.id
+    dlq_account_deletion            = google_monitoring_alert_policy.dlq_account_deletion.id
     postgres_tenant_rls_error       = google_monitoring_alert_policy.postgres_tenant_rls_error.id
   }
 }

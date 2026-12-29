@@ -20,12 +20,14 @@ import (
 )
 
 const (
-	requestTimeout = 10 * time.Second
+	markTimeout    = 10 * time.Second
+	publishTimeout = 10 * time.Second
 	maxBodyBytes   = 1024
 	emailProvider  = "password" // Firebase's provider ID for email links too.
 	// RecentSignIn is how long after signing in an account can be deleted. Refreshing
 	// a token doesn't extend it.
 	RecentSignIn = 5 * time.Minute
+	maxClockSkew = time.Minute
 )
 
 var (
@@ -86,9 +88,9 @@ func (h *Handler) HandleDeletion(w http.ResponseWriter, r *http.Request) {
 			"Sign in with a verified email link.", "deletion requires a verified email session")
 		return
 	}
-	if age := h.now().Sub(middleware.GetSignInTime(r.Context())); age > RecentSignIn {
+	if age := h.now().Sub(middleware.GetSignInTime(r.Context())); age > RecentSignIn || age < -maxClockSkew {
 		apierrors.WriteCoded(w, r, h.logger, http.StatusForbidden, "RECENT_SIGN_IN_REQUIRED",
-			"Sign in again to delete your account.", "sign-in is too old")
+			"Sign in again to delete your account.", "sign-in is not recent")
 		return
 	}
 	var body deletionRequest
@@ -99,20 +101,31 @@ func (h *Handler) HandleDeletion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
-	defer cancel()
-	if err = h.store.MarkDeleting(ctx, session); err != nil {
+	// Finish even if the person closes the page. Stopping between the two steps would
+	// end their access and leave their data.
+	ctx := context.WithoutCancel(r.Context())
+	if err = h.mark(ctx, session); err != nil {
 		h.deny(w, r, session, err)
 		return
 	}
-	if err = h.publisher.PublishAccountDeletion(ctx, session.UID); err != nil {
-		// Access has ended but nothing will remove the data until this is repeated.
-		h.logger.Error("Account marked for deletion but cleanup was not requested", "error", err, "uid", session.UID)
-		h.unavailable(w, r)
+	if err = h.publish(ctx, session.UID); err != nil {
+		h.incomplete(w, r, session, err)
 		return
 	}
 	h.logger.Info("Account deletion requested", "uid", session.UID)
 	server.RespondJSON(w, http.StatusAccepted, deletionResponse{Status: "deleting"}, h.logger)
+}
+
+func (h *Handler) mark(ctx context.Context, session auth.Session) error {
+	ctx, cancel := context.WithTimeout(ctx, markTimeout)
+	defer cancel()
+	return h.store.MarkDeleting(ctx, session) //nolint:wrapcheck // Stable sentinels for deny.
+}
+
+func (h *Handler) publish(ctx context.Context, uid string) error {
+	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	return h.publisher.PublishAccountDeletion(ctx, uid) //nolint:wrapcheck // Logged by the caller.
 }
 
 func (h *Handler) deny(w http.ResponseWriter, r *http.Request, session auth.Session, err error) {
@@ -131,11 +144,14 @@ func (h *Handler) deny(w http.ResponseWriter, r *http.Request, session auth.Sess
 			return
 		}
 	}
-	h.logger.Error("Account deletion failed", "error", err, "uid", session.UID)
-	h.unavailable(w, r)
+	h.incomplete(w, r, session, err)
 }
 
-func (h *Handler) unavailable(w http.ResponseWriter, r *http.Request) {
+// incomplete covers both a failed publish and a failed mark, whose write may still
+// have landed. Either can leave an account without access and with its data. An alert
+// matches the account_deletion field.
+func (h *Handler) incomplete(w http.ResponseWriter, r *http.Request, session auth.Session, err error) {
+	h.logger.Error("Account deletion did not finish", "account_deletion", "incomplete", "error", err, "uid", session.UID)
 	apierrors.WriteCoded(w, r, h.logger, http.StatusServiceUnavailable, "DELETION_UNAVAILABLE",
 		"Account deletion didn't finish. Try again.", "account deletion failed")
 }

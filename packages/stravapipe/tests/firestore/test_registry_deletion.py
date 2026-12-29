@@ -551,7 +551,9 @@ def seeded_connection(client: Client):
             )
             insert_mapped_activity(operator, 55, 100, uid=uid, subject=subject)
             insert_mapped_activity(operator, 56, 100, uid=subject, subject="111")
-        deps = _DeletionDeps(sessionmaker(engine), MagicMock(), client, None, None)
+        deps = _DeletionDeps(
+            sessionmaker(engine), MagicMock(), client, None, None, MagicMock()
+        )
         yield engine, ActivityOwner(uid, subject, generation), deps
 
 

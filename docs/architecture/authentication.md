@@ -61,9 +61,9 @@ compatibility path. Seed and verify the account state before removing it.
 ### Invitations
 
 A Firebase login alone grants nothing. After email sign-in, the client calls
-`POST /v1/identity/admission`, the only route that accepts a login without app
-access. It confirms an admitted session, or claims one open invitation and creates
-`allowlist/{uid}` and `users/{uid}` in the same
+`POST /v1/identity/admission`, which accepts a login without app access. So does
+[account deletion](#account-deletion). Admission confirms an admitted session, or claims
+one open invitation and creates `allowlist/{uid}` and `users/{uid}` in the same
 [transaction](../../packages/apigateway/adapters/firestore/invitation_store.go).
 
 New claims stay off unless `identity_migration/independent_accounts` has boolean
@@ -123,10 +123,11 @@ UID as confirmation. In one transaction, the gateway removes admission and sets 
 account to `deleting`. It then asks the deletion service to
 [remove the data and the login](../guides/deauthorization-cleanup.md#account-deletion-without-a-provider).
 
-If that request can't be sent, the caller gets a 503 and can repeat the call, even though
-their access has ended. If they don't, the account stays in `deleting`. The gateway logs
-`Account marked for deletion but cleanup was not requested` with the UID, and an operator
-can [send the request](../runbooks/dlq-deletion-service.md#recover-an-account-deletion).
+Closing the page doesn't interrupt this. If a step fails, the caller gets a 503 and can
+repeat the call, even though their access may have ended. If they don't, the account can
+stay in `deleting`. The gateway logs `Account deletion did not finish` with the UID and
+an alert tells the operator to
+[send the request](../runbooks/dlq-deletion-service.md#recover-an-account-deletion).
 
 ### Session checks
 

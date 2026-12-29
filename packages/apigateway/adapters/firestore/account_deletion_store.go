@@ -74,10 +74,12 @@ func (s *AccountDeletionStore) MarkDeleting(ctx context.Context, session auth.Se
 }
 
 // connected applies the deletion service's rule, so that an account it would
-// refuse keeps its access.
+// refuse keeps its access. Only provider sign-in writes the private collection.
+// Keep this in step with _is_deleting in the service's account_deletion.py.
 func (s *AccountDeletionStore) connected(tx *firestore.Transaction, user *firestore.DocumentRef) (bool, error) {
 	for _, query := range []firestore.Queryer{
 		user.Collection(activityconnection.ConnectionsCollection).Limit(1),
+		user.Collection(stravatoken.PrivateCollection).Limit(1),
 		s.client.Collection(activityconnection.LookupsCollection).Where("uid", "==", user.ID).Limit(1),
 	} {
 		found, err := tx.Documents(query).GetAll()
@@ -88,12 +90,9 @@ func (s *AccountDeletionStore) connected(tx *firestore.Transaction, user *firest
 			return true, nil
 		}
 	}
-	docs, err := tx.GetAll([]*firestore.DocumentRef{
-		s.client.Collection(pendingDeauthCollection).Doc(user.ID),
-		user.Collection(stravatoken.PrivateCollection).Doc(stravatoken.TokensDocument),
-	})
+	receipt, err := tx.GetAll([]*firestore.DocumentRef{s.client.Collection(pendingDeauthCollection).Doc(user.ID)})
 	if err != nil {
-		return false, fmt.Errorf("read provider records: %w", err)
+		return false, fmt.Errorf("read cleanup receipt: %w", err)
 	}
-	return docs[0].Exists() || docs[1].Exists(), nil
+	return receipt[0].Exists(), nil
 }

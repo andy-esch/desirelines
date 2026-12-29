@@ -116,7 +116,7 @@ func loadEnvironment() (Environment, error) {
 // emulatorHostVars are the emulator switches honored by the SDKs the gateway
 // uses. Each one silently redirects its SDK, and the Firebase Auth emulator
 // mode also skips ID token signature checks.
-var emulatorHostVars = []string{"FIREBASE_AUTH_EMULATOR_HOST", "FIRESTORE_EMULATOR_HOST"}
+var emulatorHostVars = []string{"FIREBASE_AUTH_EMULATOR_HOST", "FIRESTORE_EMULATOR_HOST", "PUBSUB_EMULATOR_HOST"}
 
 // rejectEmulatorsOutsideLocal fails boot when a dev or prod service would
 // start against an emulator, for example from an env block copied from local.

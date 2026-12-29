@@ -41,6 +41,7 @@ def destinations(service: str, environment: str) -> tuple[str, str, str]:
     topics = {
         "postgres-writer": "desirelines_activity_events",
         "deletion-service": DEAUTH_TOPIC,
+        "account-deletion": f"desirelines-account-deletion-{environment}",
         "activity-rows": f"desirelines-activity-rows-{environment}",
         "activity-rows-guarded": f"desirelines-activity-rows-guarded-{environment}",
     }
@@ -190,6 +191,8 @@ def replay_message(message: Any) -> dict[str, Any]:
 
 
 def summary(message: dict[str, Any], encoding: str) -> str:
+    if "account_deletion_version" in message["attributes"]:
+        return "account deletion request"
     if encoding == "JSON":
         try:
             event = json.loads(base64.b64decode(message["data"]))
@@ -232,16 +235,6 @@ def release_pending(
 
 
 def _validate_deauth_replay_attributes(attrs: dict[str, str]) -> None:
-    if "account_deletion_version" in attrs:
-        if (
-            attrs["account_deletion_version"] != "1"
-            or not attrs.get("account_deletion_uid")
-            or any(key.startswith("deletion_owner_") for key in attrs)
-        ):
-            raise ReplayError(
-                "Invalid account deletion request. Review the deletion DLQ before retrying."
-            )
-        return
     version = attrs.get("deletion_owner_version")
     generation = attrs.get("deletion_owner_generation")
     if (
@@ -351,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
             "deletion-service",
             "activity-rows",
             "activity-rows-guarded",
+            "account-deletion",
         ),
     )
     parser.add_argument("environment", choices=("dev", "prod"))

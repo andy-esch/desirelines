@@ -110,7 +110,10 @@ func TestAccountDeletionRoute(t *testing.T) {
 		{"no token", ok, "", http.StatusUnauthorized},
 	} {
 		router := server.NewRouter(
-			server.RouterConfig{CORSHandler: corsHandler, AuthMiddleware: &testutil.AuthMiddleware{}, IdentityMiddleware: identity},
+			server.RouterConfig{
+				CORSHandler: corsHandler, AuthMiddleware: &testutil.AuthMiddleware{}, IdentityMiddleware: identity,
+				AuthRateLimiter: ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1}, logger),
+			},
 			server.PublicRoutes{Health: ok, Ready: ok, SportConfig: ok, AuthInitiate: ok, AuthInitiateStart: ok, AuthCallback: ok},
 			server.AuthenticatedRoutes{
 				GetMetadata: ok, GetMetrics: ok, GetSource: ok,
@@ -131,6 +134,13 @@ func TestAccountDeletionRoute(t *testing.T) {
 		}
 		if tc.handler != nil && w.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: response can be cached", tc.name)
+		}
+		if tc.handler != nil {
+			w = httptest.NewRecorder()
+			router.ServeHTTP(w, r)
+			if w.Code != http.StatusTooManyRequests {
+				t.Errorf("%s: second request got %d, want the auth rate limit", tc.name, w.Code)
+			}
 		}
 	}
 }

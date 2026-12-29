@@ -234,35 +234,28 @@ def test_unbound_deletion_stays_on_the_dlq(
     ]
 
 
-@pytest.mark.parametrize(
-    ("change", "accepted"),
-    [
-        ({}, True),
-        ({"account_deletion_version": "2"}, False),
-        ({"account_deletion_uid": ""}, False),
-        ({"deletion_owner_uid": "captured-uid"}, False),
-    ],
-)
-def test_account_deletion_replays_only_a_clear_request(
-    change: dict[str, str], accepted: bool
-) -> None:
-    _, topic, subscription = dlq.destinations("deletion-service", "dev")
+def test_account_deletion_replays_only_to_its_own_topic() -> None:
     path = Path(__file__).parents[2] / "schemas/test-fixtures/account_deletion.json"
     if not path.exists():
         path = Path("test-fixtures/account_deletion.json")
-    attributes = json.loads(path.read_text())["attributes"] | change
+    attributes = json.loads(path.read_text())["attributes"]
+
+    _, topic, subscription = dlq.destinations("account-deletion", "dev")
+    assert topic.endswith("/topics/desirelines-account-deletion-dev")
+    assert subscription.endswith("/desirelines-account-deletion-dlq-monitoring-dev")
     transport = Transport([received(b"{}", attributes=attributes)])
-    if accepted:
-        assert dlq.replay(transport, topic, subscription, "JSON", dry_run=False) == 1
-        body = transport.bodies("publish")[0]
-        assert body is not None
-        assert body["messages"][0]["attributes"] == attributes | {
-            "replayed_from_dlq": "true"
-        }
-    else:
-        with pytest.raises(dlq.ReplayError, match="account deletion request"):
-            dlq.replay(transport, topic, subscription, "JSON", dry_run=False)
-        assert not transport.bodies("publish")
+    assert dlq.replay(transport, topic, subscription, "JSON", dry_run=False) == 1
+    body = transport.bodies("publish")[0]
+    assert body is not None
+    replayed = {**attributes, "replayed_from_dlq": "true"}
+    assert body["messages"][0]["attributes"] == replayed
+
+    # The deauthorization topic trusts ownership in the message, so refuse it there.
+    _, topic, subscription = dlq.destinations("deletion-service", "dev")
+    transport = Transport([received(b"{}", attributes=attributes)])
+    with pytest.raises(dlq.ReplayError, match="complete versioned ownership"):
+        dlq.replay(transport, topic, subscription, "JSON", dry_run=False)
+    assert not transport.bodies("publish")
 
 
 def test_application_json_is_not_unwrapped_as_a_dead_letter_envelope() -> None:

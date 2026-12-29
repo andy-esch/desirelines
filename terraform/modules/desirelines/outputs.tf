@@ -29,6 +29,7 @@ output "pubsub_dead_letter_topic_names" {
   value = {
     postgres_writer  = google_pubsub_topic.postgres_writer_dead_letter.name
     deletion_service = google_pubsub_topic.deletion_service_dead_letter.name
+    account_deletion = google_pubsub_topic.account_deletion_dead_letter.name
     activity_rows    = google_pubsub_topic.activity_rows_dead_letter.name
   }
 }
@@ -122,6 +123,8 @@ output "pubsub_subscription_names" {
     deletion_service     = google_pubsub_subscription.deletion_service.name
     postgres_writer_dlq  = google_pubsub_subscription.postgres_writer_dlq_monitoring.name
     deletion_service_dlq = google_pubsub_subscription.deletion_service_dlq_monitoring.name
+    account_deletion     = google_pubsub_subscription.account_deletion.name
+    account_deletion_dlq = google_pubsub_subscription.account_deletion_dlq_monitoring.name
   }
 }
 

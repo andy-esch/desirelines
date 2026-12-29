@@ -29,19 +29,31 @@ the service is unhealthy.
 
 ## Recover an account deletion
 
-A message with `account_deletion_version` comes from
-[account deletion without a provider](../guides/deauthorization-cleanup.md#account-deletion-without-a-provider).
+This covers two alerts for
+[account deletion without a provider](../guides/deauthorization-cleanup.md#account-deletion-without-a-provider):
+messages in `desirelines-account-deletion-dlq-monitoring-<env>`, and a request that the
+gateway couldn't finish.
 The person has already lost access. `users/<uid>` stays in Firestore with `state`
 set to `deleting` until cleanup finishes.
 
-After a store failure, resolve it and [redrive the DLQ](dlq-redrive.md). For a 409, look
-for a provider connection, registry lookup, cleanup receipt or stored tokens. Leave those
+After a store failure, resolve it and [redrive](dlq-redrive.md) `account-deletion`. For a
+409, look for a provider connection, registry lookup, cleanup receipt or documents under
+`users/<uid>/private`, or a row in `activity_connection_generations`. Leave those
 for owner review: the grant and the provider's data need the disconnect cleanup first.
 Never set `state` by hand to make a message pass.
 
-If the message is gone, or the gateway logged `cleanup was not requested`, publish `{}`
-to `desirelines_deauth_events` with the version and UID
+If the message is gone, or the gateway couldn't finish, find the UID in the gateway log:
+
+```text
+resource.type="cloud_run_revision"
+resource.labels.service_name="desirelines-api-gateway"
+jsonPayload.account_deletion="incomplete"
+```
+
+If `users/<uid>` has `state` set to `deleting`, publish `{}` to
+`desirelines-account-deletion-<env>` with the version and UID
 [attributes](../guides/deauthorization-cleanup.md#account-deletion-without-a-provider).
+If the account is still active, nothing happened and the person can try again.
 Confirm that `users/<uid>` is gone afterwards.
 
 ## Recover a disconnect hold

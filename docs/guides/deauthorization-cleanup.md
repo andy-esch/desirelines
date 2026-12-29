@@ -192,8 +192,12 @@ sides share a [contract fixture](../../schemas/test-fixtures/account_deletion.js
 | `account_deletion_uid` | The app UID |
 | `correlation_id` | Optional ID for log lookup |
 
-The body is an empty JSON object. A message that also carries `deletion_owner_*`
-attributes is rejected.
+The body is an empty JSON object.
+
+**These requests have [their own topic](../../terraform/modules/desirelines/account_deletion.tf)**,
+delivered to `/account-deletion`. The gateway faces the internet and must never be able
+to publish to the deauthorization topic, because the consumer trusts the Strava ownership
+in those messages. Each route rejects the other's messages.
 
 **The message grants nothing by itself.** The gateway first removes `allowlist/{uid}`
 and sets `users/{uid}.state` to `deleting` in one transaction. Firestore rules refuse
@@ -202,20 +206,27 @@ expires.
 
 The [consumer](../../packages/stravapipe/src/stravapipe/adapters/firestore/account_deletion.py)
 returns HTTP 409 for any other state. It also returns 409 while the account has a
-connection, a registry lookup, a cleanup receipt or stored provider tokens, because
-those need the provider cleanup.
+connection, a registry lookup, a cleanup receipt, anything under `users/{uid}/private`,
+or a PostgreSQL connection binding, because those need the provider cleanup.
 
 Cleanup stops at the first failure and starts again on redelivery:
 
 1. PostgreSQL rows for the UID.
-2. Firestore profile, preferences, admission and the claimed invitation.
+2. Firestore preferences, in batches, then admission and the claimed invitation.
 3. The Firebase Auth login, which ends every session.
 4. The `users/{uid}` record. It authorizes each retry, so it goes last.
 
 A message for an account that no longer exists is acknowledged. BigQuery is skipped,
-because its rows are keyed by athlete. The final log entry has
+because its rows are keyed by athlete. If the person once connected Strava, disconnecting
+already deleted those rows. BigQuery can still recover them for up to 14 days after that.
+The final log entry has
 `cleanup_scope="account"`, which doesn't send the
 [written confirmation alert](../runbooks/account-deleted.md) for Strava disconnects.
+
+To turn this on, deploy with `enable_account_deletion` off first. That creates the queue
+and the consumer route. Then set it to true. To roll back, set it to false and wait for
+the queue and its dead-letter queue to empty before deploying a deletion service without
+the route.
 
 ## Deployment and rollback
 

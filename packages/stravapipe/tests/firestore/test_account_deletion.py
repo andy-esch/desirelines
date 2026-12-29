@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 from google.cloud.firestore_v1 import Client
 import pytest
 
+from stravapipe.adapters.firestore import account_deletion
 from stravapipe.adapters.firestore.account_deletion import (
     finish_account_deletion,
     purge_account_documents,
@@ -28,7 +29,6 @@ def seed(client: Client, uid: str, state: str = "deleting") -> None:
         f"users/{uid}": {"state": state, "sign_in_email": f"{uid}@example.com"},
         f"users/{uid}/config/v1": {"userId": uid},
         f"users/{uid}/config/v2": {"userId": uid},
-        f"users/{uid}/private/profile": {"name": uid},
         f"invitations/{uid}": {"status": "claimed", "claimed_uid": uid},
     }
     for path, data in documents.items():
@@ -56,7 +56,7 @@ def deps(client: Client, delete_login: MagicMock) -> _DeletionDeps:
         firestore_client=client,
         tracer=None,
         deletion_hist=None,
-        delete_login=delete_login,
+        delete_account_login=delete_login,
     )
 
 
@@ -66,7 +66,7 @@ def test_deletes_every_document_of_one_account(client: Client) -> None:
     seed(client, UID)
 
     assert verify_account_deletion(client, UID)
-    assert purge_account_documents(client, UID) == 5
+    assert purge_account_documents(client, UID) == 4
     account = {"state": "deleting", "sign_in_email": f"{UID}@example.com"}
     assert stored(client) == unrelated | {f"users/{UID}": account}
 
@@ -89,8 +89,18 @@ def test_deletes_every_document_of_one_account(client: Client) -> None:
         {"provider_accounts/strava:111": {"uid": UID}},
         {f"deauthorization_cleanup_pending/{UID}": {"subject": "111"}},
         {f"users/{UID}/private/strava_tokens": {"access_token": "live"}},
+        {f"users/{UID}/private/profile": {"strava_athlete_id": 1}},
     ],
-    ids=["active", "stateless", "strava", "other", "lookup", "receipt", "tokens"],
+    ids=[
+        "active",
+        "stateless",
+        "strava",
+        "other",
+        "lookup",
+        "receipt",
+        "tokens",
+        "profile",
+    ],
 )
 def test_refuses_an_unsafe_account_without_writing(
     client: Client, change: dict
@@ -107,6 +117,22 @@ def test_refuses_an_unsafe_account_without_writing(
         with pytest.raises(ConnectionConflictError):
             action(client, UID)
     assert stored(client) == before
+
+
+def test_purges_more_documents_than_one_batch(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(account_deletion, "PURGE_BATCH", 2)
+    seed(client, UID)
+    for number in range(5):
+        client.document(f"users/{UID}/config/extra-{number}").set({"n": number})
+    commits = MagicMock(wraps=client.transaction)
+    monkeypatch.setattr(client, "transaction", commits)
+
+    assert purge_account_documents(client, UID) == 9
+    assert list(stored(client)) == [f"users/{UID}"]
+    # Seven documents in batches of two, an empty batch, then admission.
+    assert commits.call_count == 6
 
 
 @pytest.mark.parametrize("failing", ["postgres", "firestore_docs", "firebase_auth"])

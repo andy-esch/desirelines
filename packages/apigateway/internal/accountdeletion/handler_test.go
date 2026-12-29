@@ -1,6 +1,8 @@
 package accountdeletion
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,23 +23,31 @@ import (
 type backend struct {
 	calls               []string
 	markErr, publishErr error
+	hangUp              func() // Runs once the account is marked.
 }
 
-func (b *backend) MarkDeleting(_ context.Context, s auth.Session) error {
+func (b *backend) MarkDeleting(ctx context.Context, s auth.Session) error {
 	b.calls = append(b.calls, "mark "+s.UID)
-	return b.markErr
+	if b.hangUp != nil {
+		b.hangUp()
+	}
+	return cmp.Or(b.markErr, ctx.Err()) //nolint:wrapcheck // The handler matches its sentinels.
 }
 
-func (b *backend) PublishAccountDeletion(_ context.Context, uid string) error {
+func (b *backend) PublishAccountDeletion(ctx context.Context, uid string) error {
 	b.calls = append(b.calls, "publish "+uid)
-	return b.publishErr
+	if _, bounded := ctx.Deadline(); !bounded {
+		return errors.New("publish has no deadline")
+	}
+	return cmp.Or(b.publishErr, ctx.Err()) //nolint:wrapcheck // Test double.
 }
 
 func TestHandleDeletion(t *testing.T) {
 	const confirmed = `{"confirm_uid":"uid"}`
 	now := time.Unix(1_800_000_000, 0)
 	email := auth.Session{UID: "uid", Provider: "password", Email: "a@example.com", EmailVerified: true}
-	unverified, strava := email, email
+	unverified, strava, noEmail := email, email, email
+	noEmail.Email = ""
 	unverified.EmailVerified = false
 	strava.Provider = "custom"
 	both := []string{"mark uid", "publish uid"}
@@ -55,6 +65,9 @@ func TestHandleDeletion(t *testing.T) {
 		"no session":                    {nil, now, confirmed, backend{}, http.StatusUnauthorized, "UNAUTHORIZED", nil},
 		"Strava sign-in":                {&strava, now, confirmed, backend{}, http.StatusForbidden, "EMAIL_SIGN_IN_REQUIRED", nil},
 		"unverified email":              {&unverified, now, confirmed, backend{}, http.StatusForbidden, "EMAIL_SIGN_IN_REQUIRED", nil},
+		"empty email":                   {&noEmail, now, confirmed, backend{}, http.StatusForbidden, "EMAIL_SIGN_IN_REQUIRED", nil},
+		"slightly fast clock":           {&email, now.Add(maxClockSkew), confirmed, backend{}, http.StatusAccepted, "", both},
+		"future sign-in":                {&email, now.Add(maxClockSkew + time.Second), confirmed, backend{}, http.StatusForbidden, "RECENT_SIGN_IN_REQUIRED", nil},
 		"old sign-in":                   {&email, now.Add(-RecentSignIn - time.Second), confirmed, backend{}, http.StatusForbidden, "RECENT_SIGN_IN_REQUIRED", nil},
 		"unknown sign-in time":          {&email, time.Time{}, confirmed, backend{}, http.StatusForbidden, "RECENT_SIGN_IN_REQUIRED", nil},
 		"no body":                       {&email, now, "", backend{}, http.StatusBadRequest, "CONFIRMATION_REQUIRED", nil},
@@ -70,7 +83,8 @@ func TestHandleDeletion(t *testing.T) {
 			if tc.backend.markErr != nil {
 				tc.backend.markErr = fmt.Errorf("wrapped: %w", tc.backend.markErr)
 			}
-			handler, err := NewHandler(&tc.backend, &tc.backend, slog.New(slog.DiscardHandler))
+			var logs bytes.Buffer
+			handler, err := NewHandler(&tc.backend, &tc.backend, slog.New(slog.NewJSONHandler(&logs, nil)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,10 +103,31 @@ func TestHandleDeletion(t *testing.T) {
 			if w.Code != tc.status || got.Code != tc.code || !slices.Equal(tc.backend.calls, tc.calls) {
 				t.Errorf("got %d %q after %v, want %d %q after %v", w.Code, got.Code, tc.backend.calls, tc.status, tc.code, tc.calls)
 			}
+			// Terraform alerts on this field.
+			alerted := strings.Contains(logs.String(), `"account_deletion":"incomplete"`)
+			if want := tc.status == http.StatusServiceUnavailable; alerted != want {
+				t.Errorf("alert field logged = %v, want %v", alerted, want)
+			}
 			if tc.status == http.StatusAccepted && got.Status != "deleting" {
 				t.Errorf("status = %q", got.Status)
 			}
 		})
+	}
+}
+
+func TestClosingThePageDoesNotStrandTheAccount(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	b := &backend{hangUp: cancel}
+	handler, err := NewHandler(b, b, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = middleware.WithSignInTime(ctx, time.Now())
+	ctx = middleware.WithSession(ctx, auth.Session{UID: "uid", Provider: "password", Email: "a@example.com", EmailVerified: true})
+	w := httptest.NewRecorder()
+	handler.HandleDeletion(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/identity/deletion", strings.NewReader(`{"confirm_uid":"uid"}`)))
+	if w.Code != http.StatusAccepted {
+		t.Errorf("status = %d after %v", w.Code, b.calls)
 	}
 }
 

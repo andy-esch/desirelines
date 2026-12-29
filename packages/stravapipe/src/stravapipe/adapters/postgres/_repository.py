@@ -1129,6 +1129,20 @@ class SqlAlchemyActivityRepository(ActivityRepository):
                 "connection cleanup requires PostgreSQL write enforcement"
             )
 
+    def require_no_connection(self, user_id: str) -> None:
+        # The function refuses if the user has any binding except the one named here.
+        # No provider account is called "none", so this only checks and closes nothing.
+        unbound = self._session.execute(
+            text("""
+                SELECT desirelines.close_legacy_activity_connection(
+                    :source, 'none', :uid, NULL
+                )
+            """),
+            {"source": ACTIVITY_SOURCE, "uid": user_id},
+        ).scalar_one()
+        if not unbound:
+            raise ActivityOwnershipError("account still has a SQL connection binding")
+
     def purge_connection(self, owner: ActivityOwner) -> int:
         self.require_connection_write_enforcement()
         try:

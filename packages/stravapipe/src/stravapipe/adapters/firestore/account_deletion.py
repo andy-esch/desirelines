@@ -17,8 +17,13 @@ from stravapipe.adapters.firestore.activity_connection import (
 )
 
 DELETING = "deleting"
-# Everything the apps store below users/{uid}, apart from provider connections.
-USER_COLLECTIONS = ("private", "config")
+# What an account without a provider can store below users/{uid}.
+USER_COLLECTIONS = ("config",)
+# Only provider sign-in writes "private", so anything there means provider data may
+# exist elsewhere too.
+PROVIDER_COLLECTIONS = (CONNECTIONS_COLLECTION, "private")
+# The rules don't limit how many config documents a person can create.
+PURGE_BATCH = 100
 
 
 def _is_deleting(transaction: Transaction, client: Client, uid: str) -> bool:
@@ -29,24 +34,21 @@ def _is_deleting(transaction: Transaction, client: Client, uid: str) -> bool:
         return False
     if (account.to_dict() or {}).get("state") != DELETING:
         raise ConnectionConflictError("account deletion was not requested")
-    # A connection has a provider grant to revoke and provider data elsewhere, which
-    # this cleanup doesn't cover. Tokens alone can still hold a live grant.
+    # Provider data needs the disconnect cleanup, which also covers BigQuery.
+    # Keep this in step with AccountDeletionStore.connected in the gateway.
     lookups = client.collection(LOOKUPS_COLLECTION)
+    receipt = client.collection(PENDING_DEAUTH_COLLECTION).document(uid)
     if (
-        user.collection(CONNECTIONS_COLLECTION).limit(1).get(transaction=transaction)
+        any(
+            user.collection(name).limit(1).get(transaction=transaction)
+            for name in PROVIDER_COLLECTIONS
+        )
         or lookups.where(filter=FieldFilter("uid", "==", uid))
         .limit(1)
         .get(transaction=transaction)
-        or client.collection(PENDING_DEAUTH_COLLECTION)
-        .document(uid)
-        .get(transaction=transaction)
-        .exists
-        or user.collection("private")
-        .document("strava_tokens")
-        .get(transaction=transaction)
-        .exists
+        or receipt.get(transaction=transaction).exists
     ):
-        raise ConnectionConflictError("account still has a provider connection")
+        raise ConnectionConflictError("account still has provider data")
     return True
 
 
@@ -58,27 +60,43 @@ def verify_account_deletion(client: Client, uid: str) -> bool:
 
 
 def purge_account_documents(client: Client, uid: str) -> int:
-    """Delete everything except the ``deleting`` record. Safe to repeat."""
+    """Delete everything except the ``deleting`` record. Safe to repeat.
+
+    Work in batches, without reading contents, so that no number or size of
+    documents can exceed Firestore's transaction limits.
+    """
     validate_uid(uid)
     user = client.collection("users").document(uid)
 
     @transactional
-    def purge(transaction: Transaction) -> int:
+    def purge_batch(transaction: Transaction, name: str) -> int:
         if not _is_deleting(transaction, client, uid):
             return 0
-        # The rules let the web app write any config version, so list them.
-        refs = [
-            document.reference
-            for name in USER_COLLECTIONS
-            for document in user.collection(name).get(transaction=transaction)
-        ]
-        refs += claimed_invitations(transaction, client, uid)
+        documents = (
+            user.collection(name)
+            .select(["__name__"])
+            .limit(PURGE_BATCH)
+            .get(transaction=transaction)
+        )
+        for document in documents:
+            transaction.delete(document.reference)
+        return len(documents)
+
+    @transactional
+    def purge_admission(transaction: Transaction) -> int:
+        if not _is_deleting(transaction, client, uid):
+            return 0
+        refs = claimed_invitations(transaction, client, uid)
         refs.append(client.collection("allowlist").document(uid))
         for ref in refs:
             transaction.delete(ref)
         return len(refs)
 
-    return int(purge(client.transaction()))
+    total = 0
+    for name in USER_COLLECTIONS:
+        while deleted := purge_batch(client.transaction(), name):
+            total += deleted
+    return total + int(purge_admission(client.transaction()))
 
 
 def finish_account_deletion(client: Client, uid: str) -> None:

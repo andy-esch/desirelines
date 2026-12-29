@@ -1,5 +1,5 @@
-# The gateway gets the deletion topic and permission to publish to it together, or
-# neither.
+# The gateway can publish account deletion requests only when enabled, and never to the
+# Strava deauthorization topic.
 mock_provider "google" {
   mock_resource "google_service_account" {
     defaults = {
@@ -92,6 +92,11 @@ run "off_by_default" {
     )
     error_message = "Account deletion must stay off, with no publish access, until it is enabled."
   }
+
+  assert {
+    condition     = google_pubsub_subscription.account_deletion.topic == "desirelines-account-deletion-dev"
+    error_message = "The queue must exist while the endpoint is off, so that turning it off drops nothing."
+  }
 }
 
 run "enabled" {
@@ -103,17 +108,27 @@ run "enabled" {
 
   assert {
     condition = (
-      google_pubsub_topic_iam_member.api_gateway_account_deletion_publisher[0].topic == google_pubsub_topic.deauth_events.name &&
+      google_pubsub_topic_iam_member.api_gateway_account_deletion_publisher[0].topic == google_pubsub_topic.account_deletion.name &&
+      google_pubsub_topic_iam_member.api_gateway_account_deletion_publisher[0].topic != google_pubsub_topic.deauth_events.name &&
       google_pubsub_topic_iam_member.api_gateway_account_deletion_publisher[0].role == "roles/pubsub.publisher" &&
       google_pubsub_topic_iam_member.api_gateway_account_deletion_publisher[0].member == "serviceAccount:api-gateway@desirelines-test.iam.gserviceaccount.com"
     )
-    error_message = "The gateway must be able to publish to the deauthorization topic, and only that."
+    error_message = "The gateway must publish only to the account deletion topic. The deauthorization topic can delete any connected account."
   }
 
   assert {
     condition = one([
       for env in google_cloud_run_v2_service.api_gateway.template[0].containers[0].env : env.value if env.name == "ACCOUNT_DELETION_TOPIC"
-    ]) == google_pubsub_topic.deauth_events.name
-    error_message = "The gateway must publish to the topic the deletion service consumes."
+    ]) == google_pubsub_topic.account_deletion.name
+    error_message = "The gateway must publish to the topic it has access to."
+  }
+
+  assert {
+    condition = (
+      google_pubsub_subscription.account_deletion.topic == google_pubsub_topic.account_deletion.name &&
+      strcontains(google_pubsub_subscription.account_deletion.push_config[0].push_endpoint, "/account-deletion?") &&
+      !strcontains(google_pubsub_subscription.deletion_service.push_config[0].push_endpoint, "/account-deletion")
+    )
+    error_message = "Each topic must reach only its own route. The root route trusts ownership in the message."
   }
 }

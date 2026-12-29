@@ -2,6 +2,7 @@
 package pubsub
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -9,6 +10,7 @@ import (
 
 	"cloud.google.com/go/pubsub/v2"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/accountdeletion"
+	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -43,7 +45,7 @@ func (p *AccountDeletionPublisher) PublishAccountDeletion(ctx context.Context, u
 	attributes := map[string]string{
 		"account_deletion_version": "1",
 		"account_deletion_uid":     uid,
-		"correlation_id":           rand.Text(),
+		"correlation_id":           cmp.Or(gcplog.CorrelationIDFromContext(ctx), rand.Text()),
 	}
 	otel.GetTextMapPropagator().Inject(ctx, propagation.MapCarrier(attributes))
 	_, err := p.publisher.Publish(ctx, &pubsub.Message{Data: []byte("{}"), Attributes: attributes}).Get(ctx)

@@ -183,6 +183,7 @@ resource "google_pubsub_topic_iam_member" "dead_letter_publisher" {
   for_each = toset([
     google_pubsub_topic.postgres_writer_dead_letter.name,
     google_pubsub_topic.deletion_service_dead_letter.name,
+    google_pubsub_topic.account_deletion_dead_letter.name,
   ])
 
   topic  = each.value
@@ -197,6 +198,7 @@ resource "google_pubsub_subscription_iam_member" "dlq_subscriber" {
   for_each = toset([
     google_pubsub_subscription.postgres_writer.name,
     google_pubsub_subscription.deletion_service.name,
+    google_pubsub_subscription.account_deletion.name,
   ])
 
   subscription = each.value
@@ -324,15 +326,6 @@ resource "google_pubsub_topic_iam_member" "dispatcher_deauth_publisher" {
   topic  = google_pubsub_topic.deauth_events.name
   role   = "roles/pubsub.publisher"
   member = "serviceAccount:${google_service_account.dispatcher.email}"
-}
-
-# The gateway publishes account deletion requests to the same topic. A message alone
-# deletes nothing: the deletion service checks the stored account first.
-resource "google_pubsub_topic_iam_member" "api_gateway_account_deletion_publisher" {
-  count  = var.enable_account_deletion ? 1 : 0
-  topic  = google_pubsub_topic.deauth_events.name
-  role   = "roles/pubsub.publisher"
-  member = "serviceAccount:${google_service_account.api_gateway.email}"
 }
 
 # Developer OWNER access for BigQuery console (optional)

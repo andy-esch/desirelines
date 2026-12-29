@@ -148,7 +148,7 @@ variable "stage_deletion_service_bigquery_table_grants" {
 }
 
 variable "enable_account_deletion" {
-  description = "Let people without a connected provider delete their own account through the API gateway. Grants the gateway publish access to the deauthorization topic. Requires a deletion service release that handles these requests."
+  description = "Let people without a connected provider delete their own account through the API gateway. Grants the gateway publish access to the account deletion topic. Requires a deletion service release that handles these requests."
   type        = bool
   default     = false
   nullable    = false

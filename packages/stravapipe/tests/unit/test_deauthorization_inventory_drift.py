@@ -433,10 +433,11 @@ class TestDeauthorizationStoreInventoryDrift:
         }
         # Disconnecting keeps app admission and preferences.
         assert deleted_documents("scoped") == written - preferences
-        # Account deletion lists these collections, so a new one must be added there.
-        assert {path.split("/")[2] for path in written} == set(
-            account_deletion.USER_COLLECTIONS
-        )
+        # Account deletion must either purge a collection or refuse the account.
+        assert {path.split("/")[2] for path in written} <= {
+            *account_deletion.USER_COLLECTIONS,
+            *account_deletion.PROVIDER_COLLECTIONS,
+        }
 
     def test_firebase_auth_profile_writes_have_a_deletion_step(self) -> None:
         packages = _repo_root() / "packages"

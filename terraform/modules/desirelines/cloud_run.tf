@@ -324,7 +324,7 @@ resource "google_cloud_run_v2_service" "api_gateway" {
 
       # Without a topic the gateway doesn't serve the account deletion endpoint.
       dynamic "env" {
-        for_each = var.enable_account_deletion ? [google_pubsub_topic.deauth_events.name] : []
+        for_each = var.enable_account_deletion ? [google_pubsub_topic.account_deletion.name] : []
         content {
           name  = "ACCOUNT_DELETION_TOPIC"
           value = env.value
@@ -415,7 +415,9 @@ resource "google_cloud_run_v2_service" "api_gateway" {
     google_secret_manager_secret_iam_member.api_gateway_postgres_access,
     google_secret_manager_secret_iam_member.api_gateway_strava_oauth_secrets,
     google_service_account_iam_member.api_gateway_token_creator,
-    google_project_iam_member.api_gateway_firestore
+    google_project_iam_member.api_gateway_firestore,
+    # A request that can't be published leaves an account without access and with its data.
+    google_pubsub_topic_iam_member.api_gateway_account_deletion_publisher
   ]
 }
 
@@ -719,6 +721,7 @@ resource "google_cloud_run_v2_service" "deletion_service" {
       }
 
       # Until people can sign in without Strava, disconnecting deletes the account.
+      # Account deletion requests always delete the login, whatever this is set to.
       env {
         name  = "ENABLE_LEGACY_LOGIN_DELETION"
         value = "true"

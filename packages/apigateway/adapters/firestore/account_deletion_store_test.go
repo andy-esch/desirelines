@@ -42,6 +42,7 @@ func TestMarkDeleting(t *testing.T) {
 		"provider lookup":   {session, map[string]any{"provider_accounts/strava:1": map[string]any{"uid": "app-user"}}, accountdeletion.ErrConnected},
 		"cleanup receipt":   {session, map[string]any{"deauthorization_cleanup_pending/app-user": present}, accountdeletion.ErrConnected},
 		"stored tokens":     {session, map[string]any{"users/app-user/private/strava_tokens": present}, accountdeletion.ErrConnected},
+		"stored profile":    {session, map[string]any{"users/app-user/private/profile": present}, accountdeletion.ErrConnected},
 		"someone else's":    {session, map[string]any{"provider_accounts/strava:2": map[string]any{"uid": "other"}}, nil},
 		"login, no account": {auth.Session{UID: "nobody", Provider: "password", Email: "a@example.com", EmailVerified: true}, nil, accountdeletion.ErrNotFound},
 		"unsafe UID":        {auth.Session{UID: "a/b", Provider: "password", Email: "a@example.com", EmailVerified: true}, nil, accountdeletion.ErrConflict},
