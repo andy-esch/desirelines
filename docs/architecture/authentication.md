@@ -116,7 +116,7 @@ Before enabling invitations:
 
 A connected account is deleted by disconnecting at Strava. `POST /v1/identity/deletion`
 covers people who never connected. It is off unless Terraform sets
-`enable_account_deletion`, and the web app has no button for it yet.
+`enable_account_deletion`. The button is in Settings and only appears for email sessions.
 
 The caller must have signed in by email in the last five minutes and must send their own
 UID as confirmation. In one transaction, the gateway removes admission and sets the
