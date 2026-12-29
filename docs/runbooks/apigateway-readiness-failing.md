@@ -1,38 +1,45 @@
 # Alert: apigateway /api/ready failing
 
-**Symptom**: 3 consecutive hourly readiness probes against `/api/ready` have
-failed in the last 4 hours. Fires as HIGH to email + Slack. Readiness (unlike
-health) checks PostgreSQL connectivity (`database`) and, when
+**Symptom**: At least 3 `readiness_db_unhealthy` events were logged by
+`/api/ready` in the last 4 hours (which can fire in fewer than 3 hourly runs
+when Cloud Scheduler retries a failing probe). Fires as HIGH to email + Slack.
+Readiness (unlike health) checks PostgreSQL connectivity (`database`) and, when
 `READINESS_CANARY_USER_ID` is configured, runs a tenant-scoped read canary
-(`tenant_read`) verifying non-empty activity and route reads under active RLS.
+(`tenant_read`) verifying visible rows across `activities`, `activity_routes`,
+`activity_regions`, and `activity_external_ids` under active RLS.
 
 **First place to look**:
 
 - Neon dashboard — is the compute suspended or down?
-- Cloud Logging filter:
+- Cloud Logging filter by structured event (do not filter only on the ping log
+  message, because canary DB/transport failures and a miswired nil canary
+  checker also emit `readiness_db_unhealthy`):
 
   ```text
   resource.type="cloud_run_revision"
   resource.labels.service_name="desirelines-api-gateway"
-  jsonPayload.event="readiness_db_unhealthy"
+  (jsonPayload.event="readiness_db_unhealthy" OR jsonPayload.event="postgres_tenant_rls_error")
   ```
 
-  The app emits this once per probe, and only after its internal retry is
-  exhausted (covering both the DB `Ping` and transient DB/transport errors from
-  the tenant canary). Each occurrence is already a genuine failure — recovered
-  cold-start retries are excluded by construction, and the metric counts the
-  event rather than the Scheduler HTTP status.
-- If `/api/ready` returns HTTP 503 with `tenant_read: "unhealthy"` while
-  `database` is `"healthy"`, the tenant canary observed a clean zero-row read
-  under RLS. That path pages immediately via `postgres_tenant_rls_error`
-  (`reason="readiness_canary_empty"`) rather than waiting 3 hours — see
-  [`postgres-tenant-rls-error.md`](./postgres-tenant-rls-error.md).
+  Branch on `event` and `reason`:
+  - `event="readiness_db_unhealthy"`: emitted once per probe after internal
+    retry is exhausted for DB `Ping` failures, transient canary DB/transport
+    errors (`error_class`), or a nil canary checker (`database="healthy"`,
+    `tenant_read="unhealthy"`). Recovered cold-start retries are excluded by
+    construction.
+  - `event="postgres_tenant_rls_error"` (`reason="readiness_canary_empty"`,
+    `postgres_42501`, or `set_tenant_context_failed`): emitted at `ERROR`
+    severity immediately with HTTP 503 (`database="healthy"`,
+    `tenant_read="unhealthy"`) without retrying or incrementing
+    `readiness_db_unhealthy` — see
+    [`postgres-tenant-rls-error.md`](./postgres-tenant-rls-error.md).
 
 **Likely causes** (ranked):
 
 1. Neon (Postgres) is down or the compute is suspended.
 2. Connection pool misconfiguration or broken `apigateway` DB credentials.
-3. A bug in the readiness handler or tenant canary wiring.
+3. A bug in the readiness handler or tenant canary wiring (for example a nil
+   canary checker with `READINESS_CANARY_USER_ID` set).
 
 **Quick mitigations**:
 

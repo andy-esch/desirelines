@@ -317,6 +317,29 @@ func validateTenantID(userID string) error {
 // delegates to backend.queryTenant (1-RTT pipelined READ ONLY batch in
 // production, savepoint in test transactions), verifies rows.Err(), and emits
 // structured logs for invalid tenant IDs or PostgreSQL 42501 RLS errors
+// tenantRLSError marks deterministic PostgreSQL tenant/RLS errors that
+// queryTenantRows has already classified and logged under
+// postgres_tenant_rls_error. Callers such as /api/ready can recognize these via
+// the behavioral interface IsTenantRLSError() bool to skip futile retries and
+// avoid duplicate connectivity alerts without importing adapters/postgres.
+type tenantRLSError struct {
+	err error
+}
+
+func (e *tenantRLSError) Error() string          { return e.err.Error() }
+func (e *tenantRLSError) Unwrap() error          { return e.err }
+func (e *tenantRLSError) IsTenantRLSError() bool { return true }
+
+// redactTenantID scrubs any accidental occurrence of userID from an error
+// message before logging (defense-in-depth if PostgreSQL ever echoes a bound
+// parameter in a diagnostic message).
+func redactTenantID(msg, userID string) string {
+	if userID == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, userID, "[redacted]")
+}
+
 // without logging user IDs or SQL parameters.
 func (r *ActivityRepository) queryTenantRows(
 	ctx context.Context,
@@ -334,7 +357,7 @@ func (r *ActivityRepository) queryTenantRows(
 			"operation", op,
 			"tenant_id_len", len(userID),
 		)
-		return err
+		return &tenantRLSError{err: err}
 	}
 
 	err := r.backend.queryTenant(ctx, logger, userID, sql, args, func(rows pgx.Rows) error {
@@ -349,16 +372,18 @@ func (r *ActivityRepository) queryTenantRows(
 				"reason", tenantRLSReasonPostgres42501,
 				"operation", op,
 				"pg_code", pgErr.Code,
-				"pg_message", pgErr.Message,
+				"pg_message", redactTenantID(pgErr.Message, userID),
 				"table_name", pgErr.TableName,
 			)
+			return &tenantRLSError{err: err}
 		case errors.Is(err, errSetTenantContext) && !isCanceledErr(ctx, err):
 			logger.ErrorContext(ctx, "failed to set transaction-local tenant context",
 				"event", tenantRLSErrorLogEvent,
 				"reason", tenantRLSReasonSetCtxFailed,
 				"operation", op,
-				"error", err,
+				"error", redactTenantID(err.Error(), userID),
 			)
+			return &tenantRLSError{err: err}
 		}
 		return err
 	}

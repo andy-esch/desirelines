@@ -201,8 +201,10 @@ func TestLoadConfig_ReadinessCanaryUserID(t *testing.T) {
 		"   ",
 		" leading",
 		"trailing ",
+		"embedded space",
 		"bad\nuid",
 		"bad\x7fuid",
+		"non-ascii-\u00e9",
 		strings.Repeat("a", maxReadinessCanaryUserIDRunes+1),
 	} {
 		t.Setenv("READINESS_CANARY_USER_ID", bad)

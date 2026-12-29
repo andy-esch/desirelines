@@ -1,5 +1,11 @@
 # Application alert contracts for environments with different telemetry.
-mock_provider "google" {}
+mock_provider "google" {
+  mock_resource "google_service_account" {
+    defaults = {
+      name = "projects/desirelines-test/serviceAccounts/mock-account@desirelines-test.iam.gserviceaccount.com"
+    }
+  }
+}
 mock_provider "google-beta" {}
 mock_provider "external" {
   mock_data "external" {
@@ -208,6 +214,82 @@ run "readiness_canary_rejects_oversized_uid" {
     readiness_canary_user_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   }
   expect_failures = [var.readiness_canary_user_id]
+}
+
+run "readiness_canary_rejects_embedded_space" {
+  command = plan
+  variables {
+    readiness_canary_user_id = "canary fixture uid"
+  }
+  expect_failures = [var.readiness_canary_user_id]
+}
+
+run "readiness_canary_rejects_non_ascii_uid" {
+  command = plan
+  variables {
+    readiness_canary_user_id = "canary-uid-\u00e9"
+  }
+  expect_failures = [var.readiness_canary_user_id]
+}
+
+run "readiness_canary_lifecycle_empty_set_rotate_empty" {
+  command = apply
+  variables {
+    readiness_canary_user_id = ""
+  }
+
+  assert {
+    condition = length([
+      for e in one(one(google_cloud_run_v2_service.api_gateway.template).containers).env : e
+      if e.name == "READINESS_CANARY_USER_ID"
+    ]) == 0
+    error_message = "Initial empty state must omit READINESS_CANARY_USER_ID."
+  }
+}
+
+run "readiness_canary_lifecycle_enable" {
+  command = apply
+  variables {
+    readiness_canary_user_id = "canary-uid-v1"
+  }
+
+  assert {
+    condition = one([
+      for e in one(one(google_cloud_run_v2_service.api_gateway.template).containers).env : nonsensitive(e.value)
+      if e.name == "READINESS_CANARY_USER_ID"
+    ]) == "canary-uid-v1"
+    error_message = "Enabling the canary must set READINESS_CANARY_USER_ID."
+  }
+}
+
+run "readiness_canary_lifecycle_rotate" {
+  command = apply
+  variables {
+    readiness_canary_user_id = "canary-uid-v2"
+  }
+
+  assert {
+    condition = one([
+      for e in one(one(google_cloud_run_v2_service.api_gateway.template).containers).env : nonsensitive(e.value)
+      if e.name == "READINESS_CANARY_USER_ID"
+    ]) == "canary-uid-v2"
+    error_message = "Rotating the canary UID must update READINESS_CANARY_USER_ID in place."
+  }
+}
+
+run "readiness_canary_lifecycle_disable" {
+  command = apply
+  variables {
+    readiness_canary_user_id = ""
+  }
+
+  assert {
+    condition = length([
+      for e in one(one(google_cloud_run_v2_service.api_gateway.template).containers).env : e
+      if e.name == "READINESS_CANARY_USER_ID"
+    ]) == 0
+    error_message = "Disabling the canary must remove READINESS_CANARY_USER_ID cleanly."
+  }
 }
 
 run "slos_without_application_metrics" {

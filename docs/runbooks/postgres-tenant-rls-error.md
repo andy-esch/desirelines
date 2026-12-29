@@ -9,8 +9,8 @@ Slack on the first event in 5m (renotifies every 24h while open).
 
 - The alert's `reason` label identifies the failure class.
 - Cloud Logging filter for `operation`, `table_name`, `pg_message`, and
-  `has_activities` / `has_routes` (no user IDs are logged or extracted into
-  metrics):
+  `has_activities` / `has_routes` / `has_external_ids` (no user IDs are logged
+  or extracted into metrics):
 
   ```text
   resource.type="cloud_run_revision"
@@ -30,26 +30,28 @@ Slack on the first event in 5m (renotifies every 24h while open).
    `set_config('app.current_user_id', ...)` (excludes normal client
    cancellations and statement timeouts).
 4. `readiness_canary_empty` — `/api/ready`'s tenant-read canary executed cleanly
-   under active RLS but returned zero activities (`has_activities=false`) or
-   zero joined routes/regions (`has_routes=false`). Either `app.current_user_id`
-   is missing or mis-set, an RLS policy broke, or `READINESS_CANARY_USER_ID` is
-   stale (for example, after an account UID move or canary account cleanup).
+   under active RLS but returned zero activities (`has_activities=false`), zero
+   joined routes/regions (`has_routes=false`), or zero external-ID mappings
+   (`has_external_ids=false`). Either `app.current_user_id` is missing or
+   mis-set, an RLS policy broke, or `READINESS_CANARY_USER_ID` is stale (for
+   example, after an account UID move or canary account cleanup).
 
 **Quick mitigations**:
 
 1. Run the read-only Stage 2 readiness check against the affected environment:
 
    ```bash
-   { printf "SET LOCAL app.expected_rls_stage = 'stage2';\n"; \
-     cat schemas/database/scripts/verify-rls-readiness.sql; } \
-     | ./scripts/database/connect.sh <env> --admin
+   (set -o pipefail; \
+     { printf "SET LOCAL app.expected_rls_stage = 'stage2';\n"; \
+       cat schemas/database/scripts/verify-rls-readiness.sql; } \
+     | ./scripts/database/connect.sh <env> --admin)
    ```
 
 2. For `readiness_canary_empty`, verify whether `READINESS_CANARY_USER_ID` in
-   Infisical `/backend/config` still matches a populated account in Postgres
-   before assuming a policy regression. If the canary UID is valid, inspect
-   recent `apigateway` or migration deployments immediately — users are likely
-   seeing empty HTTP 200 responses.
+   deployment configuration still matches a populated account in Postgres before
+   assuming a policy regression. If the canary UID is valid, inspect recent
+   `apigateway` or migration deployments immediately — users are likely seeing
+   empty HTTP 200 responses.
 3. Fix the offending grant, migration, handler wiring, or canary configuration
    via a forward-fix PR. Never widen `apigateway` grants, add `apigateway` to
    DML/DDL groups, or grant `BYPASSRLS`.

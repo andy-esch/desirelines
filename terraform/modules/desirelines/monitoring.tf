@@ -334,8 +334,8 @@ resource "google_logging_metric" "postgres_tenant_rls_errors" {
     labels {
       key        = "reason"
       value_type = "STRING"
-      # Deliberately unchanged: metric_descriptor.labels is ForceNew, and
-      # replacing this metric deadlocks against postgres_tenant_rls_error.
+      # Deliberately unchanged: label keys/value_types are ForceNew and keeping
+      # metric_descriptor.labels untouched avoids unnecessary descriptor churn.
       # The label also receives reason="readiness_canary_empty".
       description = "Bounded failure class: invalid_tenant_context, set_tenant_context_failed, or postgres_42501."
     }
@@ -371,13 +371,13 @@ resource "google_monitoring_alert_policy" "postgres_tenant_rls_error" {
       **Action Required**:
       1. Inspect the alert's `reason` label, then check Cloud Logging (or
          Metrics Explorer) for the affected `operation`, `table_name`,
-         `pg_message`, or `has_activities` / `has_routes` flags (no user IDs
-         are logged or included in metrics).
+         `pg_message`, or `has_activities` / `has_routes` / `has_external_ids`
+         flags (no user IDs are logged or included in metrics).
       2. For `readiness_canary_empty`, check whether `app.current_user_id` or
          RLS policies regressed, or whether `READINESS_CANARY_USER_ID` is stale
          after an account UID move.
       3. Run the read-only readiness check to detect grant or policy drift:
-         `{ printf "SET LOCAL app.expected_rls_stage = 'stage2';\n"; cat schemas/database/scripts/verify-rls-readiness.sql; } | ./scripts/database/connect.sh ${var.environment} --admin`
+         `(set -o pipefail; { printf "SET LOCAL app.expected_rls_stage = 'stage2';\n"; cat schemas/database/scripts/verify-rls-readiness.sql; } | ./scripts/database/connect.sh ${var.environment} --admin)`
       4. Never widen `apigateway` grants or add `BYPASSRLS`; follow the
          emergency rollback procedure in `docs/guides/postgres-rls.md`.
     EOT

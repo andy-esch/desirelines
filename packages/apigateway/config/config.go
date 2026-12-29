@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -173,8 +172,9 @@ type Config struct {
 	// unique ID (the OIDC sub claim). It is intentionally not logged.
 	ReadinessCallerSubject string
 	// ReadinessCanaryUserID is an optional designated account UID known to have
-	// activities and routes. When set, /api/ready runs a read-only tenant canary
-	// under active RLS to catch silent zero-row responses. Intentionally not logged.
+	// activities, routes/regions, and external-ID mappings. When set, /api/ready
+	// runs a read-only tenant canary under active RLS to catch silent zero-row
+	// responses. Intentionally not logged.
 	ReadinessCanaryUserID string
 	// AllowlistCacheTTL controls the positive per-request authorization cache.
 	// Zero disables it; negative decisions and Firestore errors are never cached.
@@ -318,15 +318,15 @@ func loadOptionalCanaryUserID(key string) (string, error) {
 	if value == "" {
 		return "", nil
 	}
-	if strings.TrimSpace(value) != value || !utf8.ValidString(value) {
-		return "", fmt.Errorf("%s must be valid UTF-8 without leading or trailing whitespace", key)
+	if len(value) > maxReadinessCanaryUserIDRunes {
+		return "", fmt.Errorf("%s must be at most %d ASCII characters", key, maxReadinessCanaryUserIDRunes)
 	}
-	if utf8.RuneCountInString(value) > maxReadinessCanaryUserIDRunes {
-		return "", fmt.Errorf("%s must be at most %d characters", key, maxReadinessCanaryUserIDRunes)
-	}
-	for _, r := range value {
-		if r < 0x20 || r == 0x7f {
-			return "", fmt.Errorf("%s must not contain control characters", key)
+	// Match Terraform's ^[!-~]{1,128}$ validation (printable non-whitespace
+	// ASCII) so byte count, Unicode code points, and grapheme clusters agree
+	// identically across Terraform and Go.
+	for i := 0; i < len(value); i++ {
+		if value[i] < '!' || value[i] > '~' {
+			return "", fmt.Errorf("%s must contain only printable non-whitespace ASCII characters", key)
 		}
 	}
 	return value, nil

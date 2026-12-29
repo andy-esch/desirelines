@@ -96,6 +96,15 @@ func newGCPRecordingLogger(t *testing.T) (*slog.Logger, *bytes.Buffer) {
 	}), buf
 }
 
+func assertTenantRLSErrorFlag(t *testing.T, err error, want bool) {
+	t.Helper()
+	var rlsErr interface{ IsTenantRLSError() bool }
+	got := errors.As(err, &rlsErr) && rlsErr.IsTenantRLSError()
+	if got != want {
+		t.Fatalf("IsTenantRLSError(%v) = %v, want %v", err, got, want)
+	}
+}
+
 func assertSingleRLSErrorRecord(t *testing.T, buf *bytes.Buffer, secretUID, wantReason, wantOp string) map[string]any {
 	t.Helper()
 	if strings.Contains(buf.String(), secretUID) {
@@ -138,7 +147,7 @@ func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
 		logger, buf := newGCPRecordingLogger(t)
 		wantErr := fmt.Errorf("%w: %w", errSetTenantContext, &pgconn.PgError{
 			Code:    "22023",
-			Message: "invalid value for parameter",
+			Message: "invalid value for parameter uid-secret-setcfg",
 		})
 		backend := &fakeBackend{
 			rowsFn: func(_ context.Context, _, _ string, _ []any) (pgx.Rows, error) {
@@ -154,6 +163,7 @@ func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
 		if !errors.Is(err, errSetTenantContext) {
 			t.Fatalf("err = %v, want errSetTenantContext", err)
 		}
+		assertTenantRLSErrorFlag(t, err, true)
 		assertSingleRLSErrorRecord(t, buf, "uid-secret-setcfg", tenantRLSReasonSetCtxFailed, "test_setcfg")
 	})
 
@@ -258,6 +268,7 @@ func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
+		assertTenantRLSErrorFlag(t, err, true)
 		rec := assertSingleRLSErrorRecord(t, buf, "uid-secret-alpha", tenantRLSReasonPostgres42501, "test_rls")
 		if rec["pg_code"] != "42501" || rec["table_name"] != "deleted_activities" {
 			t.Errorf("unexpected 42501 metadata fields: %+v", rec)
@@ -275,11 +286,13 @@ func TestQueryTenantRows_ValidationAndStructuredLogging(t *testing.T) {
 		repo := newActivityRepositoryWithBackend(backend)
 		repo.logger = logger
 
-		if err := repo.queryTenantRows(context.Background(), "uid-ordinary-err", "list", "SELECT 1", nil, func(_ rowScanner) error {
+		err := repo.queryTenantRows(context.Background(), "uid-ordinary-err", "list", "SELECT 1", nil, func(_ rowScanner) error {
 			return nil
-		}); !errors.Is(err, wantErr) {
+		})
+		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
+		assertTenantRLSErrorFlag(t, err, false)
 		if buf.Len() != 0 {
 			t.Errorf("expected no RLS error log for ordinary query error, got: %s", buf.String())
 		}
@@ -391,7 +404,7 @@ func TestAllRepositoryMethods_RouteThroughTenantSeam(t *testing.T) {
 		{
 			name: "CheckTenantCanary",
 			call: func(r *ActivityRepository) error {
-				_, _, err := r.CheckTenantCanary(context.Background(), uid)
+				_, _, _, err := r.CheckTenantCanary(context.Background(), uid)
 				return err
 			},
 		},

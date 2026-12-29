@@ -174,22 +174,24 @@ func (r *ActivityRepository) CountUserActivities(ctx context.Context, userID str
 	return count, nil
 }
 
-// CheckTenantCanary verifies in one O(1) transaction-scoped read that userID
-// sees at least one activity and at least one geo-bearing route (joined through
-// activity_routes and activity_regions) under active PostgreSQL RLS.
+// CheckTenantCanary verifies in one warm-path 1-RTT transaction-scoped batch
+// with bounded output (LIMIT 1 per branch) that userID sees visible rows across
+// all four API-readable RLS tables: activities, activity_routes +
+// activity_regions, and activity_external_ids.
 //
 // Used by /api/ready when READINESS_CANARY_USER_ID is configured so a silent
 // zero-row regression (missing set_config, PgBouncer dropping SET LOCAL, or a
-// broken RLS policy) fails deployment verification and pages on the first
-// hourly probe. Deliberately does not record into the user-facing query
-// histogram (so cold Neon wakes from hourly probes do not distort SLO/latency
-// metrics) and returns only booleans (zero PII leaves PostgreSQL).
+// broken RLS policy) fails readiness and pages on the first probe. Deliberately
+// does not record into the user-facing query histogram (so cold Neon wakes from
+// hourly probes do not distort SLO/latency metrics) and returns only booleans
+// (zero PII leaves PostgreSQL).
 //
 // Each scalar subquery orders by start_date_local DESC with LIMIT 1 so
-// PostgreSQL drives both checks from idx_activities_user_date rather than
-// choosing a sequential scan on activities when the table has few tenants or
-// when RLS filters the canary down to zero rows.
-func (r *ActivityRepository) CheckTenantCanary(ctx context.Context, userID string) (hasActivities, hasRoutes bool, err error) {
+// PostgreSQL drives every branch from idx_activities_user_date rather than
+// choosing a sequential scan on activities. Note that a tenant with many recent
+// non-geographic/untagged activities will walk those index entries until the
+// first joined route/region row is found.
+func (r *ActivityRepository) CheckTenantCanary(ctx context.Context, userID string) (hasActivities, hasRoutes, hasExternalIDs bool, err error) {
 	const query = `
 		SELECT
 			(
@@ -207,7 +209,15 @@ func (r *ActivityRepository) CheckTenantCanary(ctx context.Context, userID strin
 				WHERE a.user_id = $1
 				ORDER BY a.start_date_local DESC
 				LIMIT 1
-			) IS NOT NULL AS has_routes
+			) IS NOT NULL AS has_routes,
+			(
+				SELECT a.id
+				FROM desirelines.activities a
+				JOIN desirelines.activity_external_ids aei ON aei.activity_id = a.id
+				WHERE a.user_id = $1
+				ORDER BY a.start_date_local DESC
+				LIMIT 1
+			) IS NOT NULL AS has_external_ids
 	`
 	err = r.queryTenantRows(
 		ctx,
@@ -217,7 +227,7 @@ func (r *ActivityRepository) CheckTenantCanary(ctx context.Context, userID strin
 		[]any{userID},
 		func(rows rowScanner) error {
 			if rows.Next() {
-				if scanErr := rows.Scan(&hasActivities, &hasRoutes); scanErr != nil {
+				if scanErr := rows.Scan(&hasActivities, &hasRoutes, &hasExternalIDs); scanErr != nil {
 					return fmt.Errorf("scan readiness tenant canary: %w", scanErr)
 				}
 			}
@@ -228,9 +238,9 @@ func (r *ActivityRepository) CheckTenantCanary(ctx context.Context, userID strin
 		},
 	)
 	if err != nil {
-		return false, false, fmt.Errorf("check readiness tenant canary: %w", err)
+		return false, false, false, fmt.Errorf("check readiness tenant canary: %w", err)
 	}
-	return hasActivities, hasRoutes, nil
+	return hasActivities, hasRoutes, hasExternalIDs, nil
 }
 
 // Close releases all database resources.
