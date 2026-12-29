@@ -19,6 +19,16 @@ resources(
 )
 
 resources(
+    name="account_deletion_fixture",
+    sources=["account_deletion.json"],
+)
+
+files(
+    name="account_deletion_files",
+    sources=["account_deletion.json"],
+)
+
+resources(
     name="activity_ownership_fixture",
     sources=["activity_ownership.json"],
 )

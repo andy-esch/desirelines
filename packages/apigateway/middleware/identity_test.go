@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	firebase "firebase.google.com/go/v4"
 	"firebase.google.com/go/v4/auth"
@@ -30,19 +31,23 @@ func TestIdentityMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verified := func(context.Context, string) (*auth.Token, error) {
-		return &auth.Token{
-			UID: "uid", Firebase: auth.FirebaseInfo{SignInProvider: "password"},
-			Claims: map[string]any{"email": "a@example.com", "email_verified": true},
-		}, nil
+	signedInAt := func(seconds int64) revocationVerifier {
+		return func(context.Context, string) (*auth.Token, error) {
+			return &auth.Token{
+				UID: "uid", AuthTime: seconds, Firebase: auth.FirebaseInfo{SignInProvider: "password"},
+				Claims: map[string]any{"email": "a@example.com", "email_verified": true},
+			}, nil
+		}
 	}
+	verified := signedInAt(1_800_000_000)
 	for name, tc := range map[string]struct {
 		header   string
 		verifier RevocationVerifier
 		status   int
 	}{
-		"verified":        {"Bearer good", revocationVerifier(verified), http.StatusOK},
-		"no header":       {"", revocationVerifier(verified), http.StatusUnauthorized},
+		"verified":        {"Bearer good", verified, http.StatusOK},
+		"no sign-in time": {"Bearer good", signedInAt(0), http.StatusOK},
+		"no header":       {"", verified, http.StatusUnauthorized},
 		"malformed token": {"Bearer not-a-jwt", client, http.StatusUnauthorized},
 		"no UID": {"Bearer odd", revocationVerifier(func(context.Context, string) (*auth.Token, error) {
 			return &auth.Token{}, nil
@@ -63,6 +68,13 @@ func TestIdentityMiddleware(t *testing.T) {
 				want := appauth.Session{UID: "uid", Provider: "password", Email: "a@example.com", EmailVerified: true}
 				if !ok || session != want {
 					t.Errorf("session = %+v, %v", session, ok)
+				}
+				signedIn := time.Unix(1_800_000_000, 0)
+				if name == "no sign-in time" {
+					signedIn = time.Time{}
+				}
+				if !GetSignInTime(r.Context()).Equal(signedIn) {
+					t.Errorf("sign-in time = %v, want %v", GetSignInTime(r.Context()), signedIn)
 				}
 				if GetUserID(r.Context()) != "" {
 					t.Error("an unadmitted caller was given a user ID")

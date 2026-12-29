@@ -85,3 +85,62 @@ func TestAdmissionRouteProtections(t *testing.T) {
 		t.Errorf("browser preflight = %d %v", w.Code, w.Header())
 	}
 }
+
+// Deletion must work after access has ended, so it shares admission's protections.
+// Without a configured handler the route doesn't exist.
+func TestAccountDeletionRoute(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	identity, err := middleware.NewIdentityMiddleware(unadmittedLogin{}, logger, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corsHandler, err := cors.NewHandler([]string{"https://app.example.com"}, logger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		token   string
+		status  int
+	}{
+		{"off", nil, "token", http.StatusNotFound},
+		{"on", ok, "token", http.StatusOK},
+		{"no token", ok, "", http.StatusUnauthorized},
+	} {
+		router := server.NewRouter(
+			server.RouterConfig{
+				CORSHandler: corsHandler, AuthMiddleware: &testutil.AuthMiddleware{}, IdentityMiddleware: identity,
+				AuthRateLimiter: ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1}, logger),
+			},
+			server.PublicRoutes{Health: ok, Ready: ok, SportConfig: ok, AuthInitiate: ok, AuthInitiateStart: ok, AuthCallback: ok},
+			server.AuthenticatedRoutes{
+				GetMetadata: ok, GetMetrics: ok, GetSource: ok,
+				GetMapTile: ok, GetMapTileJSON: ok, GetMapRegions: ok, GetMapDataset: ok,
+				ListActivities: ok, GetActivitySummary: ok, GetActivityByID: ok,
+				Admission: ok, AccountDeletion: tc.handler,
+			},
+			logger,
+		)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/identity/deletion", http.NoBody)
+		if tc.token != "" {
+			r.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("%s: status %d, want %d", tc.name, w.Code, tc.status)
+		}
+		if tc.handler != nil && w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: response can be cached", tc.name)
+		}
+		if tc.handler != nil {
+			w = httptest.NewRecorder()
+			router.ServeHTTP(w, r)
+			if w.Code != http.StatusTooManyRequests {
+				t.Errorf("%s: second request got %d, want the auth rate limit", tc.name, w.Code)
+			}
+		}
+	}
+}

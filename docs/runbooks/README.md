@@ -13,6 +13,7 @@ look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.
 
 - [DLQ: PostgreSQL Writer has messages](dlq-postgres-writer.md)
 - [DLQ: Deletion Service has messages](dlq-deletion-service.md)
+- [Account deletion failed or was not queued](dlq-deletion-service.md#recover-an-account-deletion)
 - [DLQ: Activity Rows (BigQuery CDC) has messages](dlq-activity-rows.md)
 - [DLQ: Guarded activity rows has messages](guarded-activity-rows.md)
 - [Cloud Run 5xx errors outside SLO coverage](service-5xx-server-errors.md)

@@ -234,6 +234,30 @@ def test_unbound_deletion_stays_on_the_dlq(
     ]
 
 
+def test_account_deletion_replays_only_to_its_own_topic() -> None:
+    path = Path(__file__).parents[2] / "schemas/test-fixtures/account_deletion.json"
+    if not path.exists():
+        path = Path("test-fixtures/account_deletion.json")
+    attributes = json.loads(path.read_text())["attributes"]
+
+    _, topic, subscription = dlq.destinations("account-deletion", "dev")
+    assert topic.endswith("/topics/desirelines-account-deletion-dev")
+    assert subscription.endswith("/desirelines-account-deletion-dlq-monitoring-dev")
+    transport = Transport([received(b"{}", attributes=attributes)])
+    assert dlq.replay(transport, topic, subscription, "JSON", dry_run=False) == 1
+    body = transport.bodies("publish")[0]
+    assert body is not None
+    replayed = {**attributes, "replayed_from_dlq": "true"}
+    assert body["messages"][0]["attributes"] == replayed
+
+    # The deauthorization topic trusts ownership in the message, so refuse it there.
+    _, topic, subscription = dlq.destinations("deletion-service", "dev")
+    transport = Transport([received(b"{}", attributes=attributes)])
+    with pytest.raises(dlq.ReplayError, match="complete versioned ownership"):
+        dlq.replay(transport, topic, subscription, "JSON", dry_run=False)
+    assert not transport.bodies("publish")
+
+
 def test_application_json_is_not_unwrapped_as_a_dead_letter_envelope() -> None:
     data = b'{"message":{"data":"nested application data"},"aspect_type":"create"}'
     transport = Transport([received(data)])

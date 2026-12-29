@@ -183,6 +183,7 @@ resource "google_pubsub_topic_iam_member" "dead_letter_publisher" {
   for_each = toset([
     google_pubsub_topic.postgres_writer_dead_letter.name,
     google_pubsub_topic.deletion_service_dead_letter.name,
+    google_pubsub_topic.account_deletion_dead_letter.name,
   ])
 
   topic  = each.value
@@ -197,6 +198,7 @@ resource "google_pubsub_subscription_iam_member" "dlq_subscriber" {
   for_each = toset([
     google_pubsub_subscription.postgres_writer.name,
     google_pubsub_subscription.deletion_service.name,
+    google_pubsub_subscription.account_deletion.name,
   ])
 
   subscription = each.value

@@ -564,7 +564,7 @@ resource "google_monitoring_alert_policy" "old_messages" {
       # code, but it acks on a successful BigQuery write like any other — so a
       # stalled write surfaces here as ageing messages, ahead of the DLQ alert
       # that only fires once delivery attempts are exhausted.
-      filter          = "resource.type=\"pubsub_subscription\" AND resource.labels.subscription_id=monitoring.regex.full_match(\"desirelines-(postgres-writer|deletion-service|activities-live-writer)-[a-z]+\") AND metric.type=\"pubsub.googleapis.com/subscription/oldest_unacked_message_age\""
+      filter          = "resource.type=\"pubsub_subscription\" AND resource.labels.subscription_id=monitoring.regex.full_match(\"desirelines-(postgres-writer|deletion-service|account-deletion|activities-live-writer)-[a-z]+\") AND metric.type=\"pubsub.googleapis.com/subscription/oldest_unacked_message_age\""
       duration        = "300s" # 5 minutes
       comparison      = "COMPARISON_GT"
       threshold_value = 300 # 5 minutes in seconds

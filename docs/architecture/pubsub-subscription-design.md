@@ -58,6 +58,7 @@ cannot remove the subscription or its DLQ inspection path.
 | `postgres-writer` | `activity_events` | postgres-writer service | Sync activities to PostgreSQL |
 | `activities-live-writer` | `activity_rows` | BigQuery `activities_live` | CDC upsert/delete, no subscriber code |
 | `deletion-service` | `deauth_events` | deletion-service | Delete user data on deauth |
+| `account-deletion` | `account-deletion` | deletion-service (`/account-deletion`) | Delete an account that has no provider |
 | `*-dlq-monitoring` | that consumer's own `*-dlq` topic | Pull (manual inspection) | Debug failed messages |
 
 ### Dead-letter queues: one per subscription

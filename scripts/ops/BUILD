@@ -22,6 +22,7 @@ python_tests(
             "dependencies": [
                 "schemas/test-fixtures:activity_ownership_fixture",
                 "schemas/test-fixtures:deletion_ownership_fixture",
+                "schemas/test-fixtures:account_deletion_fixture",
             ],
         },
     },

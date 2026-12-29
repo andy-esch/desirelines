@@ -18,7 +18,7 @@ from google.cloud.firestore_v1 import Client
 from google.cloud.firestore_v1.document import DocumentReference
 import pytest
 
-from stravapipe.adapters.firestore import activity_connection
+from stravapipe.adapters.firestore import account_deletion, activity_connection
 
 _VALID_STATUSES = {"covered", "exempt", "runtime_gap", "staged_gap"}
 
@@ -225,7 +225,7 @@ def deleted_documents(cleanup: str) -> set[str]:
         patch.object(activity_connection, "_deletion_targets", return_value=([], None)),
         patch.object(
             activity_connection,
-            "_claimed_invitations",
+            "claimed_invitations",
             return_value=[client.document("invitations/{claimed}")],
         ),
     ):
@@ -433,6 +433,11 @@ class TestDeauthorizationStoreInventoryDrift:
         }
         # Disconnecting keeps app admission and preferences.
         assert deleted_documents("scoped") == written - preferences
+        # Account deletion must either purge a collection or refuse the account.
+        assert {path.split("/")[2] for path in written} <= {
+            *account_deletion.USER_COLLECTIONS,
+            *account_deletion.PROVIDER_COLLECTIONS,
+        }
 
     def test_firebase_auth_profile_writes_have_a_deletion_step(self) -> None:
         packages = _repo_root() / "packages"
