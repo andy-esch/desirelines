@@ -167,6 +167,18 @@ run "dev_application_alerts" {
   }
 
   assert {
+    condition = (
+      strcontains(google_logging_metric.readiness_probe_healthy.filter, "resource.type=\"cloud_run_revision\"") &&
+      strcontains(google_logging_metric.readiness_probe_healthy.filter, "severity=INFO") &&
+      strcontains(google_logging_metric.readiness_probe_healthy.filter, "jsonPayload.event=\"readiness_canary_healthy\"") &&
+      strcontains(google_logging_metric.readiness_probe_healthy.filter, "jsonPayload.event=\"readiness_ping_healthy\"") &&
+      strcontains(google_logging_metric.readiness_probe_healthy.filter, "jsonPayload.event=\"readiness_probe_healthy\"") &&
+      toset(keys(google_logging_metric.readiness_probe_healthy.label_extractors)) == toset(["event"])
+    )
+    error_message = "The healthy readiness log-based metric must capture apigateway canary/ping and Python readiness verdicts on cloud_run_revision with the bounded event label."
+  }
+
+  assert {
     condition = length([
       for e in one(one(google_cloud_run_v2_service.api_gateway.template).containers).env : e
       if e.name == "READINESS_CANARY_USER_ID"

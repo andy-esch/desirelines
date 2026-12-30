@@ -846,8 +846,9 @@ func TestHandleReady_TenantCanary_Guardrails(t *testing.T) {
 		}
 	})
 
-	t.Run("empty canary UID skips canary and omits tenant_read", func(t *testing.T) {
-		logger := gcplog.NewNoOpLogger()
+	t.Run("empty canary UID skips canary, omits tenant_read, and emits readiness_ping_healthy", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &buf})
 		h := NewHandlerWithOptions(&mockPinger{}, logger, DefaultHealthCheckTimeout, 0).
 			WithTenantCanary(&failingCanaryChecker{t: t}, "")
 
@@ -859,6 +860,10 @@ func TestHandleReady_TenantCanary_Guardrails(t *testing.T) {
 		}
 		if strings.Contains(w.Body.String(), "tenant_read") {
 			t.Errorf("response should omit tenant_read when canary is disabled, got: %s", w.Body.String())
+		}
+		records := parseStructuredLogs(t, buf.String())
+		if len(records) != 1 || records[0].Event != LogEventReadinessPingHealthy || records[0].Severity != "INFO" {
+			t.Errorf("ping-only healthy logs = %+v, want single INFO %q event", records, LogEventReadinessPingHealthy)
 		}
 	})
 

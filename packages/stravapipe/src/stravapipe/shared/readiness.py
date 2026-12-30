@@ -63,6 +63,14 @@ DEFAULT_READINESS_RETRY_BACKOFF: float = 1.0
 # (TestMonitoredFailureEvent).
 READINESS_PROBE_FAILED_EVENT = "readiness_probe_failed"
 
+# Structured-log "event" field emitted at INFO severity when /ready succeeds.
+# Feeds google_logging_metric.readiness_probe_healthy so post-deploy readiness
+# gates can confirm a fresh probe completed on the serving Cloud Run revision
+# without relying solely on Cloud Scheduler's start-time lastAttemptTime.
+# Do not rename without updating terraform/modules/desirelines/readiness_probes.tf
+# AND the contract test (TestMonitoredHealthyEvent).
+READINESS_PROBE_HEALTHY_EVENT = "readiness_probe_healthy"
+
 
 async def _run_with_timeout(
     name: str,
@@ -196,6 +204,10 @@ def build_ready_response(checks: dict[str, str | None]) -> JSONResponse:
                 "errors": failures,
             },
         )
+    logger.info(
+        "Readiness probe succeeded",
+        extra={"event": READINESS_PROBE_HEALTHY_EVENT},
+    )
     return JSONResponse(
         status_code=200,
         content={

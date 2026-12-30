@@ -190,3 +190,34 @@ class TestMonitoredFailureEvent:
             asyncio.run(_run_with_timeout("flaky", probe, timeout=1.0, retry_backoff=0))
 
         assert self._monitored_events(caplog.records) == []
+
+
+class TestMonitoredHealthyEvent:
+    """Contract with the Terraform metric readiness_probe_healthy, which filters
+    on jsonPayload.event="readiness_probe_healthy" for Python services so
+    post-deploy readiness verification can confirm a completed 200 probe on the
+    serving Cloud Run revision.
+    """
+
+    @staticmethod
+    def _events(records: list[logging.LogRecord]) -> list[str]:
+        return [
+            r.json_fields["event"]
+            for r in records
+            if isinstance(getattr(r, "json_fields", None), dict)
+            and "event" in r.json_fields
+        ]
+
+    def test_healthy_response_emits_monitored_event(self, caplog):
+        with caplog.at_level(logging.INFO, logger="stravapipe.shared.readiness"):
+            resp = readiness.build_ready_response({"postgres": None})
+
+        assert resp.status_code == 200
+        assert self._events(caplog.records) == [readiness.READINESS_PROBE_HEALTHY_EVENT]
+
+    def test_unhealthy_response_does_not_emit_healthy_event(self, caplog):
+        with caplog.at_level(logging.INFO, logger="stravapipe.shared.readiness"):
+            resp = readiness.build_ready_response({"postgres": "postgres: timeout"})
+
+        assert resp.status_code == 503
+        assert self._events(caplog.records) == []
