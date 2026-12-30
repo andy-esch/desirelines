@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useEffect } from "react";
+import { useContext, useEffect, type ReactNode } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { UserConfigProvider } from "./UserConfigProvider";
+import { UserConfigContext, UserConfigProvider } from "./UserConfigProvider";
 import { TestServiceProvider } from "./ServiceContext";
 import { AuthProvider } from "./AuthContext";
 import { ToastProvider } from "./ToastContext";
@@ -77,7 +77,7 @@ function Consumers() {
   );
 }
 
-function renderStore(db: MockDatabaseService) {
+function renderStore(db: MockDatabaseService, extra?: ReactNode) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = new MockAuthService(ACCOUNT_USER);
   render(
@@ -87,6 +87,7 @@ function renderStore(db: MockDatabaseService) {
           <AuthProvider>
             <UserConfigProvider>
               <Consumers />
+              {extra}
             </UserConfigProvider>
           </AuthProvider>
         </TestServiceProvider>
@@ -264,5 +265,32 @@ describe("UserConfigProvider", () => {
 
     await waitFor(() => expect(prefs.prefsB!.preferences.timezone).toBe("Asia/Tokyo"));
     expect(prefs.prefsA!.preferences.timezone).toBe("Asia/Tokyo");
+  });
+
+  it("reports no error while paused, and does again afterwards", async () => {
+    db.setMockData(PATH, STORED);
+    let pause!: () => () => void;
+    function Pauser() {
+      const store = useContext(UserConfigContext);
+      useEffect(() => {
+        pause = store!.pauseSync;
+      });
+      return null;
+    }
+    renderStore(db, <Pauser />);
+    await loaded();
+    const fail = () => act(() => db.failListeners(PATH, new Error("permission-denied")));
+
+    let resume!: () => void;
+    act(() => {
+      resume = pause();
+    });
+    fail();
+    expect(screen.queryByText(/couldn't be synced/)).not.toBeInTheDocument();
+    expect(seen.cycling!.goalsForYear).toEqual(goals("cycling"));
+
+    act(() => resume());
+    fail();
+    expect(await screen.findByText(/couldn't be synced/)).toBeInTheDocument();
   });
 });

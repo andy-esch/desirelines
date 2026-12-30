@@ -242,9 +242,9 @@ schemas/database/
 
 **Role groups** (created manually before migrations, see playbook):
 
-- `desirelines_ddl_grp` - Owns schemas/objects (used by Flyway, admin)
-- `desirelines_dml_grp` - Read/write data (used by app)
-- `desirelines_ro_grp` - Read-only (used for analytics)
+- `desirelines_ddl_grp` - Owns schemas/objects (used by `flyway`, `admin`)
+- `desirelines_dml_grp` - Read/write data (used by `writer`, `backfill`, `deletion`)
+- `desirelines_ro_grp` - Read-only under RLS (used by `apigateway`)
 
 **Current migrations**: see the `migrations/` directory — the versioned
 `V{NNNN}__*.sql` files are self-describing and are the source of truth (a

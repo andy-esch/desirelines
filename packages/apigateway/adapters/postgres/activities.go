@@ -174,6 +174,75 @@ func (r *ActivityRepository) CountUserActivities(ctx context.Context, userID str
 	return count, nil
 }
 
+// CheckTenantCanary verifies in one warm-path 1-RTT transaction-scoped batch
+// with bounded output (LIMIT 1 per branch) that userID sees visible rows across
+// all four API-readable RLS tables: activities, activity_routes +
+// activity_regions, and activity_external_ids.
+//
+// Used by /api/ready when READINESS_CANARY_USER_ID is configured so a silent
+// zero-row regression (missing set_config, PgBouncer dropping SET LOCAL, or a
+// broken RLS policy) fails readiness and pages on the first probe. Deliberately
+// does not record into the user-facing query histogram (so cold Neon wakes from
+// hourly probes do not distort SLO/latency metrics) and returns only booleans
+// (zero PII leaves PostgreSQL).
+//
+// Each scalar subquery orders by start_date_local DESC with LIMIT 1 so
+// PostgreSQL drives every branch from idx_activities_user_date rather than
+// choosing a sequential scan on activities. Note that a tenant with many recent
+// non-geographic/untagged activities will walk those index entries until the
+// first joined route/region row is found.
+func (r *ActivityRepository) CheckTenantCanary(ctx context.Context, userID string) (hasActivities, hasRoutes, hasExternalIDs bool, err error) {
+	const query = `
+		SELECT
+			(
+				SELECT a.id
+				FROM desirelines.activities a
+				WHERE a.user_id = $1
+				ORDER BY a.start_date_local DESC
+				LIMIT 1
+			) IS NOT NULL AS has_activities,
+			(
+				SELECT a.id
+				FROM desirelines.activities a
+				JOIN desirelines.activity_routes ar ON ar.activity_id = a.id
+				JOIN desirelines.activity_regions arg ON arg.activity_id = a.id
+				WHERE a.user_id = $1
+				ORDER BY a.start_date_local DESC
+				LIMIT 1
+			) IS NOT NULL AS has_routes,
+			(
+				SELECT a.id
+				FROM desirelines.activities a
+				JOIN desirelines.activity_external_ids aei ON aei.activity_id = a.id
+				WHERE a.user_id = $1
+				ORDER BY a.start_date_local DESC
+				LIMIT 1
+			) IS NOT NULL AS has_external_ids
+	`
+	err = r.queryTenantRows(
+		ctx,
+		userID,
+		"readiness_canary",
+		query,
+		[]any{userID},
+		func(rows rowScanner) error {
+			if rows.Next() {
+				if scanErr := rows.Scan(&hasActivities, &hasRoutes, &hasExternalIDs); scanErr != nil {
+					return fmt.Errorf("scan readiness tenant canary: %w", scanErr)
+				}
+			}
+			if rowsErr := rows.Err(); rowsErr != nil {
+				return fmt.Errorf("iterate readiness tenant canary: %w", rowsErr)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		return false, false, false, fmt.Errorf("check readiness tenant canary: %w", err)
+	}
+	return hasActivities, hasRoutes, hasExternalIDs, nil
+}
+
 // Close releases all database resources.
 // No-op when backed by a caller-owned transaction (test mode).
 func (r *ActivityRepository) Close() error {

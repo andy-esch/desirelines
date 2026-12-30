@@ -99,21 +99,25 @@ resource "google_monitoring_alert_policy" "apigateway_readiness_failing" {
     content = <<-EOT
       **Runbook**: docs/runbooks/apigateway-readiness-failing.md
 
-      **HIGH**: 3 consecutive hourly readiness probes against
-      `/api/ready` have failed in the last 4 hours. This typically means
+      **HIGH**: At least 3 `readiness_db_unhealthy` events were emitted by
+      `/api/ready` in the last 4 hours (this can occur in fewer than 3 hourly
+      runs when Cloud Scheduler retries a failing probe). This typically means
       Postgres (Neon) is down, the connection pool is misconfigured, or
-      apigateway has a bug in the readiness handler.
+      apigateway's readiness/canary wiring has a bug.
 
       **Action**:
       1. Check Neon dashboard — is the compute suspended? Down?
-      2. Check apigateway logs for the `readiness_db_unhealthy` event
-         (`jsonPayload.event="readiness_db_unhealthy"`, message
-         `Database health check failed`). The app emits it once per probe only
-         after its internal retry is exhausted, so each occurrence is already a
-         genuine failure — recovered cold-start retries (the `, retrying` lines)
-         are excluded by construction and this metric counts the event, not the
-         Scheduler HTTP status.
-      3. Trigger the authenticated probe: `gcloud scheduler jobs run ${google_cloud_scheduler_job.apigateway_readiness.name} --location=${var.gcp_region} --project=${var.gcp_project_id}`.
+      2. Check apigateway logs by structured event:
+         `jsonPayload.event="readiness_db_unhealthy"` (covers DB ping failures,
+         transient canary DB/transport errors after retry, and a miswired nil
+         canary checker). Each occurrence is already a genuine failure —
+         recovered cold-start retries are excluded by construction, and this
+         metric counts the event, not the Scheduler HTTP status.
+      3. If `/api/ready` returned 503 without `readiness_db_unhealthy`, check
+         `jsonPayload.event="postgres_tenant_rls_error"` (which pages
+         immediately on `readiness_canary_empty`, `postgres_42501`, or
+         `set_tenant_context_failed`).
+      4. Trigger the authenticated probe: `gcloud scheduler jobs run ${google_cloud_scheduler_job.apigateway_readiness.name} --location=${var.gcp_region} --project=${var.gcp_project_id}`.
     EOT
   }
 

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
@@ -89,4 +90,66 @@ func ExecTenantProbeForTest(
 		}
 		return rows.Err()
 	})
+}
+
+// unscopedPoolBackend executes reads inside BEGIN READ ONLY ... COMMIT without
+// calling set_config('app.current_user_id', ...). Test-only: simulates a
+// gateway regression that omits tenant context against a real RLS database.
+type unscopedPoolBackend struct {
+	pool *Pool
+}
+
+func (b *unscopedPoolBackend) queryTenant(
+	ctx context.Context,
+	_ *slog.Logger,
+	_ string,
+	sql string,
+	args []any,
+	scan func(rows pgx.Rows) error,
+) error {
+	tx, err := b.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fmt.Errorf("begin unscoped test tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() //nolint:errcheck // read-only test tx
+
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return fmt.Errorf("query unscoped test tx: %w", err)
+	}
+	scanErr := func() error {
+		defer rows.Close()
+		return scan(rows)
+	}()
+	if scanErr != nil {
+		return scanErr
+	}
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		return fmt.Errorf("commit unscoped test tx: %w", commitErr)
+	}
+	return nil
+}
+
+func (b *unscopedPoolBackend) ping(ctx context.Context) error {
+	if err := b.pool.Ping(ctx); err != nil {
+		return fmt.Errorf("ping unscoped test pool: %w", err)
+	}
+	return nil
+}
+func (b *unscopedPoolBackend) close() error { b.pool.Close(); return nil }
+
+// NewUnscopedPoolRepositoryForTest returns an ActivityRepository backed by a
+// test-only backend that intentionally omits set_config('app.current_user_id'),
+// proving that the /api/ready tenant canary detects silent empty reads under
+// active PostgreSQL RLS.
+func NewUnscopedPoolRepositoryForTest(pool *Pool) *ActivityRepository {
+	var logger *slog.Logger
+	if pool != nil {
+		logger = pool.logger
+	}
+	return &ActivityRepository{
+		backend: &unscopedPoolBackend{pool: pool},
+		tracer:  tracenoop.NewTracerProvider().Tracer(""),
+		logger:  logger,
+	}
 }

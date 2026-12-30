@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "../../contexts/ToastContext";
+import { UserConfigContext } from "../../contexts/UserConfigProvider";
 import { renderWithRouter } from "../../test/renderWithRouter";
 import { DeleteAccount } from "./DeleteAccount";
 
@@ -38,14 +39,13 @@ describe("DeleteAccount", () => {
     expect(requestAccountDeletion).not.toHaveBeenCalled();
   });
 
-  it("signs out and says deletion started", async () => {
+  it("signs out and moves to the confirmation page", async () => {
     requestAccountDeletion.mockResolvedValue(null);
     const { user, router } = await openConfirmation();
     await user.click(screen.getByRole("button", { name: "Permanently delete" }));
-    expect(await screen.findByText("Your account is being deleted")).toBeInTheDocument();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/auth/deleted"));
     expect(requestAccountDeletion).toHaveBeenCalledExactlyOnceWith("app-user");
     expect(signOut).toHaveBeenCalledOnce();
-    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
   });
 
   it("sends an old session to sign in again", async () => {
@@ -67,21 +67,24 @@ describe("DeleteAccount", () => {
     ["unfinished", "couldn't confirm"],
   ])("keeps the session and allows a retry after %s", async (problem, message) => {
     requestAccountDeletion.mockResolvedValueOnce(problem).mockResolvedValueOnce(null);
-    const { user } = await openConfirmation();
+    const { user, router } = await openConfirmation();
     await user.click(screen.getByRole("button", { name: "Permanently delete" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     expect(signOut).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Permanently delete" }));
-    expect(await screen.findByText("Your account is being deleted")).toBeInTheDocument();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/auth/deleted"));
   });
 
   it("says so when signing out fails", async () => {
     requestAccountDeletion.mockResolvedValue(null);
-    signOut.mockRejectedValue(new Error("offline"));
-    const { user } = await openConfirmation();
+    signOut.mockRejectedValueOnce(new Error("offline"));
+    const { user, router } = await openConfirmation();
     await user.click(screen.getByRole("button", { name: "Permanently delete" }));
     expect(await screen.findByText(/couldn't sign you out/)).toBeInTheDocument();
-    expect(screen.getByText("Your account is being deleted")).toBeInTheDocument();
+    expect(screen.getByText(/^Your account is being deleted/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Keep my account" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/auth/deleted"));
   });
 
   it("keeps focus and ignores more clicks while it waits", async () => {
@@ -95,5 +98,31 @@ describe("DeleteAccount", () => {
     expect(requestAccountDeletion).toHaveBeenCalledOnce();
     answer("limited");
     expect(await screen.findByRole("button", { name: "Permanently delete" })).toHaveFocus();
+  });
+
+  it.each([
+    ["limited", 1],
+    ["unfinished", 0],
+  ])("pauses settings sync while access may be ending, then %s", async (problem, resumed) => {
+    let answer!: (problem: string) => void;
+    requestAccountDeletion.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const resume = vi.fn();
+    const pauseSync = vi.fn(() => resume);
+    const user = userEvent.setup();
+    await renderWithRouter(
+      <UserConfigContext.Provider value={{ adapter: null, liveError: null, pauseSync }}>
+        <DeleteAccount uid="app-user" />
+      </UserConfigContext.Provider>,
+      { wrapper: ToastProvider }
+    );
+    await user.click(screen.getByRole("button", { name: "Delete my account" }));
+    expect(pauseSync).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Permanently delete" }));
+    expect(pauseSync).toHaveBeenCalledOnce();
+    answer(problem);
+    await screen.findByRole("alert");
+    expect(resume).toHaveBeenCalledTimes(resumed);
+    await user.click(screen.getByRole("button", { name: "Keep my account" }));
+    expect(resume).toHaveBeenCalledOnce();
   });
 });

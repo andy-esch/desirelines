@@ -176,6 +176,44 @@ func TestLoadConfig_AllowlistCacheTTL(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_ReadinessCanaryUserID(t *testing.T) {
+	setMinimumLocalEnv(t)
+
+	t.Setenv("READINESS_CANARY_USER_ID", "")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig empty canary: %v", err)
+	}
+	if cfg.ReadinessCanaryUserID != "" {
+		t.Errorf("empty canary = %q, want empty", cfg.ReadinessCanaryUserID)
+	}
+
+	t.Setenv("READINESS_CANARY_USER_ID", "uid-canary-valid-01")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig valid canary: %v", err)
+	}
+	if cfg.ReadinessCanaryUserID != "uid-canary-valid-01" {
+		t.Errorf("valid canary = %q, want %q", cfg.ReadinessCanaryUserID, "uid-canary-valid-01")
+	}
+
+	for _, bad := range []string{
+		"   ",
+		" leading",
+		"trailing ",
+		"embedded space",
+		"bad\nuid",
+		"bad\x7fuid",
+		"non-ascii-\u00e9",
+		strings.Repeat("a", maxReadinessCanaryUserIDRunes+1),
+	} {
+		t.Setenv("READINESS_CANARY_USER_ID", bad)
+		if _, err = LoadConfig(); err == nil {
+			t.Errorf("LoadConfig(%q) = nil, want error", bad)
+		}
+	}
+}
+
 func setMinimumLocalEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("GCP_PROJECT_ID", "test-project")
@@ -209,17 +247,19 @@ func TestConfig_LogAttrs_OmitsSecrets(t *testing.T) {
 	// guard against a future regression where someone adds a secret
 	// field and forgets to exclude it from LogAttrs.
 	cfg := &Config{
-		Environment:       EnvDev,
-		GCPProjectID:      "test-project",
-		FirestoreDatabase: "test-db",
-		FrontendURL:       "https://desirelines.example",
-		AuthCallbackURL:   "https://desirelines.example/api/auth/callback",
-		AllowedOrigins:    []string{"https://desirelines.example"},
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		ReadHeaderTimeout: 10 * time.Second,
-		ShutdownTimeout:   8 * time.Second,
-		ReadinessTimeout:  10 * time.Second,
+		Environment:            EnvDev,
+		GCPProjectID:           "test-project",
+		FirestoreDatabase:      "test-db",
+		FrontendURL:            "https://desirelines.example",
+		AuthCallbackURL:        "https://desirelines.example/api/auth/callback",
+		AllowedOrigins:         []string{"https://desirelines.example"},
+		ReadTimeout:            30 * time.Second,
+		WriteTimeout:           30 * time.Second,
+		ReadHeaderTimeout:      10 * time.Second,
+		ShutdownTimeout:        8 * time.Second,
+		ReadinessTimeout:       10 * time.Second,
+		ReadinessCallerSubject: "999888777666",
+		ReadinessCanaryUserID:  "SECRET_CANARY_UID_DO_NOT_LOG",
 	}
 
 	attrs := cfg.LogAttrs()
@@ -252,11 +292,25 @@ func TestConfig_LogAttrs_OmitsSecrets(t *testing.T) {
 		"SECRET_PASSWORD",
 		"private-key",
 		"AKIA",
+		"999888777666",
+		"SECRET_CANARY_UID_DO_NOT_LOG",
 	}
 	for _, canary := range canaries {
 		if strings.Contains(rendered, canary) {
 			t.Errorf("LogAttrs leaked canary %q: %s", canary, rendered)
 		}
+	}
+	foundCanaryFlag := false
+	for i := 0; i+1 < len(attrs); i += 2 {
+		if attrs[i] == "readiness_canary_configured" {
+			foundCanaryFlag = true
+			if attrs[i+1] != true {
+				t.Errorf("LogAttrs readiness_canary_configured = %v, want true", attrs[i+1])
+			}
+		}
+	}
+	if !foundCanaryFlag {
+		t.Errorf("LogAttrs missing readiness_canary_configured attribute: %v", attrs)
 	}
 }
 

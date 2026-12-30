@@ -93,6 +93,13 @@ describe("route tree", () => {
     }
   });
 
+  it("confirms a deleted account, focusing the heading so it's read out", async () => {
+    await renderRoute("/auth/deleted");
+    expect(
+      await screen.findByRole("heading", { name: "Your Account Is Being Deleted" })
+    ).toHaveFocus();
+  });
+
   it("explains account deletion before retrying Strava sign-in", async () => {
     await renderRoute("/auth/error?error=access_denied");
     const retry = await screen.findByRole("button", { name: "Try Again" });

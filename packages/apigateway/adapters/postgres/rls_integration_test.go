@@ -3,12 +3,16 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,7 +24,9 @@ import (
 	"time"
 
 	"github.com/andy-esch/desirelines/packages/apigateway/adapters/postgres"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/health"
 	"github.com/andy-esch/desirelines/packages/apigateway/repository"
+	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 	"github.com/andy-esch/desirelines/packages/shared/otel"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -316,6 +322,10 @@ func TestIntegration_RLS_AdversarialIsolation(t *testing.T) {
 
 	t.Run("Repository_AllMethods_AsAPIGatewayRole", func(t *testing.T) {
 		assertRepositoryUnderRLS(t, env, &f)
+	})
+
+	t.Run("ReadinessTenantCanary_ActiveAndSimulatedMissingContext", func(t *testing.T) {
+		assertReadinessTenantCanaryUnderRLS(t, env)
 	})
 
 	t.Run("ExplainAnalyze_ProductionQueriesUnderRLS", func(t *testing.T) {
@@ -617,6 +627,189 @@ func assertRepositoryUnderRLS(t *testing.T, env *rlsTestEnv, f *tenantFixtures) 
 	}
 }
 
+// assertReadinessTenantCanaryUnderRLS proves against real active PostgreSQL RLS:
+//  1. With the real production poolBackend, /ready returns 200 (tenant_read=healthy)
+//     for a seeded canary account with activities and routes, with zero error logs.
+//  2. With a simulated missing tenant context (omitting set_config), /ready
+//     returns 503 (tenant_read=unhealthy) and emits the monitored ERROR
+//     postgres_tenant_rls_error event (reason=readiness_canary_empty) without
+//     leaking the canary UID.
+//  3. An account with zero activities continues to return empty results cleanly
+//     without triggering any RLS or canary error logs.
+func assertReadinessTenantCanaryUnderRLS(t *testing.T, env *rlsTestEnv) {
+	t.Helper()
+	ctx := t.Context()
+
+	t.Run("healthy under active RLS with production poolBackend", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &logBuf})
+		pool, err := postgres.NewPool(ctx, env.apiConnStr, logger, nil)
+		if err != nil {
+			t.Fatalf("NewPool: %v", err)
+		}
+		repo := postgres.NewActivityRepository(pool, nil, nil)
+		defer func() { _ = repo.Close() }() //nolint:errcheck // Close always returns nil
+
+		h := health.NewHandlerWithOptions(repo, logger, health.DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(repo, tenantUserA)
+		rec := httptest.NewRecorder()
+		h.HandleReady(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("/ready status = %d, want 200; body=%s logs=%s", rec.Code, rec.Body.String(), logBuf.String())
+		}
+		var body health.Response
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal /ready body: %v", err)
+		}
+		if body.Database != health.StatusHealthy || body.TenantRead != health.StatusHealthy {
+			t.Errorf("/ready body = %+v, want database=healthy tenant_read=healthy", body)
+		}
+		if strings.Contains(logBuf.String(), health.LogEventTenantRLSError) {
+			t.Errorf("unexpected RLS error log on healthy canary: %s", logBuf.String())
+		}
+		if !strings.Contains(logBuf.String(), health.LogEventReadinessCanaryHealthy) {
+			t.Errorf("missing expected %q INFO event on healthy canary: %s", health.LogEventReadinessCanaryHealthy, logBuf.String())
+		}
+		if strings.Contains(logBuf.String(), tenantUserA) {
+			t.Errorf("healthy canary log leaked canary UID %q: %s", tenantUserA, logBuf.String())
+		}
+	})
+
+	t.Run("simulated missing tenant context triggers 503 and monitored ERROR event", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &logBuf})
+		pool, err := postgres.NewPool(ctx, env.apiConnStr, logger, nil)
+		if err != nil {
+			t.Fatalf("NewPool: %v", err)
+		}
+		unscopedRepo := postgres.NewUnscopedPoolRepositoryForTest(pool)
+		defer func() { _ = unscopedRepo.Close() }() //nolint:errcheck // Close always returns nil
+
+		h := health.NewHandlerWithOptions(unscopedRepo, logger, health.DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(unscopedRepo, tenantUserA)
+		rec := httptest.NewRecorder()
+		h.HandleReady(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("/ready status = %d, want 503; body=%s", rec.Code, rec.Body.String())
+		}
+		var body health.Response
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal /ready body: %v", err)
+		}
+		if body.Database != health.StatusHealthy || body.TenantRead != health.StatusUnhealthy {
+			t.Errorf("/ready body = %+v, want database=healthy tenant_read=unhealthy", body)
+		}
+		if strings.Contains(logBuf.String(), tenantUserA) {
+			t.Errorf("canary error log leaked canary UID %q: %s", tenantUserA, logBuf.String())
+		}
+		found := false
+		for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				continue
+			}
+			if entry["event"] == health.LogEventTenantRLSError &&
+				entry["reason"] == health.ReasonReadinessCanaryEmpty &&
+				entry["operation"] == health.OperationReadinessCanary &&
+				entry["severity"] == "ERROR" &&
+				entry["has_activities"] == false &&
+				entry["has_routes"] == false &&
+				entry["has_external_ids"] == false {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing expected monitored ERROR log event in: %s", logBuf.String())
+		}
+	})
+
+	t.Run("revoked activity_external_ids SELECT fails immediately with single 42501 ERROR and no retry", func(t *testing.T) {
+		if _, err := env.adminPool.Exec(ctx, "REVOKE SELECT ON desirelines.activity_external_ids FROM desirelines_ro_grp"); err != nil {
+			t.Fatalf("revoke SELECT on activity_external_ids: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = env.adminPool.Exec(context.Background(), "GRANT SELECT ON desirelines.activity_external_ids TO desirelines_ro_grp")
+		})
+
+		var logBuf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &logBuf})
+		pool, err := postgres.NewPool(ctx, env.apiConnStr, logger, nil)
+		if err != nil {
+			t.Fatalf("NewPool: %v", err)
+		}
+		repo := postgres.NewActivityRepository(pool, nil, nil)
+		defer func() { _ = repo.Close() }() //nolint:errcheck // Close always returns nil
+
+		h := health.NewHandlerWithOptions(repo, logger, health.DefaultHealthCheckTimeout, 0).
+			WithTenantCanary(repo, tenantUserA)
+		rec := httptest.NewRecorder()
+		h.HandleReady(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("/ready status = %d, want 503; body=%s", rec.Code, rec.Body.String())
+		}
+		var body health.Response
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal /ready body: %v", err)
+		}
+		if body.Database != health.StatusHealthy || body.TenantRead != health.StatusUnhealthy {
+			t.Errorf("/ready body = %+v, want database=healthy tenant_read=unhealthy", body)
+		}
+		if strings.Contains(logBuf.String(), tenantUserA) {
+			t.Errorf("42501 log leaked canary UID %q: %s", tenantUserA, logBuf.String())
+		}
+		rls42501Count := 0
+		dbUnhealthyCount := 0
+		for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				continue
+			}
+			if entry["event"] == health.LogEventTenantRLSError && entry["reason"] == "postgres_42501" {
+				rls42501Count++
+			}
+			if entry["event"] == health.LogEventReadinessDBUnhealthy {
+				dbUnhealthyCount++
+			}
+		}
+		if rls42501Count != 1 || dbUnhealthyCount != 0 {
+			t.Errorf("events = (rls42501=%d, dbUnhealthy=%d), want (1, 0); logs: %s",
+				rls42501Count, dbUnhealthyCount, logBuf.String())
+		}
+	})
+
+	t.Run("normal account with zero activities does not trigger canary alert", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := gcplog.NewWithOptions(gcplog.Options{Writer: &logBuf})
+		pool, err := postgres.NewPool(ctx, env.apiConnStr, logger, nil)
+		if err != nil {
+			t.Fatalf("NewPool: %v", err)
+		}
+		repo := postgres.NewActivityRepository(pool, nil, nil)
+		defer func() { _ = repo.Close() }() //nolint:errcheck // Close always returns nil
+
+		listResp, err := repo.ListActivities(ctx, repository.ActivityListFilter{UserID: tenantUserEmpty, Limit: 10})
+		if err != nil || len(listResp.Activities) != 0 {
+			t.Fatalf("empty account ListActivities = (%v, %v), want 0 rows nil err", listResp, err)
+		}
+		dataset, err := repo.GetMapDataset(ctx, tenantUserEmpty)
+		if err != nil || len(dataset) != 0 {
+			t.Fatalf("empty account GetMapDataset = (%d, %v), want 0 rows nil err", len(dataset), err)
+		}
+		if strings.Contains(logBuf.String(), health.LogEventTenantRLSError) {
+			t.Errorf("empty account read emitted RLS error event: %s", logBuf.String())
+		}
+	})
+}
+
 // assertProductionPlansUnderRLS seeds 20 tenants x 100 activities with
 // scattered geometries across distinct tiles and regions, executes EVERY real
 // ActivityRepository method through NewCapturingPoolRepository to capture exact
@@ -658,13 +851,17 @@ func assertProductionPlansUnderRLS(t *testing.T, env *rlsTestEnv) {
 			// activities. Map tiles cannot use idx_activity_routes_geom under
 			// RLS (PostGIS && is not LEAKPROOF), so without this they could
 			// degrade to scanning every tenant's routes.
-			for _, table := range []string{"activities", "activity_routes", "activity_regions"} {
+			for _, table := range []string{"activities", "activity_routes", "activity_regions", "activity_external_ids"} {
 				if strings.Contains(plan, "Seq Scan on "+table) {
 					t.Errorf("%s fell back to Seq Scan on %s under RLS:\n%s", name, table, plan)
 				}
 			}
 			if !strings.Contains(plan, "idx_activities_user_date") && !strings.Contains(plan, "activities_pkey") {
 				t.Errorf("%s did not use idx_activities_user_date or activities_pkey:\n%s", name, plan)
+			}
+			if strings.HasPrefix(name, "CheckTenantCanary") && strings.Count(plan, "idx_activities_user_date") < 3 {
+				t.Errorf("%s must drive all 3 branches from idx_activities_user_date (found %d):\n%s",
+					name, strings.Count(plan, "idx_activities_user_date"), plan)
 			}
 		})
 	}
@@ -716,6 +913,42 @@ func seedScatteredPlanDataset(t *testing.T, env *rlsTestEnv, tenantCount, perTen
 		SELECT id, CASE WHEN id % 2 = 0 THEN $3::bigint ELSE $4::bigint END FROM ins_a
 	`, perTenant, tenantCount, regionA, regionB); err != nil {
 		t.Fatalf("bulk seed for EXPLAIN: %v", err)
+	}
+	// Seed an indoor-heavy tenant: 1 older geo-tagged activity followed by 200
+	// recent indoor/untagged activities with no routes or regions, to exercise
+	// CheckTenantCanary walking recent non-geographic rows on idx_activities_user_date.
+	if _, err = tx.Exec(ctx, `
+		WITH old_geo AS (
+			INSERT INTO desirelines.activities (
+				id, user_id, name, type, sport, start_date_local, year,
+				distance, moving_time, elapsed_time, total_elevation_gain, source
+			) OVERRIDING SYSTEM VALUE
+			VALUES (9200000000001, 'plan-user-indoor-heavy', 'Old Outdoor', 'Run', 'Run',
+				timestamp '2024-01-01 08:00:00', 2024, 5000, 1500, 1600, 50, 'strava')
+			RETURNING id, user_id
+		),
+		old_ext AS (
+			INSERT INTO desirelines.activity_external_ids (source, external_id, activity_id, external_owner_id)
+			SELECT 'strava', id::text, id, user_id FROM old_geo
+		),
+		old_route AS (
+			INSERT INTO desirelines.activity_routes (activity_id, route)
+			SELECT id, ST_Multi(ST_SetSRID(ST_MakeLine(ST_MakePoint(-30.5, -0.5), ST_MakePoint(-30.49, -0.49)), 4326))
+			FROM old_geo
+		),
+		old_region AS (
+			INSERT INTO desirelines.activity_regions (activity_id, region_id)
+			SELECT id, $1::bigint FROM old_geo
+		)
+		INSERT INTO desirelines.activities (
+			id, user_id, name, type, sport, start_date_local, year,
+			distance, moving_time, elapsed_time, total_elevation_gain, source, trainer
+		) OVERRIDING SYSTEM VALUE
+		SELECT 9200000000001 + g, 'plan-user-indoor-heavy', 'Indoor ' || g, 'Ride', 'VirtualRide',
+			timestamp '2024-06-01 08:00:00' + (g * interval '1 hour'), 2024, 10000, 1800, 1800, 0, 'strava', true
+		FROM generate_series(1, 200) AS g
+	`, regionA); err != nil {
+		t.Fatalf("seed indoor-heavy tenant for EXPLAIN: %v", err)
 	}
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatalf("commit bulk seed: %v", err)
@@ -770,6 +1003,15 @@ func captureAllProductionQueries(t *testing.T, repo *postgres.ActivityRepository
 	if _, err = repo.GetMapTile(ctx, planUser, 4, lx, ly); err != nil {
 		t.Fatalf("capture GetMapTile low-zoom: %v", err)
 	}
+	if hasAct, hasRoutes, hasExt, err := repo.CheckTenantCanary(ctx, planUser); err != nil || !hasAct || !hasRoutes || !hasExt {
+		t.Fatalf("capture CheckTenantCanary: (%v, %v, %v, %v), want (true, true, true, nil)", hasAct, hasRoutes, hasExt, err)
+	}
+	if hasAct, hasRoutes, hasExt, err := repo.CheckTenantCanary(ctx, "plan-user-indoor-heavy"); err != nil || !hasAct || !hasRoutes || !hasExt {
+		t.Fatalf("capture CheckTenantCanary(indoor-heavy): (%v, %v, %v, %v), want (true, true, true, nil)", hasAct, hasRoutes, hasExt, err)
+	}
+	if hasAct, hasRoutes, hasExt, err := repo.CheckTenantCanary(ctx, "plan-user-empty"); err != nil || hasAct || hasRoutes || hasExt {
+		t.Fatalf("capture CheckTenantCanary(empty): (%v, %v, %v, %v), want (false, false, false, nil)", hasAct, hasRoutes, hasExt, err)
+	}
 
 	return []string{
 		"GetActivityByID",
@@ -783,6 +1025,9 @@ func captureAllProductionQueries(t *testing.T, repo *postgres.ActivityRepository
 		"GetMapDataset",
 		"GetMapTile_HighZoomLines",
 		"GetMapTile_LowZoomPoints",
+		"CheckTenantCanary",
+		"CheckTenantCanary_IndoorHeavyTail",
+		"CheckTenantCanary_NoMatchTenant",
 	}
 }
 
