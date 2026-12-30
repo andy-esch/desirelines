@@ -3,6 +3,7 @@ package httpadapter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -62,28 +63,37 @@ func TestWebhookOwnershipRouting(t *testing.T) {
 }
 
 func TestWebhookMappingFailuresRetryWithoutOrphanAcknowledgement(t *testing.T) {
-	for _, mappingErr := range []error{activityconnection.ErrNotFound, activityconnection.ErrConflict, context.DeadlineExceeded} {
-		for _, athlete := range []bool{false, true} {
-			primary, deauth := &portstest.MockPublisher{}, &portstest.MockPublisher{}
-			strava, tokens, admission := &portstest.MockStravaClient{}, &portstest.MockTokenStore{}, portstest.NewAllowAllMockAllowlist()
-			resolver := &portstest.MockConnectionResolver{ResolveFunc: func(context.Context, string) (activityconnection.ResolvedConnection, error) {
-				return activityconnection.ResolvedConnection{}, mappingErr
-			}}
-			h := NewHandler(primary, deauth, &portstest.MockSecretProvider{}, strava, tokens, resolver, admission, gcplog.NewNoOpLogger(), nil)
-			event := &generated.WebhookEvent{OwnerId: testOwnerID, AspectType: generated.AspectType_ASPECT_TYPE_DELETE}
-			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodPost, "/", nil)
-			if athlete {
-				h.handleAthleteEvent(context.Background(), w, r, event, nil)
-			} else {
-				h.handleActivityEvent(context.Background(), w, r, event, "test")
-			}
-			if w.Code != http.StatusInternalServerError || parseErrorResponse(w.Body.String()).Code != ErrCodeOwnershipCheckFailed {
-				t.Fatalf("mapping failure acknowledged: %d %s", w.Code, w.Body.String())
-			}
-			if admission.CalledCount() != 0 || primary.PublishedCount() != 0 || deauth.PublishedCount() != 0 || strava.FetchedCount() != 0 || strava.VerifyCalledCount() != 0 || tokens.DeletedCount() != 0 {
-				t.Fatal("failed mapping reached admission, provider or publication")
-			}
+	for _, tc := range []struct {
+		err     error
+		athlete bool
+	}{
+		// A missing athlete mapping is acknowledged instead: see
+		// TestDeauthRedeliveredAfterCleanupIsAcknowledged.
+		{activityconnection.ErrNotFound, false},
+		{activityconnection.ErrConflict, false},
+		{activityconnection.ErrConflict, true},
+		{context.DeadlineExceeded, false},
+		{context.DeadlineExceeded, true},
+	} {
+		primary, deauth := &portstest.MockPublisher{}, &portstest.MockPublisher{}
+		strava, tokens, admission := &portstest.MockStravaClient{}, &portstest.MockTokenStore{}, portstest.NewAllowAllMockAllowlist()
+		resolver := &portstest.MockConnectionResolver{ResolveFunc: func(context.Context, string) (activityconnection.ResolvedConnection, error) {
+			return activityconnection.ResolvedConnection{}, tc.err
+		}}
+		h := NewHandler(primary, deauth, &portstest.MockSecretProvider{}, strava, tokens, resolver, admission, gcplog.NewNoOpLogger(), nil)
+		event := &generated.WebhookEvent{OwnerId: testOwnerID, AspectType: generated.AspectType_ASPECT_TYPE_DELETE}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		if tc.athlete {
+			h.handleAthleteEvent(context.Background(), w, r, event, nil)
+		} else {
+			h.handleActivityEvent(context.Background(), w, r, event, "test")
+		}
+		if w.Code != http.StatusInternalServerError || parseErrorResponse(w.Body.String()).Code != ErrCodeOwnershipCheckFailed {
+			t.Fatalf("mapping failure acknowledged: %d %s", w.Code, w.Body.String())
+		}
+		if admission.CalledCount() != 0 || primary.PublishedCount() != 0 || deauth.PublishedCount() != 0 || strava.FetchedCount() != 0 || strava.VerifyCalledCount() != 0 || tokens.DeletedCount() != 0 {
+			t.Fatal("failed mapping reached admission, provider or publication")
 		}
 	}
 	// A mapping that disappears during credential use must not take the orphan branch.
@@ -94,6 +104,23 @@ func TestWebhookMappingFailuresRetryWithoutOrphanAcknowledgement(t *testing.T) {
 	h.handleActivityEvent(context.Background(), w, httptest.NewRequest(http.MethodPost, "/", nil), &generated.WebhookEvent{OwnerId: testOwnerID, AspectType: generated.AspectType_ASPECT_TYPE_CREATE}, "test")
 	if w.Code != http.StatusInternalServerError || primary.PublishedCount() != 0 {
 		t.Fatalf("late mapping failure acknowledged: %d", w.Code)
+	}
+}
+
+func TestDeauthRedeliveredAfterCleanupIsAcknowledged(t *testing.T) {
+	rig := newSecurityRig(t, false)
+	rig.owners.ResolveFunc = func(context.Context, string) (activityconnection.ResolvedConnection, error) {
+		return activityconnection.ResolvedConnection{}, fmt.Errorf("connection registry transaction: %w", activityconnection.ErrNotFound)
+	}
+
+	if w := rig.post(deauthBody(testSubscriptionID)); w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 so that Strava stops redelivering", w.Code)
+	}
+	if rig.strava.VerifyCalledCount() != 0 || rig.tokens.DeletedCount() != 0 || len(rig.deauth.Published) != 0 {
+		t.Error("a deauth without a connection reached Strava, the tokens or the deletion queue")
+	}
+	if got := rig.deauthOutcomes(t); len(got) != 1 || got[deauthUnconfirmedNoTokens] != 1 {
+		t.Errorf("outcomes = %v, want one %s", got, deauthUnconfirmedNoTokens)
 	}
 }
 
