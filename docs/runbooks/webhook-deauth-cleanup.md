@@ -13,8 +13,9 @@ Covers the three alerts on `desirelines.io/webhook/deauth_cleanup`:
 
 Un-alerted outcomes (visible on the **Webhook Deauthorization Outcomes**
 dashboard tile): `deleted` (happy path) and `unconfirmed_no_tokens`
-(informational: no stored tokens for the athlete, e.g. post-cleanup redelivery
-or forged event for an unknown athlete).
+(informational: no active connection or stored tokens for the athlete, e.g.
+post-cleanup redelivery or forged event for an unknown athlete). Redelivery is
+normal after a cold start, because Strava waits only two seconds for a reply.
 
 **First place to look**:
 

@@ -39,6 +39,7 @@ import (
 // denies by default — the attacker is not a user of this environment.
 type securityRig struct {
 	router  http.Handler
+	owners  *portstest.MockConnectionResolver
 	tokens  *portstest.MockTokenStore
 	deauth  *portstest.MockPublisher
 	primary *portstest.MockPublisher
@@ -50,6 +51,7 @@ type securityRig struct {
 func newSecurityRig(t *testing.T, allowed bool) *securityRig {
 	t.Helper()
 	rig := &securityRig{
+		owners:  &portstest.MockConnectionResolver{},
 		tokens:  &portstest.MockTokenStore{},
 		deauth:  &portstest.MockPublisher{},
 		primary: &portstest.MockPublisher{},
@@ -67,7 +69,7 @@ func newSecurityRig(t *testing.T, allowed bool) *securityRig {
 	}
 	h := NewHandler(rig.primary, rig.deauth,
 		&portstest.MockSecretProvider{VerifyToken: "correct-verify-token", SubscriptionID: testSubscriptionID},
-		rig.strava, rig.tokens, &portstest.MockConnectionResolver{}, rig.allow, gcplog.NewNoOpLogger(), &HandlerConfig{
+		rig.strava, rig.tokens, rig.owners, rig.allow, gcplog.NewNoOpLogger(), &HandlerConfig{
 			WebhookCallbackCapability: testWebhookCapability,
 			DeauthCleanupCounter:      deauthCounter,
 		})

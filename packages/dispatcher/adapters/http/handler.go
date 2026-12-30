@@ -159,7 +159,7 @@ const (
 	// spurious or forged; nothing was deleted or published. This is the counter
 	// the forged-deauth defense drives.
 	deauthRejectedForged = "rejected_forged"
-	// deauthUnconfirmedNoTokens: no stored tokens to confirm the deauth against,
+	// deauthUnconfirmedNoTokens: no connection or stored tokens to confirm the deauth against,
 	// so it was dropped rather than acted on (protects an allowlisted-but-
 	// unauthenticated athlete's footprint from a forged event).
 	deauthUnconfirmedNoTokens = "unconfirmed_no_tokens"
@@ -1314,6 +1314,18 @@ func (h *Handler) handleAthleteEvent(ctx context.Context, w http.ResponseWriter,
 	// authorizes cleanup (see the function doc comment). Returns false when the
 	// event was handled (rejected/unconfirmed) and the caller must stop.
 	owner, resolveErr := ports.ResolveOwner(ctx, h.connections, webhook.OwnerId)
+	if errors.Is(resolveErr, activityconnection.ErrNotFound) {
+		// Strava redelivers when the first reply is slow, and cleanup can finish
+		// before then. It removes this record together with the tokens, after the
+		// other stores, so nothing is left to purge. Any other error is retried.
+		h.recordDeauthCleanup(ctx, deauthUnconfirmedNoTokens)
+		h.logger.Warn("Deauth for athlete with no active connection — already cleaned up or unknown, dropping",
+			"correlation_id", correlationID,
+			"owner_id", webhook.OwnerId,
+		)
+		h.writeAcknowledged(w)
+		return
+	}
 	if resolveErr != nil {
 		h.recordDeauthCleanup(ctx, deauthUnconfirmedError)
 		h.writeError(w, r, http.StatusInternalServerError, ErrCodeOwnershipCheckFailed, "Ownership check failed", fmt.Sprintf("Deauth owner resolution failed: %v", resolveErr))
