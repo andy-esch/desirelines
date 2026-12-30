@@ -1,15 +1,16 @@
 # Alert: apigateway PostgreSQL tenant context / RLS error
 
 **Symptom**: `apigateway` emitted a structured `postgres_tenant_rls_error`
-ERROR log (`invalid_tenant_context`, `set_tenant_context_failed`, or
-`postgres_42501`). Fires as CRITICAL to email + Slack on the first event in 5m
-(renotifies every 24h while open).
+ERROR log (`invalid_tenant_context`, `set_tenant_context_failed`,
+`postgres_42501`, or `readiness_canary_empty`). Fires as CRITICAL to email +
+Slack on the first event in 5m (renotifies every 24h while open).
 
 **First place to look**:
 
 - The alert's `reason` label identifies the failure class.
-- Cloud Logging filter for `operation`, `table_name`, and `pg_message` (no user
-  IDs are logged or extracted into metrics):
+- Cloud Logging filter for `operation`, `table_name`, `pg_message`, and
+  `has_activities` / `has_routes` / `has_external_ids` (no user IDs are logged
+  or extracted into metrics):
 
   ```text
   resource.type="cloud_run_revision"
@@ -28,19 +29,32 @@ ERROR log (`invalid_tenant_context`, `set_tenant_context_failed`, or
 3. `set_tenant_context_failed` — PostgreSQL or PgBouncer rejected
    `set_config('app.current_user_id', ...)` (excludes normal client
    cancellations and statement timeouts).
+4. `readiness_canary_empty` — `/api/ready`'s tenant-read canary executed cleanly
+   under active RLS but returned zero activities (`has_activities=false`), zero
+   joined routes/regions (`has_routes=false`), or zero external-ID mappings
+   (`has_external_ids=false`). Either `app.current_user_id` is missing or
+   mis-set, an RLS policy broke, or `READINESS_CANARY_USER_ID` is stale (for
+   example, after an account UID move or canary account cleanup).
 
 **Quick mitigations**:
 
-1. Run the read-only readiness check against the affected environment:
+1. Run the read-only Stage 2 readiness check against the affected environment:
 
    ```bash
-   ./scripts/database/connect.sh <env> --admin \
-     < schemas/database/scripts/verify-rls-readiness.sql
+   (set -o pipefail; \
+     { printf "SET LOCAL app.expected_rls_stage = 'stage2';\n"; \
+       cat schemas/database/scripts/verify-rls-readiness.sql; } \
+     | ./scripts/database/connect.sh <env> --admin)
    ```
 
-2. Fix the offending grant, migration, or handler wiring via a forward-fix PR.
-   Never widen `apigateway` grants, add `apigateway` to DML/DDL groups, or
-   grant `BYPASSRLS`.
+2. For `readiness_canary_empty`, verify whether `READINESS_CANARY_USER_ID` in
+   deployment configuration still matches a populated account in Postgres before
+   assuming a policy regression. If the canary UID is valid, inspect recent
+   `apigateway` or migration deployments immediately — users are likely seeing
+   empty HTTP 200 responses.
+3. Fix the offending grant, migration, handler wiring, or canary configuration
+   via a forward-fix PR. Never widen `apigateway` grants, add `apigateway` to
+   DML/DDL groups, or grant `BYPASSRLS`.
 
 **If still stuck**: follow the emergency rollback procedure in
 [`docs/guides/postgres-rls.md`](../guides/postgres-rls.md#emergency-rollback).

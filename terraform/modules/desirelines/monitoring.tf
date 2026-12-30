@@ -299,22 +299,26 @@ resource "google_monitoring_alert_policy" "account_deleted" {
 # PostgreSQL tenant context / RLS errors — log-based metric + alert
 # ============================================================================
 # Fires on any apigateway ERROR emitted by packages/apigateway/adapters/postgres/
-# tenant_tx.go when:
+# tenant_tx.go or packages/apigateway/internal/health/handler.go when:
 #   - reason="invalid_tenant_context": empty/malformed/oversized userID rejected
 #     fail-closed before opening a DB transaction
 #   - reason="set_tenant_context_failed": set_config('app.current_user_id', ...)
 #     failed inside the tenant transaction
 #   - reason="postgres_42501": PostgreSQL raised SQLSTATE 42501 (permission or
 #     RLS policy denial)
+#   - reason="readiness_canary_empty": /api/ready's tenant canary executed
+#     cleanly under active RLS but returned zero activities or zero routes
+#     (the silent-200 failure mode)
 #
 # Keyed on the structured jsonPayload.event="postgres_tenant_rls_error" field
-# (pinned by TestQueryTenantRows_ValidationAndStructuredLogging) rather than
-# the human-readable log message. Labels are bounded and PII-free (no user IDs
-# or SQL parameters). Not gated on enable_application_metric_alerts because
-# log-based metric descriptors exist on first apply.
+# (pinned by TestQueryTenantRows_ValidationAndStructuredLogging and
+# TestHandleReady_TenantCanary) rather than the human-readable log message.
+# Labels are bounded and PII-free (no user IDs or SQL parameters). Not gated on
+# enable_application_metric_alerts because log-based metric descriptors exist
+# on first apply.
 resource "google_logging_metric" "postgres_tenant_rls_errors" {
   name        = "${var.project_name}_${var.environment}_postgres_tenant_rls_errors"
-  description = "apigateway PostgreSQL tenant-context validation, set_config, and SQLSTATE 42501 RLS enforcement errors (PII-free labels)."
+  description = "apigateway PostgreSQL tenant-context validation, set_config, SQLSTATE 42501, and readiness canary empty-read errors (PII-free labels)."
 
   filter = <<-EOT
     resource.type="cloud_run_revision"
@@ -328,8 +332,11 @@ resource "google_logging_metric" "postgres_tenant_rls_errors" {
     value_type  = "INT64"
     unit        = "1"
     labels {
-      key         = "reason"
-      value_type  = "STRING"
+      key        = "reason"
+      value_type = "STRING"
+      # Deliberately unchanged: label keys/value_types are ForceNew and keeping
+      # metric_descriptor.labels untouched avoids unnecessary descriptor churn.
+      # The label also receives reason="readiness_canary_empty".
       description = "Bounded failure class: invalid_tenant_context, set_tenant_context_failed, or postgres_42501."
     }
     labels {
@@ -345,9 +352,10 @@ resource "google_logging_metric" "postgres_tenant_rls_errors" {
   }
 }
 
-# CRITICAL: Any apigateway tenant-context or PostgreSQL 42501 RLS error means
-# either auth/context wiring regressed, role grants drifted, or an RLS policy
-# is rejecting legitimate reads. Page immediately on the first occurrence.
+# CRITICAL: Any apigateway tenant-context, PostgreSQL 42501 RLS error, or empty
+# /api/ready tenant canary read means either auth/context wiring regressed,
+# role grants drifted, an RLS policy is rejecting legitimate reads, or
+# READINESS_CANARY_USER_ID is stale. Page immediately on the first occurrence.
 resource "google_monitoring_alert_policy" "postgres_tenant_rls_error" {
   display_name = "🚨 apigateway: PostgreSQL tenant context / RLS error"
   combiner     = "OR"
@@ -357,16 +365,20 @@ resource "google_monitoring_alert_policy" "postgres_tenant_rls_error" {
       **Runbook**: docs/runbooks/postgres-tenant-rls-error.md
 
       **CRITICAL**: `apigateway` emitted a structured `postgres_tenant_rls_error`
-      ERROR log (`invalid_tenant_context`, `set_tenant_context_failed`, or
-      `postgres_42501`).
+      ERROR log (`invalid_tenant_context`, `set_tenant_context_failed`,
+      `postgres_42501`, or `readiness_canary_empty`).
 
       **Action Required**:
       1. Inspect the alert's `reason` label, then check Cloud Logging (or
-         Metrics Explorer) for the affected `operation`, `table_name`, and
-         `pg_message` (no user IDs are logged or included in metrics).
-      2. Run the read-only readiness check to detect grant or policy drift:
-         `./scripts/database/connect.sh ${var.environment} --admin < schemas/database/scripts/verify-rls-readiness.sql`
-      3. Never widen `apigateway` grants or add `BYPASSRLS`; follow the
+         Metrics Explorer) for the affected `operation`, `table_name`,
+         `pg_message`, or `has_activities` / `has_routes` / `has_external_ids`
+         flags (no user IDs are logged or included in metrics).
+      2. For `readiness_canary_empty`, check whether `app.current_user_id` or
+         RLS policies regressed, or whether `READINESS_CANARY_USER_ID` is stale
+         after an account UID move.
+      3. Run the read-only readiness check to detect grant or policy drift:
+         `(set -o pipefail; { printf "SET LOCAL app.expected_rls_stage = 'stage2';\n"; cat schemas/database/scripts/verify-rls-readiness.sql; } | ./scripts/database/connect.sh ${var.environment} --admin)`
+      4. Never widen `apigateway` grants or add `BYPASSRLS`; follow the
          emergency rollback procedure in `docs/guides/postgres-rls.md`.
     EOT
   }

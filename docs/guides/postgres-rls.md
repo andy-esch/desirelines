@@ -195,10 +195,24 @@ Prerequisites before enabling RLS in any environment:
    at or above `c16eeed6`. Older images could pass `/api/ready` while silently
    returning empty data. Never re-run a workflow created before that floor
    merged, because reruns use their original checkout.
-3. **Alert**: Confirm `postgres_tenant_rls_error` (backed by
-   `google_logging_metric.postgres_tenant_rls_errors` in
-   `terraform/modules/desirelines/monitoring.tf`) is applied. It catches `42501`
-   and `set_config` errors, not a missing tenant context that returns zero rows.
+3. **Alert & tenant-read canary**: Confirm `postgres_tenant_rls_error` (backed
+   by `google_logging_metric.postgres_tenant_rls_errors` in
+   `terraform/modules/desirelines/monitoring.tf`) is applied, and configure
+   `readiness_canary_user_id` (`READINESS_CANARY_USER_ID`, sourced from
+   deployment configuration) with a populated tenant UID that has stored
+   activities, routes, regions, and external-ID mappings. When set, `/api/ready`
+   executes a single 1-RTT warm-path read with bounded output (`LIMIT 1` per
+   branch) through `queryTenantRows` across `activities`, `activity_routes`,
+   `activity_regions`, and `activity_external_ids`, returning
+   `tenant_read: "healthy"` and logging a UID-free `readiness_canary_healthy`
+   event. If RLS silently filters any branch to zero rows, `/api/ready` fails
+   closed immediately with HTTP 503 and emits `postgres_tenant_rls_error` with
+   `reason="readiness_canary_empty"` (never logging the UID or returning user
+   data; Terraform's `sensitive = true` redacts the UID from standard plan
+   output, while Terraform state and Cloud Run revision metadata still retain
+   the configured value). Before migrating the canary account's UID across a
+   deploy freeze, switch the canary to another populated tenant or disable it
+   until the migrated rows are verified.
 
 To verify active Stage 2 RLS in dev or prod, pipe `SET LOCAL` and the readiness
 script together into `connect.sh` (which runs piped stdin inside
@@ -217,11 +231,17 @@ fails the gate and exits non-zero. Do **not** type `SET LOCAL` inside an
 interactive `connect.sh` session without `BEGIN`, because psql autocommits and
 silently falls back to `any` mode.
 
-In dev, also run `python3 scripts/ops/bola_smoke.py --env dev`, which checks for
-silently empty data across all endpoints. In prod, repeat the piped `stage2`
-readiness check (replacing `dev` with `prod`), then sign in and confirm that the
-activity list and map still show data: the smoke test runs only in dev, and
-neither the readiness check nor the alert detects empty responses.
+In dev, also run `python3 scripts/ops/bola_smoke.py --env dev`, which checks
+end-to-end HTTP + `AuthMiddleware` + cross-tenant isolation across all
+endpoints. In prod, repeat the piped `stage2` readiness check (replacing `dev`
+with `prod`), confirm the authenticated `/api/ready` probe succeeded with
+`tenant_read: "healthy"` (`readiness_canary_healthy`), and sign in to confirm
+that the activity list and map still render data. The `/api/ready` canary is a
+positive database visibility check that catches missing `app.current_user_id` or
+broken policies on the four API-readable RLS tables without granting CI
+user-impersonation IAM (`signJwt`) or exporting GPS route PII to CI runners; it
+does not replace the `stage2` readiness audit, `AuthMiddleware` verification,
+or the owner UI check for end-to-end serialization and MVT rendering.
 
 ### Emergency Rollback
 
@@ -254,17 +274,25 @@ If any statement fails, `COMMIT` rolls everything back; run it again.
 
 ## Verification
 
-- Go unit tests: `tenant_tx_test.go`, `tracer_test.go`, `pool_test.go` (all 12
-  repository methods, `buildSetConfigQuery`, invalid tenant ID rejection,
-  `42501` structured logging without PII, `pgx.BatchTracer`, `CacheDescribe`).
+- Go unit tests: `tenant_tx_test.go`, `tracer_test.go`, `pool_test.go`,
+  `internal/health/handler_test.go`, `config/config_test.go` (all 13 repository
+  methods including `CheckTenantCanary`, `buildSetConfigQuery`, invalid tenant
+  ID rejection, `42501` and `readiness_canary_empty` structured logging without
+  PII, `pgx.BatchTracer`, `CacheDescribe`, and `/api/ready` canary retry and
+  fail-closed behavior).
 - Go adversarial Postgres integration tests: `rls_integration_test.go`
   (RLS enabled by the migrations, omitted-predicate proof, direct cross-tenant
   PK lookups, child-table isolation, `42501` on fences/tombstones/bindings,
   fail-closed malformed contexts, privilege-escalation blocking, 1-connection
   pool reuse through `poolBackend` across commit/SQL error/cancel/panic, full
   repository matrix including filtered/cursor-swap pagination as a
-  `desirelines_ro_grp` login, and `EXPLAIN (ANALYZE, BUFFERS)` on captured
-  production queries with scattered routes).
+  `desirelines_ro_grp` login, `/api/ready` tenant canary under healthy active
+  RLS, simulated missing `app.current_user_id` context, and zero-activity user
+  isolation, plus `EXPLAIN (ANALYZE, BUFFERS)` on captured production queries
+  with scattered routes).
+- Terraform contract tests: `application_alerts.tftest.hcl` (logging metric
+  filter/labels, alert policy contract, conditional `READINESS_CANARY_USER_ID`
+  env wiring, and input validation).
 - Python integration tests: `test_tenant_rls.py` (strict stage gating and
   regression checks for `verify-rls-readiness.sql`, default-privilege function
   revocation, plus `writer`, `backfill`, `deletion`, `SECURITY DEFINER` purges,

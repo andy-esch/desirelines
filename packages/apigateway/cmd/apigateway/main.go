@@ -223,24 +223,26 @@ func run(log *slog.Logger) error {
 
 // Dependencies holds all initialized dependencies for the application.
 type Dependencies struct {
-	repo             repository.ActivityRepository
-	authMiddleware   server.AuthMiddleware
-	identity         server.AuthMiddleware
-	admission        *invitation.Handler
-	accountDeletion  *accountdeletion.Handler
-	deletionRequests *pubsubadapter.AccountDeletionPublisher
-	readinessAuth    server.AuthMiddleware
-	corsHandler      *cors.Handler
-	sportConfig      *config.SportConfig
-	rateLimiter      *ratelimit.Limiter
-	authRateLimiter  *ratelimit.Limiter
-	userRateLimiter  *ratelimit.Limiter
-	tileRateLimiter  *ratelimit.Limiter
-	firestoreClient  *firestore.Client
-	authHandler      *auth.Handler
-	logger           *slog.Logger
-	httpMetrics      gcplog.RequestMetrics
-	readinessTimeout time.Duration
+	repo                  repository.ActivityRepository
+	tenantCanary          health.TenantCanaryChecker
+	readinessCanaryUserID string
+	authMiddleware        server.AuthMiddleware
+	identity              server.AuthMiddleware
+	admission             *invitation.Handler
+	accountDeletion       *accountdeletion.Handler
+	deletionRequests      *pubsubadapter.AccountDeletionPublisher
+	readinessAuth         server.AuthMiddleware
+	corsHandler           *cors.Handler
+	sportConfig           *config.SportConfig
+	rateLimiter           *ratelimit.Limiter
+	authRateLimiter       *ratelimit.Limiter
+	userRateLimiter       *ratelimit.Limiter
+	tileRateLimiter       *ratelimit.Limiter
+	firestoreClient       *firestore.Client
+	authHandler           *auth.Handler
+	logger                *slog.Logger
+	httpMetrics           gcplog.RequestMetrics
+	readinessTimeout      time.Duration
 
 	// enableSyntheticFaults gates the SLO-rehearsal endpoints in
 	// `internal/synthetic`. True for any non-production environment.
@@ -296,6 +298,7 @@ func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger,
 	deps := &Dependencies{
 		logger:                log,
 		readinessTimeout:      cfg.ReadinessTimeout,
+		readinessCanaryUserID: cfg.ReadinessCanaryUserID,
 		enableSyntheticFaults: !cfg.Environment.IsProduction(),
 	}
 
@@ -363,6 +366,7 @@ func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger,
 	}
 	repo := postgres.NewActivityRepository(pool, postgresHist, tracer)
 	deps.repo = repo
+	deps.tenantCanary = repo
 	log.Info("Database repository initialized")
 
 	// 9a. Local-only sanity check: warn (don't fail) if MOCK_ATHLETE_ID has
@@ -457,7 +461,8 @@ func initReadinessAuth(ctx context.Context, cfg *config.Config, log *slog.Logger
 // buildRouter creates the HTTP router with all handlers wired up.
 func buildRouter(deps *Dependencies) http.Handler {
 	// Create feature handlers with their dependencies
-	healthHandler := health.NewHandlerWithTimeout(deps.repo, deps.logger, deps.readinessTimeout)
+	healthHandler := health.NewHandlerWithTimeout(deps.repo, deps.logger, deps.readinessTimeout).
+		WithTenantCanary(deps.tenantCanary, deps.readinessCanaryUserID)
 	sportsHandler := sports.NewHandler(deps.logger, deps.sportConfig)
 	activitiesHandler := activities.NewHandler(deps.repo, deps.sportConfig, deps.logger)
 

@@ -344,6 +344,18 @@ resource "google_cloud_run_v2_service" "api_gateway" {
         value = google_service_account.scheduler.unique_id
       }
 
+      # Optional tenant-read canary for /api/ready: detects silently empty
+      # activity or route reads under active PostgreSQL RLS (the silent-200
+      # failure mode). Omitted when empty to avoid empty-string env drift;
+      # nonsensitive() exposes only presence while keeping the UID redacted.
+      dynamic "env" {
+        for_each = nonsensitive(var.readiness_canary_user_id != "") ? [1] : []
+        content {
+          name  = "READINESS_CANARY_USER_ID"
+          value = var.readiness_canary_user_id
+        }
+      }
+
       # Startup probe hits /api/health (process-alive only, no DB ping). A deep
       # probe against /api/ready would wake Neon's compute on every cold start
       # for the full 5-min idle window — burns the free-tier CU-hour budget.
