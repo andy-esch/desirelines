@@ -567,22 +567,6 @@ resource "google_secret_manager_secret" "postgres_conn_deletion" {
   }
 }
 
-# Reader connection (generic read-only, for future services)
-resource "google_secret_manager_secret" "postgres_conn_reader" {
-  secret_id = "INFISICAL_POSTGRES_CONN_READER"
-  project   = var.gcp_project_id
-
-  replication {
-    auto {}
-  }
-
-  labels = {
-    environment = var.environment
-    purpose     = "postgres-reader"
-    managed_by  = "infisical"
-  }
-}
-
 # ==============================================================================
 # PostgreSQL Secret IAM Permissions
 # ==============================================================================
