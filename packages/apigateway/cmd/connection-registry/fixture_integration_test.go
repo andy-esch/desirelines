@@ -141,8 +141,10 @@ func seedPostgres(t *testing.T, target *url.URL) *pgx.Conn {
 	if _, seedErr := conn.Exec(t.Context(), `CREATE SCHEMA IF NOT EXISTS desirelines;
  CREATE TABLE IF NOT EXISTS desirelines.activities(id BIGINT PRIMARY KEY,user_id TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS desirelines.activity_external_ids(activity_id BIGINT,source TEXT,external_owner_id TEXT);
+ CREATE TABLE IF NOT EXISTS desirelines.activity_deletion_fences(source TEXT,external_id TEXT,user_id TEXT,external_owner_id TEXT);
+ CREATE TABLE IF NOT EXISTS desirelines.activity_connection_generations(source TEXT,external_owner_id TEXT,user_id TEXT,generation TEXT);
  ALTER TABLE desirelines.activities DISABLE ROW LEVEL SECURITY;
- TRUNCATE desirelines.activities,desirelines.activity_external_ids;
+ TRUNCATE desirelines.activities,desirelines.activity_external_ids,desirelines.activity_deletion_fences,desirelines.activity_connection_generations;
  INSERT INTO desirelines.activities VALUES(1,'123');
  INSERT INTO desirelines.activity_external_ids VALUES(1,'strava','123')`); seedErr != nil {
 		t.Fatal(seedErr)

@@ -18,6 +18,9 @@ const FirestoreTimestampSchema = z.object({
  * Athlete Profile schema matching Firestore 'private/profile' document
  */
 export const AthleteProfileSchema = z.object({
+  // Strava IDs can exceed what a JavaScript number holds exactly. A rounded one would
+  // name someone else, so it is dropped.
+  strava_athlete_id: z.number().int().positive().nullish().catch(null),
   first_name: z.string().optional().nullable(),
   last_name: z.string().optional().nullable(),
   profile_url: z.string().optional().nullable(),

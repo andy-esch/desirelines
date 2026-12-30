@@ -62,12 +62,25 @@ def test_invalid_subject(subject: str) -> None:
         {"bootstrap_id": "x" * 129},
         {"bootstrap_id": "é" * 65},
         {"uid": "222", "provenance": "legacy_uid", "bootstrap_id": ""},
+        {"provenance": "owner_move", "bootstrap_id": ""},
+        {
+            "uid": "222",
+            "subject": "222",
+            "provenance": "owner_move",
+            "bootstrap_id": "x",
+        },
     ],
 )
 def test_reject_invalid_record(change: dict) -> None:
     data = json.loads(FIXTURE.read_text()) | change
     with pytest.raises(ValueError, match=r"Strava subject|invalid|unexpected|legacy"):
         ConnectionRecord.from_dict(data)
+
+
+def test_moved_account_keeps_its_subject_under_a_new_uid() -> None:
+    moved = {"provenance": "owner_move", "bootstrap_id": "migration"}
+    record = ConnectionRecord.from_dict(json.loads(FIXTURE.read_text()) | moved)
+    assert record.uid != record.subject
 
 
 @pytest.mark.parametrize(

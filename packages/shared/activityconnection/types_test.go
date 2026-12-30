@@ -73,6 +73,8 @@ func TestRecordValidationBoundaries(t *testing.T) {
 		"unknown provenance":          func(r *Record) { r.Provenance = "guessed" },
 		"legacy UID mismatch":         func(r *Record) { r.Provenance = LegacyUID; r.BootstrapID = "operation" },
 		"missing legacy operation":    func(r *Record) { r.Provenance = LegacyUID; r.UID = r.Subject },
+		"moved without a new UID":     func(r *Record) { r.Provenance = OwnerMove; r.UID = r.Subject; r.BootstrapID = "migration" },
+		"moved without a migration":   func(r *Record) { r.Provenance = OwnerMove },
 		"oversized Unicode operation": func(r *Record) { r.BootstrapID = strings.Repeat("é", 65) },
 		"oversized operation":         func(r *Record) { r.BootstrapID = strings.Repeat("x", 129) },
 		"path-shaped operation":       func(r *Record) { r.BootstrapID = "../operation" },
@@ -99,6 +101,11 @@ func TestRecordValidationBoundaries(t *testing.T) {
 	}
 	if _, keyErr := LookupKey("9223372036854775807"); keyErr != nil {
 		t.Fatal(keyErr)
+	}
+	moved := valid()
+	moved.Provenance, moved.BootstrapID = OwnerMove, "migration"
+	if validationErr := moved.Validate(); validationErr != nil {
+		t.Fatal(validationErr)
 	}
 	r := valid()
 	r.Provenance = "dev_fixture"

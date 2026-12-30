@@ -91,7 +91,8 @@ class ConnectionRecord:
             or record.schema_version != 1
             or record.provider != PROVIDER
             or record.status not in {"active", DISCONNECTED}
-            or record.provenance not in {"legacy_uid", "oauth", "dev_fixture"}
+            or record.provenance
+            not in {"legacy_uid", "owner_move", "oauth", "dev_fixture"}
             or not isinstance(record.scopes, list)
             or any(
                 not isinstance(s, str) or re.fullmatch(r"[a-z0-9_:]+", s) is None
@@ -107,6 +108,12 @@ class ConnectionRecord:
             record.uid != record.subject or not record.bootstrap_id
         ):
             raise ValueError("legacy connection requires original UID and bootstrap ID")
+        if record.provenance == "owner_move" and (
+            record.uid == record.subject or not record.bootstrap_id
+        ):
+            raise ValueError(
+                "invalid moved connection: needs a new UID and migration ID"
+            )
         return record
 
 

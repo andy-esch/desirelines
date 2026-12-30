@@ -28,6 +28,10 @@ type Inventory struct {
 	Issues         []Issue  `json:"issues"`
 	// Document presence is reviewed separately from server-issued UID ownership.
 	MissingLegacyDocuments map[string][]string `json:"missing_legacy_documents,omitempty"`
+	Moved                  []MovedOwner        `json:"moved,omitempty"`
+
+	moved       map[string]*activityconnection.ResolvedConnection // By UID.
+	generations map[string]string                                 // By subject.
 }
 
 // Manifest attests to legacy UID provenance and dispositions a specific target.
@@ -43,6 +47,8 @@ type Manifest struct {
 	Excluded           map[string]string `json:"excluded"`
 	// Exact acknowledgement of inventory's absent document paths, not a grant.
 	MissingLegacyDocuments map[string][]string `json:"missing_legacy_documents,omitempty"`
+	// Each moved account's UID and the athlete ID it moved from.
+	Moved map[string]string `json:"moved,omitempty"`
 }
 
 var operationID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -66,6 +72,9 @@ func (m *Manifest) Validate(project, database string) error {
 		if uid == "" || reason == "" || seen[uid] {
 			return errors.New("invalid exclusion")
 		}
+	}
+	if err := m.validateMoved(seen); err != nil {
+		return err
 	}
 	return m.validateMissingLegacyDocuments(seen)
 }
@@ -101,13 +110,12 @@ func Review(inventory *Inventory, m *Manifest) error {
 		if !slices.Contains(m.UIDs, uid) {
 			return fmt.Errorf("unreviewed candidate %s", uid)
 		}
-		observed := slices.Clone(inventory.MissingLegacyDocuments[uid])
-		reviewed := slices.Clone(m.MissingLegacyDocuments[uid])
-		slices.Sort(observed)
-		slices.Sort(reviewed)
-		if !slices.Equal(observed, reviewed) {
-			return fmt.Errorf("missing legacy documents for %s differ from reviewed manifest; refresh inventory and review", uid)
+		if err := reviewMissingDocuments(inventory, m, uid); err != nil {
+			return err
 		}
+	}
+	if err := reviewMoved(inventory, m); err != nil {
+		return err
 	}
 	for _, issue := range inventory.Issues {
 		known[issue.UID] = true
@@ -124,6 +132,17 @@ func Review(inventory *Inventory, m *Manifest) error {
 		if !known[uid] {
 			return fmt.Errorf("stale exclusion %s", uid)
 		}
+	}
+	return nil
+}
+
+func reviewMissingDocuments(inventory *Inventory, m *Manifest, uid string) error {
+	observed := slices.Clone(inventory.MissingLegacyDocuments[uid])
+	reviewed := slices.Clone(m.MissingLegacyDocuments[uid])
+	slices.Sort(observed)
+	slices.Sort(reviewed)
+	if !slices.Equal(observed, reviewed) {
+		return fmt.Errorf("missing legacy documents for %s differ from reviewed manifest; refresh inventory and review", uid)
 	}
 	return nil
 }
