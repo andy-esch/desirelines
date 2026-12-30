@@ -28,6 +28,7 @@ python_tests(
         "test_tenant_rls.py": {
             "dependencies": [
                 "schemas/database:login_roles",
+                "scripts/database:scripts",
             ],
         },
         "test_activity_id_cleanup.py": {

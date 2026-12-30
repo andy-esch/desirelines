@@ -95,22 +95,26 @@ thousand activities, under 1,000 routes). Milliseconds, planning plus execution:
 | Query | Warm median, off / on | Cold, RLS off | Cold, RLS on | Limit (warm / cold) |
 | --- | --- | --- | --- | --- |
 | z14 lines, busiest tile | 44 / 46 | 88, 98, 105 | 181, 104, 88 | 100 / 250 |
-| z12 and z10 lines, busiest tile | 50 / 52, 44 / 46 | not measured | not measured | 100 / 250 |
+| z12 and z10 lines, busiest tile | 50 / 52, 44 / 46 | waived (unmeasured) | waived (unmeasured) | 100 / 250 |
 | z8 lines, busiest tile | 41 / 43 | 98, 184, 86 | 104, 98, 188 | 100 / 250 |
-| z7 points | 8 / 10 | not measured | not measured | 100 / 250 |
+| z7 points | 8 / 10 | waived (unmeasured) | waived (unmeasured) | 100 / 250 |
 | z4 points | 8 / 10 | 50, 298, 61 | 71, 63, **416** | 100 / 250 |
-| z14 sparse or empty tile | 0.9 / 2.3, 0.6 / 1.9 | not measured | not measured | 100 / 250 |
+| z14 sparse or empty tile | 0.9 / 2.3, 0.6 / 1.9 | waived (unmeasured) | waived (unmeasured) | 100 / 250 |
 | `GetMapDataset` | 10 / 13 | 33, 37, 39 | 43, 40, 66 | 250 / 500 |
 | `GetMapRegionSummary` | 11 / 12 | 34, 40, 37 | 73, 39, 39 | 250 / 500 |
 
 Every warm result meets its limit. Cold z4 tiles do not: one of three runs
 exceeded it with RLS on, and one of three with RLS off. Three runs are too few to
 say whether RLS made the slow run slower. Cold sparse and empty tiles, which lose
-the most from the missing index, were not measured.
+the most from the missing index, were not measured. On 2026-12-29, the owner
+accepted this cold-tile gap for production at current scale (under 1,000 routes)
+rather than delaying RLS activation.
 
 Tile cost grows with routes per tenant: a local, emulated 5,000-activity tenant
-took about 26 ms per z14 tile, against under 1 ms without RLS. Re-measure before
-onboarding a tenant with several thousand routes.
+took about 26 ms per z14 tile, against under 1 ms without RLS. **Re-measurement
+trigger**: re-measure cold and warm tiles (including sparse and empty z14 tiles)
+before any tenant exceeds **2,000 routes**; if tiles miss the latency limits,
+move tile reads into allowlisted `SECURITY DEFINER` functions.
 
 ## PgBouncer-Safe 1-RTT Transaction Seam (`apigateway`)
 
@@ -164,15 +168,17 @@ creates an empty-data window while older revisions run without `set_config`.
    `jsonPayload.event="postgres_tenant_rls_error"` logs in prod (see
    [`postgres-tenant-rls-error.md`](../runbooks/postgres-tenant-rls-error.md)).
 
-### Stage 2: Enable RLS
+### Stage 2: Enable RLS (Active in Dev and Prod)
 
 [V0025](../../schemas/database/migrations/V0025__enable_tenant_rls.sql) enables
-RLS on all 7 protected tables with the V0024 policies unchanged. All warm
+RLS on all 7 protected tables with the V0024 policies unchanged, and is active
+in both dev and prod. All warm
 [measurements](#child-table-exists-trade-offs-and-performance) meet the latency
-limits; cold tiles are not fully covered, and one cold run exceeded its limit.
+limits; the cold-tile gap was accepted for production at current scale (under
+1,000 routes) with a 2,000-route per-tenant re-measurement trigger.
 
-The migration can hit its 5 second lock timeout behind a slow read. It then
-changes nothing; re-run the deployment.
+If V0025 is applied to a new environment and hits its 5 second lock timeout
+behind a slow read, it changes nothing; re-run the deployment.
 
 If tiles later exceed the limit, move them into `SECURITY DEFINER` functions.
 Those bypass RLS, so they must read the tenant only from `app.current_user_id`
@@ -181,27 +187,41 @@ Those bypass RLS, so they must read the tenant only from `app.current_user_id`
 on Neon, grant `EXECUTE` to `desirelines_ro_grp` explicitly, and allowlist only
 those functions in `verify-rls-readiness.sql`, which otherwise rejects them.
 
-Before enabling RLS in either environment:
+Prerequisites before enabling RLS in any environment:
 
-1. **Compatible gateway**: Confirm dev and prod both serve `apigateway` builds at
+1. **Compatible gateway**: Confirm the environment serves `apigateway` builds at
    or above `c16eeed6` (`#1355`).
-2. **Rollback guard**: Confirm `APIGATEWAY_RLS_BASELINE` in
-   `desirelines-deploy/.github/scripts/identity-rollout-guard.js` pins
-   `apigateway` at or above `c16eeed6`. Older images could pass `/api/ready` while
-   silently returning empty data. Never re-run a workflow created before that
-   floor merged, because reruns use their original checkout.
+2. **Rollback guard**: Confirm the deployment rollback guard pins `apigateway`
+   at or above `c16eeed6`. Older images could pass `/api/ready` while silently
+   returning empty data. Never re-run a workflow created before that floor
+   merged, because reruns use their original checkout.
 3. **Alert**: Confirm `postgres_tenant_rls_error` (backed by
    `google_logging_metric.postgres_tenant_rls_errors` in
    `terraform/modules/desirelines/monitoring.tf`) is applied. It catches `42501`
    and `set_config` errors, not a missing tenant context that returns zero rows.
 
-Merging V0025 applies it to dev. Then run `verify-rls-readiness.sql` with
-`SET LOCAL app.expected_rls_stage = 'stage2'` and
-`python3 scripts/ops/bola_smoke.py --env dev`, which is the check for silently
-empty data. Promote to prod only after both pass. In prod, repeat the readiness
-check, then sign in and confirm that the activity list and map still show data:
-the smoke test runs only in dev, and neither the readiness check nor the alert
-detects empty responses.
+To verify active Stage 2 RLS in dev or prod, pipe `SET LOCAL` and the readiness
+script together into `connect.sh` (which runs piped stdin inside
+`--single-transaction` with `ON_ERROR_STOP=1`) with `pipefail` enabled so an
+unreadable SQL file cannot commit a bare `SET LOCAL` and exit zero:
+
+```bash
+(set -o pipefail; \
+  { printf "SET LOCAL app.expected_rls_stage = 'stage2';\n"; \
+    cat schemas/database/scripts/verify-rls-readiness.sql; } \
+  | ./scripts/database/connect.sh dev --admin)
+```
+
+Expect `RLS readiness verified: stage 2`; `stage 1` output or a missing script
+fails the gate and exits non-zero. Do **not** type `SET LOCAL` inside an
+interactive `connect.sh` session without `BEGIN`, because psql autocommits and
+silently falls back to `any` mode.
+
+In dev, also run `python3 scripts/ops/bola_smoke.py --env dev`, which checks for
+silently empty data across all endpoints. In prod, repeat the piped `stage2`
+readiness check (replacing `dev` with `prod`), then sign in and confirm that the
+activity list and map still show data: the smoke test runs only in dev, and
+neither the readiness check nor the alert detects empty responses.
 
 ### Emergency Rollback
 
