@@ -164,7 +164,8 @@ func TestVerifyRefusesAnIncompleteMove(t *testing.T) {
 		"fence under the old UID":      {sql("UPDATE desirelines.activity_deletion_fences SET user_id='123'"), badOwner},
 		"binding under the old UID":    {sql("UPDATE desirelines.activity_connection_generations SET user_id='123'"), badOwner},
 		"another athlete's activities": {sql("UPDATE desirelines.activity_external_ids SET external_owner_id='999'"), badOwner},
-		"generation changed":           {sql("UPDATE desirelines.activity_connection_generations SET generation='2020-01-01T00:00:00Z'"), "generation differs"},
+		"generation changed":           {sql("UPDATE desirelines.activity_connection_generations SET generation='2020-01-01T00:00:00Z'"), "generation is missing or differs"},
+		"binding missing":              {sql("DELETE FROM desirelines.activity_connection_generations"), "generation is missing or differs"},
 		"not in the manifest":          {func(_ *testing.T, r *movedRegistry) { r.manifest.Moved = nil }, "unreviewed moved account"},
 		"another athlete reviewed":     {func(_ *testing.T, r *movedRegistry) { r.manifest.Moved[movedUID] = "999" }, "unreviewed moved account"},
 	} {

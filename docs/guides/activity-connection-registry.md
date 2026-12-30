@@ -191,8 +191,9 @@ Verify then also requires:
 - an active account with that email and Strava sign-in retired
 - no login, admission, Firestore documents or PostgreSQL rows under the old UID
 - the same athlete ID in the profile and in every activity
+- a connection row in PostgreSQL
 
-For every account, the connection generation in PostgreSQL must match the registry's. A missing
+For every account, a connection row in PostgreSQL must have the registry's generation. A missing
 profile or token document needs the same acknowledgement as before. Apply refuses a manifest that
 names a moved account.
 

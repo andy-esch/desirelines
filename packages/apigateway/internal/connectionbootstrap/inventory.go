@@ -316,9 +316,11 @@ func (i *Inventory) checkRegistry(ctx context.Context, db *firestore.Client, use
 			i.issue(doc.Ref.ID, "orphan/conflicting registry lookup", true)
 			continue
 		}
-		// PostgreSQL has no row until the connection's first write.
-		if stored, bound := i.generations[subject]; bound && stored != resolved.Generation {
-			i.issue(resolved.UID, "PostgreSQL connection generation differs from the registry", true)
+		// The row is seeded after bootstrap, so a legacy account may not have one yet.
+		// A moved account needs one: without it PostgreSQL can refuse its activities.
+		stored, bound := i.generations[subject]
+		if (bound || resolved.Provenance == activityconnection.OwnerMove) && stored != resolved.Generation {
+			i.issue(resolved.UID, "PostgreSQL connection generation is missing or differs from the registry", true)
 		}
 	}
 }
