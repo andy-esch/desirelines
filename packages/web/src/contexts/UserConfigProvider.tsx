@@ -1,4 +1,12 @@
-import { createContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../hooks/useAuth";
 import { useServices } from "./ServiceContext";
@@ -13,6 +21,8 @@ export interface UserConfigStore {
   adapter: ConfigAdapter | null;
   /** The listener's last error, cleared by the next good snapshot. */
   liveError: Error | null;
+  /** Stop listening, keeping the last good copy. Returns a function that starts again. */
+  pauseSync: () => () => void;
 }
 
 export const UserConfigContext = createContext<UserConfigStore | null>(null);
@@ -54,8 +64,14 @@ export function UserConfigProvider({ children }: { children: ReactNode }) {
   // Kept with the adapter it came from, so a new session starts without the last one's error.
   const [liveError, setLiveError] = useState<{ from: ConfigAdapter; error: Error } | null>(null);
 
+  const [paused, setPaused] = useState(false);
+  const pauseSync = useCallback(() => {
+    setPaused(true);
+    return () => setPaused(false);
+  }, []);
+
   useEffect(() => {
-    if (!adapter?.subscribe) return;
+    if (paused || !adapter?.subscribe) return;
     let failing = false;
     return adapter.subscribe(
       (doc) => {
@@ -70,7 +86,7 @@ export function UserConfigProvider({ children }: { children: ReactNode }) {
         failing = true;
       }
     );
-  }, [adapter, queryClient, toast]);
+  }, [adapter, paused, queryClient, toast]);
 
   // The account that was signed in until now, whose copy goes when it signs out.
   const signedInUid = useRef<string | null>(null);
@@ -84,8 +100,8 @@ export function UserConfigProvider({ children }: { children: ReactNode }) {
   }, [authLoading, uid, queryClient]);
 
   const value = useMemo<UserConfigStore>(
-    () => ({ adapter, liveError: liveError?.from === adapter ? liveError.error : null }),
-    [adapter, liveError]
+    () => ({ adapter, liveError: liveError?.from === adapter ? liveError.error : null, pauseSync }),
+    [adapter, liveError, pauseSync]
   );
 
   return <UserConfigContext.Provider value={value}>{children}</UserConfigContext.Provider>;

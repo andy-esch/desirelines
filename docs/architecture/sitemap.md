@@ -27,6 +27,7 @@
 │
 └─ /auth/start          ← Canonical sign-in start
    /auth/email          ← Email sign-in (request and return)
+   /auth/deleted        ← Confirmation after deleting an account
    /auth/complete       ← OAuth callback (sign-in completion)
    /auth/error          ← OAuth callback (sign-in error)
 ```
@@ -117,6 +118,12 @@ Notes:
 - **Paths**: `/auth/start`, `/auth/email`, `/auth/complete`, `/auth/error`
 - **Purpose**: [Strava](authentication.md#auth-flow) and
   [email](authentication.md#email-sign-in) sign-in, and error handling
+
+### Account Deleted
+
+- **Path**: `/auth/deleted`
+- **Purpose**: Confirms that [deletion](authentication.md#account-deletion) has started
+- **Auth**: Public, because the person is already signed out
 
 ## Navigation Patterns
 
