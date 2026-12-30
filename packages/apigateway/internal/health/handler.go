@@ -41,9 +41,20 @@ const (
 
 	// LogEventReadinessCanaryHealthy is the UID-free structured-log "event"
 	// field emitted at INFO severity when /api/ready's tenant canary succeeds.
-	// Deployment readiness gates can correlate this event to the serving Cloud
-	// Run revision to prove the canary actually executed and passed.
+	// Feeds google_logging_metric.readiness_probe_healthy in
+	// terraform/modules/desirelines/readiness_probes.tf so deployment readiness
+	// gates can correlate this event to the serving Cloud Run revision and prove
+	// the canary actually executed and passed. Do not rename without updating
+	// readiness_probes.tf AND handler_test.go.
 	LogEventReadinessCanaryHealthy = "readiness_canary_healthy"
+
+	// LogEventReadinessPingHealthy is the structured-log "event" field emitted
+	// at INFO severity when /api/ready's DB ping succeeds with the tenant canary
+	// explicitly disabled. Feeds google_logging_metric.readiness_probe_healthy
+	// and is kept distinct from LogEventReadinessCanaryHealthy so deployment
+	// gates cannot mistake a ping-only 200 for a passing RLS canary. Do not
+	// rename without updating readiness_probes.tf AND handler_test.go.
+	LogEventReadinessPingHealthy = "readiness_ping_healthy"
 
 	// LogEventTenantRLSError is the structured-log "event" field value shared
 	// with google_logging_metric.postgres_tenant_rls_errors in
@@ -254,8 +265,15 @@ func (h *Handler) HandleReady(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if statusCode == http.StatusOK && h.canaryUserID != "" {
-		statusCode = h.runTenantCanary(readyCtx, &response)
+	if statusCode == http.StatusOK {
+		if h.canaryUserID != "" {
+			statusCode = h.runTenantCanary(readyCtx, &response)
+		} else if h.pinger != nil {
+			h.logger.InfoContext(readyCtx, "Readiness database ping passed",
+				"event", LogEventReadinessPingHealthy,
+				"database", StatusHealthy,
+			)
+		}
 	}
 
 	server.RespondJSON(w, statusCode, response, h.logger)

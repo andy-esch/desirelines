@@ -377,3 +377,48 @@ resource "google_monitoring_alert_policy" "python_readiness_failing" {
     replace_triggered_by = [google_logging_metric.python_readiness_failures]
   }
 }
+
+# ============================================================================
+# Completed healthy readiness verdicts — log-based metric
+# ============================================================================
+# Counts completed HTTP 200 /ready verdicts under monitored resource
+# cloud_run_revision (which already carries resource.labels.service_name and
+# resource.labels.revision_name in Cloud Monitoring) with the bounded 3-value
+# `event` label (zero PII, zero new IAM needed on the deploy SA because it
+# already holds roles/monitoring.admin). Lets post-deploy verification confirm
+# a fresh readiness probe completed on the serving revision — eliminating Cloud
+# Scheduler's lastAttemptTime start-time race and distinguishing apigateway's
+# tenant-canary pass (readiness_canary_healthy) from a ping-only pass
+# (readiness_ping_healthy).
+#
+# Note: requires LOG_LEVEL=INFO (or DEBUG) on the covered services, which is
+# already the platform default.
+resource "google_logging_metric" "readiness_probe_healthy" {
+  name        = "${var.project_name}_${var.environment}_readiness_probe_healthy"
+  description = "Completed healthy /ready verdicts per Cloud Run revision (apigateway canary/ping and Python readiness probes)."
+
+  filter = <<-EOT
+    resource.type="cloud_run_revision"
+    severity=INFO
+    (
+      (resource.labels.service_name="${google_cloud_run_v2_service.api_gateway.name}" AND (jsonPayload.event="readiness_canary_healthy" OR jsonPayload.event="readiness_ping_healthy"))
+      OR
+      (resource.labels.service_name=~"^${var.project_name}-(${join("|", keys(local.python_readiness_targets))})$" AND jsonPayload.event="readiness_probe_healthy")
+    )
+  EOT
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+    labels {
+      key         = "event"
+      value_type  = "STRING"
+      description = "Bounded structured readiness verdict event name (readiness_canary_healthy, readiness_ping_healthy, or readiness_probe_healthy)."
+    }
+  }
+
+  label_extractors = {
+    "event" = "EXTRACT(jsonPayload.event)"
+  }
+}
