@@ -252,7 +252,7 @@ export const UserConfig: MessageFns<UserConfig> = {
 
             const entry10 = UserConfig_GoalsEntry.decode(reader, reader.uint32());
             if (entry10.value !== undefined) {
-              message.goals[entry10.key] = entry10.value;
+              setMapEntry(message.goals, entry10.key, entry10.value);
             }
             continue;
           }
@@ -263,7 +263,7 @@ export const UserConfig: MessageFns<UserConfig> = {
 
             const entry11 = UserConfig_AnnotationsEntry.decode(reader, reader.uint32());
             if (entry11.value !== undefined) {
-              message.annotations[entry11.key] = entry11.value;
+              setMapEntry(message.annotations, entry11.key, entry11.value);
             }
             continue;
           }
@@ -442,7 +442,7 @@ export const SportGoalsForYear: MessageFns<SportGoalsForYear> = {
 
             const entry1 = SportGoalsForYear_SportsEntry.decode(reader, reader.uint32());
             if (entry1.value !== undefined) {
-              message.sports[entry1.key] = entry1.value;
+              setMapEntry(message.sports, entry1.key, entry1.value);
             }
             continue;
           }
@@ -1121,6 +1121,14 @@ export const Metadata: MessageFns<Metadata> = {
     }
   },
 };
+
+function setMapEntry<T>(map: { [key: string]: T }, key: string, value: T): void {
+  if (key === "__proto__") {
+    globalThis.Object.defineProperty(map, key, { value, enumerable: true, configurable: true, writable: true });
+  } else {
+    map[key] = value;
+  }
+}
 
 export interface MessageFns<T> {
   encode(message: T, writer?: BinaryWriter): BinaryWriter;

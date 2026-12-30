@@ -362,7 +362,7 @@ export const DailySummary: MessageFns<DailySummary> = {
 
             const entry1 = DailySummary_DailyEntry.decode(reader, reader.uint32());
             if (entry1.value !== undefined) {
-              message.daily[entry1.key] = entry1.value;
+              setMapEntry(message.daily, entry1.key, entry1.value);
             }
             continue;
           }
@@ -762,7 +762,7 @@ export const AllSportsDailySummary: MessageFns<AllSportsDailySummary> = {
 
             const entry1 = AllSportsDailySummary_BySportEntry.decode(reader, reader.uint32());
             if (entry1.value !== undefined) {
-              message.bySport[entry1.key] = entry1.value;
+              setMapEntry(message.bySport, entry1.key, entry1.value);
             }
             continue;
           }
@@ -868,7 +868,7 @@ export const AllSportsMetrics: MessageFns<AllSportsMetrics> = {
 
             const entry1 = AllSportsMetrics_BySportEntry.decode(reader, reader.uint32());
             if (entry1.value !== undefined) {
-              message.bySport[entry1.key] = entry1.value;
+              setMapEntry(message.bySport, entry1.key, entry1.value);
             }
             continue;
           }
@@ -1002,7 +1002,7 @@ export const YearMetadata: MessageFns<YearMetadata> = {
 
             const entry3 = YearMetadata_TotalsEntry.decode(reader, reader.uint32());
             if (entry3.value !== undefined) {
-              message.totals[entry3.key] = entry3.value;
+              setMapEntry(message.totals, entry3.key, entry3.value);
             }
             continue;
           }
@@ -1101,6 +1101,14 @@ function longToNumber(int64: { toString(): string }): number {
     throw new globalThis.Error("Value is smaller than Number.MIN_SAFE_INTEGER");
   }
   return num;
+}
+
+function setMapEntry<T>(map: { [key: string]: T }, key: string, value: T): void {
+  if (key === "__proto__") {
+    globalThis.Object.defineProperty(map, key, { value, enumerable: true, configurable: true, writable: true });
+  } else {
+    map[key] = value;
+  }
 }
 
 export interface MessageFns<T> {
