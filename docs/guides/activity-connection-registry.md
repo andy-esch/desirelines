@@ -171,6 +171,31 @@ their presence requires fresh inventory and review. Acknowledgement cannot
 override identity/admission failures, profile mismatches or ownership conflicts.
 Bootstrap creates neither private document and does not restore provider access.
 
+### Moved accounts
+
+An account the owner moves off its athlete ID keeps the same `subject` under a new UID, with
+provenance `owner_move` and the migration's name in `bootstrap_id`. Images built before this value
+existed reject the record, so the deployment guard must refuse them before any account moves.
+
+Inventory finds moved accounts from the registry alone and lists them under `moved`. Compare
+`activities` there with the count before the move. Name each one in the manifest, by UID and
+athlete ID:
+
+```json
+{"uids": [], "moved": {"NEW_UID": "123"}}
+```
+
+Verify then also requires:
+
+- admission, and an enabled login with a verified email and no other provider
+- an active account with that email and Strava sign-in retired
+- no login, admission, Firestore documents or PostgreSQL rows under the old UID
+- the same athlete ID in the profile and in every activity
+
+For every account, the connection generation in PostgreSQL must match the registry's. A missing
+profile or token document needs the same acknowledgement as before. Apply refuses a manifest that
+names a moved account.
+
 ## Owner-controlled rollout
 
 These commands are for a reviewed maintenance window, not automatic deployment.

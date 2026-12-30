@@ -152,3 +152,39 @@ func TestReviewRejectsInvalidOrDriftedDocumentAcknowledgements(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewNamesExactlyTheMovedAccounts(t *testing.T) {
+	inventory := Inventory{Project: "project", Database: "database", PostgresTarget: "host:5432/db", Candidates: []string{"111"}, Moved: []MovedOwner{{UID: "new-uid", Subject: "222"}}}
+	review := func(moved map[string]string, change func(*Manifest)) error {
+		manifest := Manifest{Project: inventory.Project, Database: inventory.Database, PostgresTarget: inventory.PostgresTarget, OperationID: "reviewed", ReviewedLegacyUIDs: true, UIDs: []string{"111"}, Moved: moved}
+		if change != nil {
+			change(&manifest)
+		}
+		return Review(&inventory, &manifest)
+	}
+	if err := review(map[string]string{"new-uid": "222"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		moved  map[string]string
+		change func(*Manifest)
+	}{
+		"missing":             {},
+		"wrong subject":       {moved: map[string]string{"new-uid": "333"}},
+		"not found":           {moved: map[string]string{"new-uid": "222", "other-uid": "333"}},
+		"UID kept":            {moved: map[string]string{"new-uid": "222", "333": "333"}},
+		"invalid subject":     {moved: map[string]string{"new-uid": "0222"}},
+		"invalid UID":         {moved: map[string]string{"new/uid": "222"}},
+		"subject still used":  {moved: map[string]string{"new-uid": "111"}},
+		"subject moved twice": {moved: map[string]string{"new-uid": "222", "other-uid": "222"}},
+		"also excluded": {moved: map[string]string{"new-uid": "222"}, change: func(m *Manifest) {
+			m.Excluded = map[string]string{"222": "old login"}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := review(tc.moved, tc.change); err == nil {
+				t.Fatal("unreviewed or inconsistent move accepted")
+			}
+		})
+	}
+}

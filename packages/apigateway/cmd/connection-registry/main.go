@@ -192,10 +192,13 @@ func inventoryOperation(ctx context.Context, config *options, db *firestore.Clie
 	if reviewErr := connectionbootstrap.Review(&inventory, manifest); reviewErr != nil {
 		return commandError("review", reviewErr)
 	}
+	if config.mode == modeApply && len(manifest.Moved) != 0 {
+		return errors.New("apply creates only legacy mappings; remove moved accounts from the manifest")
+	}
 	if operationErr := applyOrVerify(ctx, config.mode, auth, store, manifest, out); operationErr != nil {
 		return operationErr
 	}
-	return commandError("encode verification", json.NewEncoder(out).Encode(map[string]any{"mode": config.mode, "project": config.project, "database": config.database, "verified_owners": len(manifest.UIDs), "postgres_target": inventory.PostgresTarget, "operation_id": manifest.OperationID, "verified_at": verifiedAt}))
+	return commandError("encode verification", json.NewEncoder(out).Encode(map[string]any{"mode": config.mode, "project": config.project, "database": config.database, "verified_owners": len(manifest.UIDs) + len(manifest.Moved), "postgres_target": inventory.PostgresTarget, "operation_id": manifest.OperationID, "verified_at": verifiedAt}))
 }
 
 func applyOrVerify(ctx context.Context, mode string, auth *firebaseauth.Client, store activityconnection.Store, manifest *connectionbootstrap.Manifest, out io.Writer) error {
@@ -233,6 +236,22 @@ func applyOrVerify(ctx context.Context, mode string, auth *firebaseauth.Client, 
 			if receiptErr := writeOwnerReceipt(out, mode, manifest, uid, "verified"); receiptErr != nil {
 				return receiptErr
 			}
+		}
+	}
+	return verifyMoved(ctx, store, manifest, out)
+}
+
+func verifyMoved(ctx context.Context, store activityconnection.Store, manifest *connectionbootstrap.Manifest, out io.Writer) error {
+	for uid, subject := range manifest.Moved {
+		record, resolveErr := store.Resolve(ctx, subject)
+		if resolveErr != nil {
+			return commandError("resolve moved UID "+uid, resolveErr)
+		}
+		if record.UID != uid || record.Provenance != activityconnection.OwnerMove {
+			return commandError("verify moved UID "+uid, activityconnection.ErrConflict)
+		}
+		if receiptErr := writeOwnerReceipt(out, modeVerify, manifest, uid, "verified"); receiptErr != nil {
+			return receiptErr
 		}
 	}
 	return nil

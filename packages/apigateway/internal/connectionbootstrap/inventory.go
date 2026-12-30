@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,7 +53,14 @@ func Scan(ctx context.Context, auth *firebaseauth.Client, db *firestore.Client, 
 	if admissionErr != nil {
 		return out, admissionErr
 	}
+	if movedErr := out.readMoved(ctx, db); movedErr != nil {
+		return out, movedErr
+	}
 	out.checkAuth(users, allowed)
+	out.checkMovedLogins(users, allowed)
+	if accountErr := out.checkMovedAccount(ctx, db, users); accountErr != nil {
+		return out, accountErr
+	}
 	if documentErr := out.checkUserDocuments(ctx, db, users, allowed); documentErr != nil {
 		return out, documentErr
 	}
@@ -63,6 +71,7 @@ func Scan(ctx context.Context, auth *firebaseauth.Client, db *firestore.Client, 
 		return out, registryErr
 	}
 	slices.Sort(out.Candidates)
+	slices.SortFunc(out.Moved, func(a, b MovedOwner) int { return cmp.Compare(a.UID, b.UID) })
 	slices.SortFunc(out.Issues, func(a, b Issue) int { return cmp.Or(cmp.Compare(a.UID, b.UID), cmp.Compare(a.Reason, b.Reason)) })
 	return out, nil
 }
@@ -100,6 +109,9 @@ func readAdmissions(ctx context.Context, db *firestore.Client) (map[string]bool,
 }
 func (i *Inventory) checkAuth(users map[string]*firebaseauth.ExportedUserRecord, allowed map[string]bool) {
 	for uid, user := range users {
+		if _, moved := i.moved[uid]; moved {
+			continue
+		}
 		_, keyErr := activityconnection.LookupKey(uid)
 		if keyErr != nil || !allowed[uid] || user.Disabled || len(user.ProviderUserInfo) != 0 || user.UserMetadata == nil || user.UserMetadata.LastLogInTimestamp == 0 {
 			i.issue(uid, "not an active legacy-custom-auth UID with matching admission; review provenance", allowed[uid])
@@ -108,7 +120,7 @@ func (i *Inventory) checkAuth(users map[string]*firebaseauth.ExportedUserRecord,
 		i.Candidates = append(i.Candidates, uid)
 	}
 	for uid := range allowed {
-		if users[uid] == nil {
+		if _, moved := i.moved[uid]; !moved && users[uid] == nil {
 			i.issue(uid, "allowlist-only entry has no existing Firebase user", false)
 		}
 	}
@@ -120,7 +132,7 @@ func (i *Inventory) checkUserDocuments(ctx context.Context, db *firestore.Client
 	for {
 		ref, nextErr := refs.Next()
 		if errors.Is(nextErr, iterator.Done) {
-			for _, uid := range i.Candidates {
+			for _, uid := range slices.Concat(i.Candidates, slices.Collect(maps.Keys(i.moved))) {
 				if !seen[uid] {
 					i.recordMissingDocuments(uid, nil)
 				}
@@ -134,7 +146,8 @@ func (i *Inventory) checkUserDocuments(ctx context.Context, db *firestore.Client
 			i.issue(ref.ID, "orphan Firestore user paths", true)
 		}
 		seen[ref.ID] = true
-		if profileErr := i.checkLegacyDocuments(ctx, ref, slices.Contains(i.Candidates, ref.ID)); profileErr != nil {
+		_, moved := i.moved[ref.ID]
+		if profileErr := i.checkLegacyDocuments(ctx, ref, moved || slices.Contains(i.Candidates, ref.ID)); profileErr != nil {
 			return profileErr
 		}
 		if connectionErr := i.checkUserConnection(ctx, db, ref); connectionErr != nil {
@@ -150,7 +163,7 @@ func (i *Inventory) checkUserConnection(ctx context.Context, db *firestore.Clien
 	if getErr != nil {
 		return inventoryError("read connection for "+user.ID, getErr)
 	}
-	resolved, resolveErr := (activityconnection.Store{Client: db}).Resolve(ctx, user.ID)
+	resolved, resolveErr := (activityconnection.Store{Client: db}).Resolve(ctx, i.subjectFor(user.ID))
 	if resolveErr != nil || resolved.UID != user.ID {
 		i.issue(user.ID, "orphan/conflicting registry connection", true)
 	}
@@ -178,7 +191,7 @@ func (i *Inventory) checkLegacyDocuments(ctx context.Context, user *firestore.Do
 		return inventoryError("read profile metadata", getErr)
 	}
 	value, isInteger := profile.Data()["strava_athlete_id"].(int64)
-	if !isInteger || strconv.FormatInt(value, 10) != user.ID {
+	if !isInteger || strconv.FormatInt(value, 10) != i.subjectFor(user.ID) {
 		i.issue(user.ID, "untrusted profile subject mismatch; not ownership evidence", true)
 	}
 	return nil
@@ -216,7 +229,19 @@ func (i *Inventory) checkPersistedOwners(ctx context.Context, postgresURL string
 	if visibilityErr := checkOwnerVisibility(ctx, tx); visibilityErr != nil {
 		return visibilityErr
 	}
-	rows, queryErr := tx.Query(ctx, `SELECT DISTINCT a.user_id, COALESCE(e.source,''), COALESCE(e.external_owner_id,'') FROM desirelines.activities a LEFT JOIN desirelines.activity_external_ids e ON e.activity_id=a.id`)
+	if generationErr := i.readGenerations(ctx, tx); generationErr != nil {
+		return generationErr
+	}
+	if countErr := i.countMovedActivities(ctx, tx); countErr != nil {
+		return countErr
+	}
+	return i.checkOwnerRows(ctx, tx, users, allowed)
+}
+
+func (i *Inventory) checkOwnerRows(ctx context.Context, tx pgx.Tx, users map[string]*firebaseauth.ExportedUserRecord, allowed map[string]bool) error {
+	rows, queryErr := tx.Query(ctx, `SELECT a.user_id, COALESCE(e.source,''), COALESCE(e.external_owner_id,'') FROM desirelines.activities a LEFT JOIN desirelines.activity_external_ids e ON e.activity_id=a.id
+ UNION SELECT user_id, source, external_owner_id FROM desirelines.activity_deletion_fences
+ UNION SELECT user_id, source, external_owner_id FROM desirelines.activity_connection_generations`)
 	if queryErr != nil {
 		return inventoryError("read persisted owners", queryErr)
 	}
@@ -226,15 +251,45 @@ func (i *Inventory) checkPersistedOwners(ctx context.Context, postgresURL string
 		if scanErr := rows.Scan(&uid, &source, &owner); scanErr != nil {
 			return inventoryError("decode persisted owner", scanErr)
 		}
-		if !allowed[uid] || users[uid] == nil || source != "strava" || owner != uid {
-			i.issue(uid, "persisted owner/source conflicts with legacy UID/admission", true)
+		if !allowed[uid] || users[uid] == nil || source != activityconnection.Provider || owner != i.subjectFor(uid) {
+			i.issue(uid, "persisted owner/source conflicts with registry/admission", true)
 		}
 	}
 	return inventoryError("iterate persisted owners", rows.Err())
 }
+
+// readGenerations loads the connection that PostgreSQL accepts writes for, so that
+// checkRegistry can compare it with Firestore's.
+func (i *Inventory) readGenerations(ctx context.Context, tx pgx.Tx) error {
+	rows, queryErr := tx.Query(ctx, `SELECT external_owner_id, generation FROM desirelines.activity_connection_generations WHERE source=$1`, activityconnection.Provider)
+	if queryErr != nil {
+		return inventoryError("read connection generations", queryErr)
+	}
+	defer rows.Close()
+	i.generations = map[string]string{}
+	for rows.Next() {
+		var subject, generation string
+		if scanErr := rows.Scan(&subject, &generation); scanErr != nil {
+			return inventoryError("decode connection generation", scanErr)
+		}
+		i.generations[subject] = generation
+	}
+	return inventoryError("iterate connection generations", rows.Err())
+}
+
+func (i *Inventory) countMovedActivities(ctx context.Context, tx pgx.Tx) error {
+	for uid, moved := range i.moved {
+		owner := MovedOwner{UID: uid, Subject: moved.Subject, MigrationID: moved.BootstrapID}
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM desirelines.activities WHERE user_id=$1`, uid).Scan(&owner.Activities); err != nil {
+			return inventoryError("count moved activities", err)
+		}
+		i.Moved = append(i.Moved, owner)
+	}
+	return nil
+}
 func checkOwnerVisibility(ctx context.Context, tx pgx.Tx) error {
 	var visible bool
-	queryErr := tx.QueryRow(ctx, `SELECT NOT c.relrowsecurity OR r.rolsuper OR r.rolbypassrls OR (NOT c.relforcerowsecurity AND pg_has_role(c.relowner, 'USAGE')) FROM pg_class c CROSS JOIN pg_roles r WHERE c.oid='desirelines.activities'::regclass AND r.rolname=current_user`).Scan(&visible)
+	queryErr := tx.QueryRow(ctx, `SELECT bool_and(NOT c.relrowsecurity OR r.rolsuper OR r.rolbypassrls OR (NOT c.relforcerowsecurity AND pg_has_role(c.relowner, 'USAGE'))) FROM pg_class c CROSS JOIN pg_roles r WHERE c.oid IN ('desirelines.activities'::regclass, 'desirelines.activity_external_ids'::regclass, 'desirelines.activity_deletion_fences'::regclass, 'desirelines.activity_connection_generations'::regclass) AND r.rolname=current_user`).Scan(&visible)
 	if queryErr != nil {
 		return inventoryError("check ownership visibility", queryErr)
 	}
@@ -256,9 +311,14 @@ func (i *Inventory) checkRegistry(ctx context.Context, db *firestore.Client, use
 		}
 		subject := strings.TrimPrefix(doc.Ref.ID, activityconnection.Provider+":")
 		key, keyErr := activityconnection.LookupKey(subject)
-		resolved, resolveErr := (activityconnection.Store{Client: db}).Resolve(ctx, subject)
-		if resolveErr != nil || keyErr != nil || key != doc.Ref.ID || resolved.UID != subject || !allowed[resolved.UID] || users[resolved.UID] == nil {
+		resolved, resolveErr := (activityconnection.Store{Client: db}).ResolveConnection(ctx, subject)
+		if resolveErr != nil || keyErr != nil || key != doc.Ref.ID || i.subjectFor(resolved.UID) != subject || !allowed[resolved.UID] || users[resolved.UID] == nil {
 			i.issue(doc.Ref.ID, "orphan/conflicting registry lookup", true)
+			continue
+		}
+		// PostgreSQL has no row until the connection's first write.
+		if stored, bound := i.generations[subject]; bound && stored != resolved.Generation {
+			i.issue(resolved.UID, "PostgreSQL connection generation differs from the registry", true)
 		}
 	}
 }

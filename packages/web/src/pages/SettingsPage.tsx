@@ -97,7 +97,7 @@ function PreferenceSelect({
 
 export default function SettingsPage() {
   const { user, loading: authLoading, signOut } = useAuth();
-  const { displayName, loading: profileLoading } = useUserProfile();
+  const { displayName, profile, loading: profileLoading } = useUserProfile();
   const [signingOut, setSigningOut] = useState(false);
   const location = useLocation();
 
@@ -188,26 +188,25 @@ export default function SettingsPage() {
               </h2>
 
               <div className="flex flex-col gap-2 mt-4">
-                {/* An email account's ID isn't a Strava athlete ID, and it may have no connection. */}
                 {user.viaEmail ? (
                   <p className="m-0 text-muted-text text-sm break-words">{user.email}</p>
                 ) : (
-                  <>
-                    <div className="flex items-center justify-center md:justify-start gap-2 text-muted-text text-sm">
-                      <span className="w-2 h-2 rounded-full bg-success shadow-[0_0_8px_var(--color-success)]"></span>
-                      Connected to Strava
-                    </div>
-
-                    <a
-                      href={`https://www.strava.com/athletes/${user.uid}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center md:justify-start gap-1 text-accent-cyan hover:underline text-sm font-medium"
-                    >
-                      View Strava Profile
-                      <span className="text-xs">↗</span>
-                    </a>
-                  </>
+                  <div className="flex items-center justify-center md:justify-start gap-2 text-muted-text text-sm">
+                    <span className="w-2 h-2 rounded-full bg-success shadow-[0_0_8px_var(--color-success)]"></span>
+                    Connected to Strava
+                  </div>
+                )}
+                {/* The account's own ID isn't always a Strava athlete ID. */}
+                {profile?.strava_athlete_id && (
+                  <a
+                    href={`https://www.strava.com/athletes/${profile.strava_athlete_id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center md:justify-start gap-1 text-accent-cyan hover:underline text-sm font-medium"
+                  >
+                    View Strava Profile
+                    <span className="text-xs">↗</span>
+                  </a>
                 )}
               </div>
             </div>

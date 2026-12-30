@@ -82,12 +82,14 @@ describe("SettingsPage", () => {
   });
 
   it.each([
-    [undefined, "Connected to Strava", "rider@example.com"],
-    [true, "rider@example.com", "Connected to Strava"],
-  ])("describes the sign-in (by email: %s)", async (viaEmail, shown, hidden) => {
+    { account: "Strava sign-in", uid: "42", viaEmail: false, athlete: 42 },
+    { account: "Strava sign-in, profile not loaded", uid: "42", viaEmail: false, athlete: null },
+    { account: "moved to email", uid: "aB3xYz", viaEmail: true, athlete: 42 },
+    { account: "email, never connected", uid: "aB3xYz", viaEmail: true, athlete: null },
+  ])("describes the account ($account)", async ({ uid, viaEmail, athlete }) => {
     mockUseAuth.mockReturnValue({
       user: {
-        uid: "42",
+        uid,
         email: "rider@example.com",
         displayName: null,
         ...(viaEmail && { viaEmail }),
@@ -100,7 +102,7 @@ describe("SettingsPage", () => {
     mockUseUserProfile.mockReturnValue({
       displayName: "Athlete",
       loading: false,
-      profile: null,
+      profile: athlete ? { strava_athlete_id: athlete } : null,
       error: null,
     });
     mockUsePreferences.mockReturnValue({
@@ -117,10 +119,14 @@ describe("SettingsPage", () => {
 
     await renderWithRouter(<SettingsPage />);
 
+    const [shown, hidden] = viaEmail
+      ? ["rider@example.com", "Connected to Strava"]
+      : ["Connected to Strava", "rider@example.com"];
     expect(screen.getByText(shown)).toBeInTheDocument();
     expect(screen.queryByText(hidden)).not.toBeInTheDocument();
-    expect(screen.queryAllByRole("link", { name: /Strava Profile/ })).toHaveLength(
-      viaEmail ? 0 : 1
+    const links = screen.queryAllByRole("link", { name: /Strava Profile/ });
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(
+      athlete ? ["https://www.strava.com/athletes/42"] : []
     );
     // A Strava account is deleted by disconnecting at Strava.
     expect(screen.queryAllByTestId("delete-account")).toHaveLength(viaEmail ? 1 : 0);

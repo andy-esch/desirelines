@@ -20,6 +20,9 @@ const (
 	Provider              = "strava"
 	Active                = "active"
 	LegacyUID             = "legacy_uid"
+	// OwnerMove marks an account the owner moved off its athlete ID. BootstrapID
+	// names that migration.
+	OwnerMove = "owner_move"
 )
 
 // Registry errors are stable sentinels for fail-closed callers.
@@ -98,11 +101,14 @@ func validateScopes(scopes []string) error {
 }
 
 func (r *Record) validateProvenance() error {
-	if r.Provenance != LegacyUID && r.Provenance != "oauth" && r.Provenance != "dev_fixture" {
+	if r.Provenance != LegacyUID && r.Provenance != OwnerMove && r.Provenance != "oauth" && r.Provenance != "dev_fixture" {
 		return errors.New("invalid connection provenance")
 	}
 	if r.Provenance == LegacyUID && (r.UID != r.Subject || r.BootstrapID == "") {
 		return errors.New("legacy connection requires original UID and bootstrap ID")
+	}
+	if r.Provenance == OwnerMove && (r.UID == r.Subject || r.BootstrapID == "") {
+		return errors.New("moved connection requires a new UID and migration ID")
 	}
 	if len(r.BootstrapID) > 128 || strings.ContainsAny(r.BootstrapID, "/\r\n") {
 		return errors.New("invalid bootstrap ID")
