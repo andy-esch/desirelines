@@ -18,7 +18,10 @@ Signed-out users see client-side demo data.
 3. `/auth/callback` validates state and cookie before exchanging the code,
    resolves the app UID through the registry and rechecks admission and
    bridge status in the credential write transaction. The gateway puts the
-   same intent in the Firebase custom token's signed claims.
+   same intent in the Firebase custom token's signed claims. If the bridge is
+   retired and the account active, the callback saves the new tokens and issues
+   no Firebase token. Strava may have replaced the stored tokens, so dropping the
+   new ones could stop that account's activities.
 4. [The completion page](../../packages/web/src/routes/auth/complete.tsx)
    clears the fragment. The [auth service](../../packages/web/src/services/auth/FirebaseAuthService.ts)
    consumes the tab's intent once and rejects mismatches. It checks for an
@@ -28,8 +31,9 @@ Signed-out users see client-side demo data.
 
 ### Email sign-in
 
-Nothing sends a signed-out visitor to `/auth/email` yet, and the Firebase email provider
-is off, so requesting a link fails there.
+The account menu, the sidebar and the page shown for a retired Strava sign-in link to
+`/auth/email`. While the Firebase email provider is off, requesting a link there says that
+email sign-in isn't available yet.
 
 1. [The email page](../../packages/web/src/routes/auth/email.tsx) asks Firebase to
    send a link and remembers the address in the browser for an hour.
@@ -183,7 +187,7 @@ in the [ownership handoff](../guides/deauthorization-cleanup.md).
 | Not on allowlist | Redirect to `/auth/error?error=not_invited` |
 | OAuth denied | Redirect to `/auth/error?error=access_denied` |
 | Activity permission not granted | Redirect to `/auth/error?error=insufficient_scope` |
-| Retired Strava sign-in | Redirect to `/auth/error?error=sign_in_moved` |
+| Retired Strava sign-in | Save the new Strava tokens, then redirect to `/auth/error?error=sign_in_moved` |
 
 ## Security Properties
 

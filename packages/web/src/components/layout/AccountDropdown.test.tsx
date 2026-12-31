@@ -50,9 +50,13 @@ describe("AccountDropdown", () => {
     render(<AccountDropdown user={null} onSignIn={onSignIn} onSignOut={onSignOut} />);
 
     openMenu();
-    const signIn = screen.getByRole("menuitem", { name: /sign in/i });
+    const signIn = screen.getByRole("menuitem", { name: "Sign in with Strava" });
     expect(signIn).toHaveAccessibleDescription(
       /revoking access in strava deletes your desirelines account/i
+    );
+    expect(screen.getByRole("menuitem", { name: "Sign in with email" })).toHaveAttribute(
+      "to",
+      "/auth/email"
     );
     fireEvent.click(signIn);
 

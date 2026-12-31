@@ -1,7 +1,7 @@
 import { useId } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useAuth } from "../../hooks/useAuth";
-import { Button } from "../../components/ui/button";
+import { Button, buttonVariants } from "../../components/ui/button";
 import { Panel } from "../../components/theme/Panel";
 import { StravaSignInNotice } from "../../components/StravaSignInNotice";
 
@@ -31,10 +31,18 @@ function AuthError() {
       <Panel className="max-w-md text-center" bodyClassName="p-8">
         <h1 className="text-xl font-semibold text-body-text mb-4">Sign-In Error</h1>
         <p className="text-muted-text mb-6">{message}</p>
-        <StravaSignInNotice id={noticeId} className="mb-3 text-sm text-body-text" />
-        <Button size="sm" aria-describedby={noticeId} onClick={() => void signIn()}>
-          Try Again
-        </Button>
+        {errorCode === "sign_in_moved" ? (
+          <Link to="/auth/email" className={buttonVariants({ size: "sm" })}>
+            Sign in with email
+          </Link>
+        ) : (
+          <>
+            <StravaSignInNotice id={noticeId} className="mb-3 text-sm text-body-text" />
+            <Button size="sm" aria-describedby={noticeId} onClick={() => void signIn()}>
+              Try Again
+            </Button>
+          </>
+        )}
       </Panel>
     </div>
   );

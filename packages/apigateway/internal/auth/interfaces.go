@@ -9,6 +9,7 @@ import (
 )
 
 // ErrSignInRetired signals that the provider grant no longer authorizes login.
+// WriteAuthData returns it after saving the grant.
 var ErrSignInRetired = errors.New("strava sign-in retired")
 
 // StravaOAuthClient exchanges an authorization code for tokens.
@@ -31,6 +32,8 @@ type CredentialOwner struct{ UID, Subject string }
 type TokenStore interface {
 	// WriteAuthData revalidates owner and admission in the same transaction as
 	// the credential/profile writes. A retry must never retarget credentials.
+	// An active account whose Strava sign-in is retired still gets the new grant,
+	// because it may replace the stored one at Strava.
 	WriteAuthData(ctx context.Context, owner CredentialOwner, tokens *stravatoken.Data, profile *AthleteProfile) error
 }
 

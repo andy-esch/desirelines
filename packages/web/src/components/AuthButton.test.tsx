@@ -4,6 +4,11 @@ import AuthButton from "./AuthButton";
 import { useAuth } from "../hooks/useAuth";
 
 vi.mock("../hooks/useAuth", () => ({ useAuth: vi.fn() }));
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, to }: { children: React.ReactNode; to: string }) => (
+    <a href={to}>{children}</a>
+  ),
+}));
 
 function authState(overrides: Partial<ReturnType<typeof useAuth>>) {
   vi.mocked(useAuth).mockReturnValue({
@@ -46,5 +51,9 @@ describe("AuthButton", () => {
       /revoking access in strava deletes your desirelines account/i
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in with email" })).toHaveAttribute(
+      "href",
+      "/auth/email"
+    );
   });
 });

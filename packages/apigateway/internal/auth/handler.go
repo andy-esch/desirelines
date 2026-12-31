@@ -366,7 +366,11 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// profile is the only stored copy of the athlete's name and photo, and
 	// deauthorization deletes it. Don't copy them to the Firebase Auth user.
 	if writeErr := h.tokens.WriteAuthData(ctx, owner, tokenData, profile); writeErr != nil {
-		h.logger.Error("Failed to write auth data", "error", writeErr, "athlete_id", athleteID)
+		if errors.Is(writeErr, ErrSignInRetired) {
+			h.logger.Info("Saved Strava tokens but refused the retired sign-in", "uid", owner.UID)
+		} else {
+			h.logger.Error("Failed to write auth data", "error", writeErr, "athlete_id", athleteID)
+		}
 		h.redirectOwnershipError(w, r, writeErr)
 		return
 	}

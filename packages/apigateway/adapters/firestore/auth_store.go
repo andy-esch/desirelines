@@ -3,6 +3,7 @@ package firestore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -80,6 +81,8 @@ func NewAuthStore(client *firestore.Client) *AuthStore {
 // Paths:
 //   - users/{owner.UID}/private/strava_tokens
 //   - users/{owner.UID}/private/profile
+//
+// Returns auth.ErrSignInRetired after saving when only the sign-in is refused.
 func (s *AuthStore) WriteAuthData(ctx context.Context, owner auth.CredentialOwner, tokens *stravatoken.Data, profile *auth.AthleteProfile) error {
 	// Validate before the transaction so a bad grant is never partially
 	// persisted. This is the only place the document is created, so it is the
@@ -105,9 +108,12 @@ func (s *AuthStore) WriteAuthData(ctx context.Context, owner auth.CredentialOwne
 	tokensRef := userPrivate.Doc(stravatoken.TokensDocument)
 	profileRef := userPrivate.Doc(stravatoken.ProfileDocument)
 
+	var retired bool
 	err := s.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		if err := s.checkCredentialOwner(tx, owner); err != nil {
-			return err
+		ownerErr := s.checkCredentialOwner(tx, owner)
+		retired = errors.Is(ownerErr, auth.ErrSignInRetired) // Set again on each retry.
+		if ownerErr != nil && !retired {
+			return ownerErr
 		}
 		// Firestore transactions require all reads before writes.
 		// Preserve CreatedAt from existing profile (first-login timestamp).
@@ -133,6 +139,9 @@ func (s *AuthStore) WriteAuthData(ctx context.Context, owner auth.CredentialOwne
 	})
 	if err != nil {
 		return fmt.Errorf("write auth data: %w", err)
+	}
+	if retired {
+		return auth.ErrSignInRetired
 	}
 	return nil
 }
