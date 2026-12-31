@@ -60,6 +60,7 @@ const mockConfig = {
   isProduction: false,
   useFixtures: true,
   apiGatewayUrl: "https://test-api-gateway.example.com",
+  emailSignIn: true,
   firebase: {
     apiKey: "test-api-key-for-vitest",
     authDomain: "test-project.firebaseapp.com",

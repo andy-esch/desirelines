@@ -1,13 +1,14 @@
 import { useId, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useAuth } from "../hooks/useAuth";
+import { getConfig } from "../lib/config";
 import { Button } from "./ui/button";
 import { InlineAlert } from "./InlineAlert";
 import { StravaSignInNotice } from "./StravaSignInNotice";
 
 /**
  * Authentication button component
- * Offers Strava or email sign-in to anonymous users, "Sign Out" for authenticated users
+ * Offers Strava, and email where it is on, to anonymous users, "Sign Out" for authenticated users
  */
 export default function AuthButton() {
   const { user, loading, error, signIn, signOut } = useAuth();
@@ -74,11 +75,13 @@ export default function AuthButton() {
       >
         {actionLoading ? "Connecting…" : "Connect with Strava"}
       </Button>
-      <p className="mt-2 mb-0 text-sm">
-        <Link to="/auth/email" className="text-accent-cyan">
-          Sign in with email
-        </Link>
-      </p>
+      {getConfig().emailSignIn && (
+        <p className="mt-2 mb-0 text-sm">
+          <Link to="/auth/email" className="text-accent-cyan">
+            Sign in with email
+          </Link>
+        </p>
+      )}
       {error && (
         <InlineAlert size="sm" className="mt-1">
           {error.message}

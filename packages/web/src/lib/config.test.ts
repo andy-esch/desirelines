@@ -32,6 +32,16 @@ describe("config", () => {
   });
 
   describe("loadConfig", () => {
+    it.each([
+      [undefined, false],
+      ["", false],
+      ["false", false],
+      ["true", true],
+    ])("reads VITE_EMAIL_SIGN_IN=%s as %s", (value, offered) => {
+      vi.stubEnv("VITE_EMAIL_SIGN_IN", value);
+      expect(loadConfig().emailSignIn).toBe(offered);
+    });
+
     it("should load firebase configuration from environment", () => {
       const config = loadConfig();
 

@@ -22,6 +22,9 @@ interface ImportMetaEnv {
   // Mapbox public access token for the /routes map (public, URL-restricted pk.*)
   readonly VITE_MAPBOX_TOKEN?: string;
 
+  // "true" offers email sign-in
+  readonly VITE_EMAIL_SIGN_IN?: string;
+
   // Firebase configuration (production project)
   // These are public identifiers, not secrets
   readonly VITE_FIREBASE_API_KEY: string;

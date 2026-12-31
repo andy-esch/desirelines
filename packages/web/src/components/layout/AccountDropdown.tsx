@@ -5,6 +5,7 @@ import { useUserProfile } from "../../hooks/useUserProfile";
 import { tint } from "../../utils/colorTokens";
 import { CheckIcon, ChevronDownIcon, SettingsIcon, SignOutIcon, SignInIcon } from "../icons";
 import { StravaSignInNotice } from "../StravaSignInNotice";
+import { getConfig } from "../../lib/config";
 import { useTheme } from "../../contexts/ThemeContext";
 import {
   MATCH_SYSTEM_LABEL,
@@ -114,7 +115,7 @@ const THEME_OPTIONS: readonly { value: ThemePreference; label: string; icon: Rea
  *
  * Shows user information and auth controls in a dropdown:
  * - Authenticated: display name, Strava status or email, Settings link, Sign Out
- * - Demo mode: "Not logged in", Settings link, sign in with Strava or email
+ * - Demo mode: "Not logged in", Settings link, sign in with Strava, or email where it is on
  */
 export function AccountDropdown({
   user,
@@ -409,16 +410,18 @@ export function AccountDropdown({
                   <SignInIcon />
                   <span>{actionLoading ? "Signing in…" : "Sign in with Strava"}</span>
                 </button>
-                <Link
-                  to="/auth/email"
-                  role="menuitem"
-                  className={menuRowClass}
-                  style={menuItemStyle}
-                  onClick={() => setIsOpen(false)}
-                >
-                  <SignInIcon />
-                  <span>Sign in with email</span>
-                </Link>
+                {getConfig().emailSignIn && (
+                  <Link
+                    to="/auth/email"
+                    role="menuitem"
+                    className={menuRowClass}
+                    style={menuItemStyle}
+                    onClick={() => setIsOpen(false)}
+                  >
+                    <SignInIcon />
+                    <span>Sign in with email</span>
+                  </Link>
+                )}
               </>
             )}
           </div>

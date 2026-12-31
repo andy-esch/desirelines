@@ -31,9 +31,10 @@ Signed-out users see client-side demo data.
 
 ### Email sign-in
 
-The account menu, the sidebar and the page shown for a retired Strava sign-in link to
-`/auth/email`. While the Firebase email provider is off, requesting a link there says that
-email sign-in isn't available yet.
+The account menu and sidebar link to `/auth/email` where `VITE_EMAIL_SIGN_IN` is `true` in
+the web app's `.env.*` file. Turn it on only with the Firebase email provider: without the
+provider, requesting a link says that email sign-in isn't available yet. The page shown for
+a retired Strava sign-in always links there.
 
 1. [The email page](../../packages/web/src/routes/auth/email.tsx) asks Firebase to
    send a link and remembers the address in the browser for an hour.

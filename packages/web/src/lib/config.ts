@@ -120,6 +120,10 @@ const AppConfigSchema = z.object({
     })
     .optional(),
 
+  // Whether to offer email sign-in. Keep it in step with the environment's Firebase
+  // email provider: with that off, every link request fails.
+  emailSignIn: z.boolean(),
+
   // Firebase configuration
   firebase: FirebaseConfigSchema,
 
@@ -177,6 +181,7 @@ export function loadConfig(): AppConfig {
     // Coerce an empty string (unset Infisical key) to undefined so it reads as
     // "absent" (graceful degradation) rather than tripping the pk.* refinement.
     mapboxToken: import.meta.env.VITE_MAPBOX_TOKEN || undefined,
+    emailSignIn: import.meta.env.VITE_EMAIL_SIGN_IN === "true",
     firebase: {
       apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
       authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { AccountDropdown } from "./AccountDropdown";
+import { getConfig } from "../../lib/config";
 import { VISIBLE_THEMES } from "../../themes/registry";
 
 // Link needs a router context we don't set up here — render it as a plain
@@ -74,6 +75,21 @@ describe("AccountDropdown", () => {
     await waitFor(() => {
       expect(screen.queryByRole("menuitem", { name: /sign in/i })).not.toBeInTheDocument();
     });
+  });
+
+  it("leaves email sign-in out where it is off", () => {
+    const config = getConfig();
+    vi.mocked(getConfig).mockReturnValue({ ...config, emailSignIn: false });
+    try {
+      render(<AccountDropdown user={null} onSignIn={vi.fn()} onSignOut={vi.fn()} />);
+      openMenu();
+      expect(screen.getByRole("menuitem", { name: "Sign in with Strava" })).toBeInTheDocument();
+      expect(
+        screen.queryByRole("menuitem", { name: "Sign in with email" })
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.mocked(getConfig).mockReturnValue(config);
+    }
   });
 
   it("ArrowDown on a focused menu item moves to the next item, not back to the first", () => {
