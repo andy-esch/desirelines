@@ -19,9 +19,10 @@ Signed-out users see client-side demo data.
    resolves the app UID through the registry and rechecks admission and
    bridge status in the credential write transaction. The gateway puts the
    same intent in the Firebase custom token's signed claims. If the bridge is
-   retired and the account active, the callback saves the new tokens and issues
-   no Firebase token. Strava may have replaced the stored tokens, so dropping the
-   new ones could stop that account's activities.
+   retired, the account active and the activity permission granted, the callback
+   saves the new tokens and issues no Firebase token. Strava may have replaced
+   the stored tokens, so dropping the new ones could stop that account's
+   activities. For the same reason, closing the tab doesn't stop the callback.
 4. [The completion page](../../packages/web/src/routes/auth/complete.tsx)
    clears the fragment. The [auth service](../../packages/web/src/services/auth/FirebaseAuthService.ts)
    consumes the tab's intent once and rejects mismatches. It checks for an
@@ -31,10 +32,10 @@ Signed-out users see client-side demo data.
 
 ### Email sign-in
 
-The account menu and sidebar link to `/auth/email` where `VITE_EMAIL_SIGN_IN` is `true` in
-the web app's `.env.*` file. Turn it on only with the Firebase email provider: without the
-provider, requesting a link says that email sign-in isn't available yet. The page shown for
-a retired Strava sign-in always links there.
+The account menu and the sign-in error page link to `/auth/email` where
+`VITE_EMAIL_SIGN_IN` is `true` in the web app's `.env.*` file. Turn it on only with the
+Firebase email provider: without the provider, requesting a link says that email sign-in
+isn't available yet. The page shown for a retired Strava sign-in always links there.
 
 1. [The email page](../../packages/web/src/routes/auth/email.tsx) asks Firebase to
    send a link and remembers the address in the browser for an hour.
@@ -264,7 +265,7 @@ reaching Firestore or the demo's storage around it.
 
 - Run `just start-frontend` to start Firebase emulators + API Gateway + PostgreSQL
 - Uses Firebase Auth Emulator for real JWT minting/verification
-- A mock Strava adapter (`MockOAuthClient`) replaces the real Strava OAuth redirect — clicking "Connect with Strava" instantly completes the OAuth flow via the gateway's own callback URL
+- A mock Strava adapter (`MockOAuthClient`) replaces the real Strava OAuth redirect — clicking "Sign in with Strava" instantly completes the OAuth flow via the gateway's own callback URL
 - A mock auth store discards credential writes and accepts local custom sessions. An
   explicit connection fixture resolves only the configured `MOCK_ATHLETE_ID`.
 - The middleware verifies Firebase ID tokens against the emulator. The
@@ -275,7 +276,7 @@ reaching Firestore or the demo's storage around it.
 
 ```
 Local dev flow:
-1. User clicks "Connect with Strava"
+1. User clicks "Sign in with Strava"
 2. The normal browser handoff runs with the gateway callback as the mock authorization URL
 3. HandleCallback validates state JWT, calls MockOAuthClient.ExchangeCode → hardcoded athlete
 4. MockAuthStore.WriteAuthData → no-op

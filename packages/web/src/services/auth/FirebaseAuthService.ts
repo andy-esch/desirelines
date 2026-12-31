@@ -88,8 +88,11 @@ export class FirebaseAuthService implements AuthService {
   async signIn(): Promise<void> {
     // The gateway first sends the tab to the canonical frontend /auth/start.
     window.location.href = `${import.meta.env.VITE_API_GATEWAY_URL}/auth/strava`;
-    // Page navigates away — return a never-resolving promise to prevent callers from proceeding.
-    return new Promise(() => {});
+    // The page navigates away, so callers must not proceed. If the browser's Back button
+    // restores it as it was, settle, or the sign-in button stays disabled.
+    return new Promise((resolve) => {
+      window.addEventListener("pageshow", () => resolve(), { once: true });
+    });
   }
 
   async signInWithToken(customToken: string): Promise<void> {

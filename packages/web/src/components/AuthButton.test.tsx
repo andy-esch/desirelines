@@ -2,14 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import AuthButton from "./AuthButton";
 import { useAuth } from "../hooks/useAuth";
-import { getConfig } from "../lib/config";
 
 vi.mock("../hooks/useAuth", () => ({ useAuth: vi.fn() }));
-vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children, to }: { children: React.ReactNode; to: string }) => (
-    <a href={to}>{children}</a>
-  ),
-}));
 
 function authState(overrides: Partial<ReturnType<typeof useAuth>>) {
   vi.mocked(useAuth).mockReturnValue({
@@ -52,17 +46,5 @@ describe("AuthButton", () => {
       /revoking access in strava deletes your desirelines account/i
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign in with email" })).toHaveAttribute(
-      "href",
-      "/auth/email"
-    );
-  });
-
-  it("leaves email sign-in out where it is off", () => {
-    vi.mocked(getConfig).mockReturnValueOnce({ ...getConfig(), emailSignIn: false });
-    authState({});
-    render(<AuthButton />);
-    expect(screen.getByRole("button", { name: "Connect with Strava" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Sign in with email" })).not.toBeInTheDocument();
   });
 });

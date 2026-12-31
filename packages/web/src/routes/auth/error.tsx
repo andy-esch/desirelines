@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useAuth } from "../../hooks/useAuth";
+import { getConfig } from "../../lib/config";
 import { Button, buttonVariants } from "../../components/ui/button";
 import { Panel } from "../../components/theme/Panel";
 import { StravaSignInNotice } from "../../components/StravaSignInNotice";
@@ -44,6 +45,13 @@ function AuthError() {
             <Button size="sm" aria-describedby={noticeId} onClick={() => void signIn()}>
               Try Again
             </Button>
+            {getConfig().emailSignIn && (
+              <p className="mt-4 mb-0 text-sm">
+                <Link to="/auth/email" className="text-accent-cyan">
+                  Sign in with email instead
+                </Link>
+              </p>
+            )}
           </>
         )}
       </Panel>

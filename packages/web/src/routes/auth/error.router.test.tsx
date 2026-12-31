@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { RouterProvider } from "@tanstack/react-router";
 import { expect, it, vi } from "vitest";
+import { getConfig } from "../../lib/config";
 import { createAppRouter } from "../../router";
 
 const signIn = vi.hoisted(() => vi.fn(async () => {}));
@@ -32,8 +33,23 @@ it("sends a moved account to email sign-in instead of back to Strava", async () 
   expect(await screen.findByLabelText("Email address")).toBeInTheDocument();
 });
 
-it("offers Strava again after any other error", async () => {
-  open("exchange_failed");
-  await userEvent.click(await screen.findByRole("button", { name: "Try Again" }));
-  expect(signIn).toHaveBeenCalledOnce();
+it("offers email after a Strava refusal where email sign-in is on", async () => {
+  open("not_invited");
+  expect(await screen.findByRole("link", { name: "Sign in with email instead" })).toHaveAttribute(
+    "href",
+    "/auth/email"
+  );
+});
+
+it("offers only Strava again where email sign-in is off", async () => {
+  const config = getConfig();
+  vi.mocked(getConfig).mockReturnValue({ ...config, emailSignIn: false });
+  try {
+    open("exchange_failed");
+    await userEvent.click(await screen.findByRole("button", { name: "Try Again" }));
+    expect(signIn).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("link", { name: /email/ })).not.toBeInTheDocument();
+  } finally {
+    vi.mocked(getConfig).mockReturnValue(config);
+  }
 });
