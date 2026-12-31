@@ -17,6 +17,8 @@ import (
 	"cloud.google.com/go/firestore"
 	firebase "firebase.google.com/go/v4"
 	firebaseauth "firebase.google.com/go/v4/auth"
+	firebaseadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/firebase"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/accountmove"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/connectionbootstrap"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 )
@@ -28,9 +30,17 @@ const (
 	modeVerify    = "verify"
 	modeRollback  = "rollback"
 	modeSeal      = "seal"
+	modeMoveCheck = "move-check"
 )
 
-type options struct{ mode, project, database, manifest, confirm string }
+type options struct {
+	mode, project, database, manifest, confirm string
+
+	// For move-check only.
+	move              accountmove.Pair
+	region            string
+	allowMissingGrant bool
+}
 
 // operationReceipt is credential-free progress, retained even on partial failure.
 type operationReceipt struct {
@@ -54,11 +64,15 @@ func commandError(operation string, err error) error {
 func parseOptions(args []string) (options, error) {
 	var result options
 	flags := flag.NewFlagSet("connection-registry", flag.ContinueOnError)
-	flags.StringVar(&result.mode, "mode", modeInventory, "inventory, freeze, apply, verify, rollback, or seal")
+	flags.StringVar(&result.mode, "mode", modeInventory, "inventory, freeze, apply, verify, rollback, seal, or move-check")
 	flags.StringVar(&result.project, "project", "", "explicit Firebase/GCP project")
 	flags.StringVar(&result.database, "database", "", "explicit Firestore database")
 	flags.StringVar(&result.manifest, "manifest", "", "reviewed JSON manifest (apply/verify/rollback)")
 	flags.StringVar(&result.confirm, "confirm-project", "", "required for mutations; must match --project")
+	flags.StringVar(&result.move.OldUID, "old-uid", "", "move-check: the account's Strava athlete ID")
+	flags.StringVar(&result.move.NewUID, "new-uid", "", "move-check: the email login to move to")
+	flags.StringVar(&result.region, "region", "us-central1", "move-check: Cloud Run region")
+	flags.BoolVar(&result.allowMissingGrant, "allow-missing-grant", false, "move-check: accept a dev account without Strava documents")
 	if parseErr := flags.Parse(args); parseErr != nil {
 		return result, commandError("flags", parseErr)
 	}
@@ -66,11 +80,14 @@ func parseOptions(args []string) (options, error) {
 		return result, errors.New("explicit --project and --database required; positional arguments are not accepted")
 	}
 	switch result.mode {
-	case modeInventory, modeFreeze, modeApply, modeVerify, modeRollback, modeSeal:
+	case modeInventory, modeFreeze, modeApply, modeVerify, modeRollback, modeSeal, modeMoveCheck:
 	default:
 		return result, errors.New("unknown registry mode")
 	}
-	if result.mode != modeInventory && result.mode != modeVerify && result.confirm != result.project {
+	if (result.mode == modeMoveCheck) == (result.move == accountmove.Pair{}) {
+		return result, errors.New("--old-uid and --new-uid are required for move-check and refused otherwise")
+	}
+	if result.mode != modeInventory && result.mode != modeVerify && result.mode != modeMoveCheck && result.confirm != result.project {
 		return result, errors.New("mutation requires --confirm-project matching --project")
 	}
 	return result, nil
@@ -127,9 +144,55 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return commandError("seal bootstrap", store.Seal(ctx))
 	case modeRollback:
 		return rollback(ctx, store, &manifest, out)
+	case modeMoveCheck:
+		cloud, cloudErr := accountmove.NewCloud(ctx, config.project, config.region)
+		if cloudErr != nil {
+			return commandError("cloud clients", cloudErr)
+		}
+		return moveCheck(ctx, &config, db, cloud, out)
 	default:
 		return inventoryOperation(ctx, &config, db, store, &manifest, out)
 	}
+}
+
+// moveCheck prints the whole report even when the account isn't ready.
+func moveCheck(ctx context.Context, config *options, db *firestore.Client, operations accountmove.Operations, out io.Writer) error {
+	postgresURL := os.Getenv("POSTGRES_CONNECTION_STRING")
+	if postgresURL == "" {
+		return errors.New("POSTGRES_CONNECTION_STRING required for the move check")
+	}
+	auth, authErr := authClient(ctx, config.project)
+	if authErr != nil {
+		return authErr
+	}
+	logins, loginErr := firebaseadapter.NewLoginReader(ctx, config.project, os.Getenv("FIREBASE_AUTH_EMULATOR_HOST"))
+	if loginErr != nil {
+		return commandError("login reader", loginErr)
+	}
+	checker := accountmove.Checker{
+		Auth: auth, Logins: logins, Firestore: db, PostgresURL: postgresURL, Operations: operations,
+		Project: config.project, Database: config.database, AllowMissingGrant: config.allowMissingGrant,
+	}
+	report, checkErr := checker.Check(ctx, config.move)
+	if checkErr != nil {
+		return commandError(modeMoveCheck, checkErr)
+	}
+	if encodeErr := json.NewEncoder(out).Encode(report); encodeErr != nil {
+		return commandError("encode move check", encodeErr)
+	}
+	if !report.Ready {
+		return fmt.Errorf("account isn't ready to move; problems found: %d", len(report.Problems))
+	}
+	return nil
+}
+
+func authClient(ctx context.Context, project string) (*firebaseauth.Client, error) {
+	app, appErr := firebase.NewApp(ctx, &firebase.Config{ProjectID: project})
+	if appErr != nil {
+		return nil, commandError("Firebase app", appErr)
+	}
+	auth, authErr := app.Auth(ctx)
+	return auth, commandError("Auth client", authErr)
 }
 
 func rollback(ctx context.Context, store activityconnection.Store, manifest *connectionbootstrap.Manifest, out io.Writer) error {
@@ -174,13 +237,9 @@ func inventoryOperation(ctx context.Context, config *options, db *firestore.Clie
 	// Anchor the receipt before any inventory reads. A scan that overlaps sealing
 	// must not qualify as proof of the sealed state merely because it ends later.
 	verifiedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	app, appErr := firebase.NewApp(ctx, &firebase.Config{ProjectID: config.project})
-	if appErr != nil {
-		return commandError("Firebase app", appErr)
-	}
-	auth, authErr := app.Auth(ctx)
+	auth, authErr := authClient(ctx, config.project)
 	if authErr != nil {
-		return commandError("Auth client", authErr)
+		return authErr
 	}
 	inventory, scanErr := connectionbootstrap.Scan(ctx, auth, db, postgresURL, config.project, config.database)
 	if scanErr != nil {

@@ -201,6 +201,38 @@ For every account, a connection row in PostgreSQL must have the registry's gener
 profile or token document needs the same acknowledgement as before. Apply refuses a manifest that
 names a moved account.
 
+### Check an account before moving it
+
+`move-check` reports whether one account can move from its athlete ID to an email login. It
+only reads. The command that moves an account doesn't exist yet.
+
+```sh
+just connection-registry --mode move-check --project PROJECT --database DATABASE --old-uid 123 --new-uid NEW_UID
+```
+
+Set `POSTGRES_CONNECTION_STRING` to the `admin` login. It owns the tables, so
+[row-level security](postgres-rls.md) doesn't hide rows from it, and only an owner can change
+connection rows. The service logins can't.
+
+The report names both logins and the new login's email address, so keep it private. It lists every
+problem and exits with an error until there are none. It checks that:
+
+- the new login has used an emailed link, never had a password and owns nothing
+- the old account is admitted and active, with a matching connection in Firestore and PostgreSQL
+- the `enrollment` gate is on, and PostgreSQL enforces connection generations
+- the Strava token lasts at least another hour, so that no service refreshes it part-way
+- the writer and both deletion subscriptions are held, and their queues and dead-letter queues are empty
+- no deploy or job is running
+
+A subscription is held when it has no push endpoint. Pub/Sub then keeps its messages, for up to
+seven days, until the endpoint returns. Hold deliveries instead of blocking the webhook, because
+Strava stops retrying after a few attempts. An event published before a move still names the old
+UID, and the writer refuses it afterwards. Any Terraform apply puts the endpoints back, so pause
+deploys first. Queue sizes can be a few minutes old.
+
+`confirm_by_hand` lists what the command can't see: the owner's agreement, paused deploys and the
+backup. In a dev project, `--allow-missing-grant` accepts an account without Strava documents.
+
 ## Owner-controlled rollout
 
 These commands are for a reviewed maintenance window, not automatic deployment.

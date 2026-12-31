@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,6 +65,20 @@ func TestManifestRejectsUnreadableAndInvalidFiles(t *testing.T) {
 	}
 	if _, parseErr := parseOptions([]string{"--unknown"}); parseErr == nil {
 		t.Fatal("unknown flag accepted")
+	}
+}
+
+func TestMoveCheckOptions(t *testing.T) {
+	target := []string{"--project=p", "--database=d"}
+	pair := []string{"--old-uid=123", "--new-uid=abc"}
+	if _, err := parseOptions(slices.Concat(target, pair, []string{"--mode=move-check"})); err != nil {
+		t.Fatalf("a read-only check needed confirmation: %v", err)
+	}
+	if _, err := parseOptions(slices.Concat(target, []string{"--mode=move-check"})); err == nil {
+		t.Fatal("move-check accepted without a pair")
+	}
+	if _, err := parseOptions(slices.Concat(target, pair)); err == nil {
+		t.Fatal("inventory accepted a pair")
 	}
 }
 
