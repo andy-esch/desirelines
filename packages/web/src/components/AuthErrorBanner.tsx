@@ -42,13 +42,13 @@ function readAuthErrorKey(queryClient: QueryClient): string {
  * Sticky global banner surfaced at the top of `<main>` when any TanStack Query
  * fails with a tagged auth error (after the Axios 401 retry has been exhausted).
  *
- * Distinguishes 401 (session expired → offer reload) from 403 (account not
- * authorized → avoid misleading "session expired" copy), hides immediately when
+ * Distinguishes 401 (session expired → offer reload) from 403 (this login has no
+ * access, which reloading can't fix → offer sign out), hides immediately when
  * signed out, and keys dismissal on the latest error timestamp so unrelated
  * query cache events don't re-open it while a genuinely new auth failure does.
  */
 export function AuthErrorBanner() {
-  const { user } = useAuth();
+  const { user, signOut } = useAuth();
   const queryClient = useQueryClient();
 
   const subscribe = useCallback(
@@ -73,7 +73,7 @@ export function AuthErrorBanner() {
   const kind: AuthBannerKind = errorKey.startsWith("forbidden:") ? "forbidden" : "expired";
   const message =
     kind === "forbidden"
-      ? "Access denied. Your account is not authorized to load this data."
+      ? "This sign-in no longer has access. Sign out, then sign in again."
       : "Your session has expired and data cannot be loaded.";
 
   return (
@@ -90,16 +90,18 @@ export function AuthErrorBanner() {
             <WarningIcon size={16} />
           </span>
           <span>{message}</span>
-          {kind === "expired" && (
-            <Button
-              type="button"
-              variant="outline-warning"
-              size="sm"
-              onClick={() => window.location.reload()}
-            >
-              Reload page
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="outline-warning"
+            size="sm"
+            onClick={() => {
+              if (kind === "expired") window.location.reload();
+              // AuthProvider logs a failure, and the banner stays up to try again.
+              else void signOut().catch(() => {});
+            }}
+          >
+            {kind === "expired" ? "Reload page" : "Sign out"}
+          </Button>
         </div>
         <Button
           type="button"

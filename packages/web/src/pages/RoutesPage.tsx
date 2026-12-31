@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import type { FilterSpecification } from "mapbox-gl";
 import { PageLayout } from "../components/layout/PageLayout";
 import { MapDrawerSection } from "../components/routes/MapDrawerSection";
@@ -381,10 +381,7 @@ export default function RoutesPage() {
       <PageLayout>
         <StatusMessage>
           <p className="text-muted-text">
-            <Link to="/" className="text-accent-cyan no-underline">
-              Sign in
-            </Link>{" "}
-            to view your route map.
+            To view your route map, sign in from the account menu at the top of the page.
           </p>
         </StatusMessage>
       </PageLayout>

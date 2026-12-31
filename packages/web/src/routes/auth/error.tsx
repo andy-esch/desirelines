@@ -1,7 +1,8 @@
 import { useId } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useAuth } from "../../hooks/useAuth";
-import { Button } from "../../components/ui/button";
+import { getConfig } from "../../lib/config";
+import { Button, buttonVariants } from "../../components/ui/button";
 import { Panel } from "../../components/theme/Panel";
 import { StravaSignInNotice } from "../../components/StravaSignInNotice";
 
@@ -24,17 +25,35 @@ function AuthError() {
   const { signIn } = useAuth();
   const noticeId = useId();
 
+  const moved = errorCode === "sign_in_moved";
   const message = ERROR_MESSAGES[errorCode ?? ""] ?? "An unknown error occurred. Please try again.";
 
   return (
     <div className="flex items-center justify-center grow">
       <Panel className="max-w-md text-center" bodyClassName="p-8">
-        <h1 className="text-xl font-semibold text-body-text mb-4">Sign-In Error</h1>
+        <h1 className="text-xl font-semibold text-body-text mb-4">
+          {moved ? "Sign In With Email" : "Sign-In Error"}
+        </h1>
         <p className="text-muted-text mb-6">{message}</p>
-        <StravaSignInNotice id={noticeId} className="mb-3 text-sm text-body-text" />
-        <Button size="sm" aria-describedby={noticeId} onClick={() => void signIn()}>
-          Try Again
-        </Button>
+        {moved ? (
+          <Link to="/auth/email" className={buttonVariants({ size: "sm" })}>
+            Sign in with email
+          </Link>
+        ) : (
+          <>
+            <StravaSignInNotice id={noticeId} className="mb-3 text-sm text-body-text" />
+            <Button size="sm" aria-describedby={noticeId} onClick={() => void signIn()}>
+              Try Again
+            </Button>
+            {getConfig().emailSignIn && (
+              <p className="mt-4 mb-0 text-sm">
+                <Link to="/auth/email" className="text-accent-cyan">
+                  Sign in with email instead
+                </Link>
+              </p>
+            )}
+          </>
+        )}
       </Panel>
     </div>
   );

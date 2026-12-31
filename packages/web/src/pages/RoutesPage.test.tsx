@@ -199,8 +199,7 @@ describe("RoutesPage", () => {
 
     await renderWithRouter(<RoutesPage />);
 
-    expect(screen.getByText("Sign in")).toBeInTheDocument();
-    expect(screen.getByText(/to view your route map/)).toBeInTheDocument();
+    expect(screen.getByText(/sign in from the account menu/)).toBeInTheDocument();
   });
 
   it("renders the map when authenticated with a viewport", async () => {

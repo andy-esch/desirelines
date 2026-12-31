@@ -300,7 +300,10 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Exchange authorization code for tokens
-	tokenResp, err := h.strava.ExchangeCode(r.Context(), code)
+	// Strava may replace the stored tokens during the exchange, so once it starts,
+	// a closed tab must not stop the new ones being saved.
+	base := context.WithoutCancel(r.Context())
+	tokenResp, err := h.strava.ExchangeCode(base, code)
 	if err != nil {
 		h.logger.Error("Failed to exchange authorization code", "error", err)
 		h.redirectError(w, r, "exchange_failed")
@@ -322,7 +325,7 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Timeout for Firestore/Firebase operations
-	ctx, cancel := context.WithTimeout(r.Context(), defaultExternalTimeout)
+	ctx, cancel := context.WithTimeout(base, defaultExternalTimeout)
 	defer cancel()
 
 	owner, err := h.resolveOwner(ctx, athleteID)
@@ -366,7 +369,11 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// profile is the only stored copy of the athlete's name and photo, and
 	// deauthorization deletes it. Don't copy them to the Firebase Auth user.
 	if writeErr := h.tokens.WriteAuthData(ctx, owner, tokenData, profile); writeErr != nil {
-		h.logger.Error("Failed to write auth data", "error", writeErr, "athlete_id", athleteID)
+		if errors.Is(writeErr, ErrSignInRetired) {
+			h.logger.Info("Saved Strava tokens but refused the retired sign-in", "uid", owner.UID)
+		} else {
+			h.logger.Error("Failed to write auth data", "error", writeErr, "athlete_id", athleteID)
+		}
 		h.redirectOwnershipError(w, r, writeErr)
 		return
 	}

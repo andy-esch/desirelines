@@ -78,6 +78,9 @@ VITE_FIREBASE_API_KEY=your-api-key
 VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
 VITE_FIREBASE_PROJECT_ID=your-project-id
 
+# Set to true only if that project's Firebase email provider is on
+VITE_EMAIL_SIGN_IN=false
+
 # Optional: Override API Gateway URL (defaults to http://localhost:8084/api)
 VITE_API_GATEWAY_URL=http://localhost:8084/api
 ```
@@ -135,7 +138,7 @@ suppresses anything.
 ### Testing Auth Flows
 
 - Use demo mode for UI development (no sign-in, client-side generated data)
-- Use Firebase Emulators for authenticated local testing — click "Connect with Strava" to sign in instantly (mock Strava adapter skips the real OAuth redirect)
+- Use Firebase Emulators for authenticated local testing — click "Sign in with Strava" in the account menu to sign in instantly (mock Strava adapter skips the real OAuth redirect)
 - The full auth middleware runs locally, verifying real Firebase JWTs against the emulator
 - For end-to-end OAuth testing against real Strava, use a tunnel (ngrok/cloudflared) or the deployed dev API
 

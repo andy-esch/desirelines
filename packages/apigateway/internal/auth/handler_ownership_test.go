@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,15 +11,21 @@ import (
 	"testing"
 
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
+	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
 )
 
 func ownershipCallback(t *testing.T, h *Handler) *httptest.ResponseRecorder {
+	t.Helper()
+	return ownershipCallbackIn(context.Background(), t, h)
+}
+
+func ownershipCallbackIn(ctx context.Context, t *testing.T, h *Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	state, err := generateState(h.stateSecret, testIntent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "/auth/callback?code=auth-code&state="+url.QueryEscape(state), nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth/callback?code=auth-code&state="+url.QueryEscape(state), nil)
 	addStateCookie(request, h, state)
 	w := httptest.NewRecorder()
 	h.HandleCallback(w, request)
@@ -100,6 +107,44 @@ func TestCallbackOwnershipFailuresDoNotMintFirebaseTokens(t *testing.T) {
 				t.Fatal("failed ownership resolution reached account storage/admission")
 			}
 		})
+	}
+}
+
+// closingStrava closes the browser tab during the exchange.
+type closingStrava struct {
+	*mockStravaOAuth
+	closeTab context.CancelFunc
+}
+
+func (s closingStrava) ExchangeCode(ctx context.Context, code string) (*StravaTokenResponse, error) {
+	s.closeTab()
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("exchange stopped: %w", err)
+	}
+	return s.mockStravaOAuth.ExchangeCode(ctx, code)
+}
+
+type contextTokenStore struct {
+	mockTokenStore
+	err     error
+	bounded bool
+}
+
+func (s *contextTokenStore) WriteAuthData(ctx context.Context, owner CredentialOwner, tokens *stravatoken.Data, profile *AthleteProfile) error {
+	s.err = ctx.Err()
+	_, s.bounded = ctx.Deadline()
+	return s.mockTokenStore.WriteAuthData(ctx, owner, tokens, profile)
+}
+
+func TestCallbackSavesTokensAfterTheTabCloses(t *testing.T) {
+	ctx, closeTab := context.WithCancel(context.Background())
+	defer closeTab()
+	tokens := &contextTokenStore{}
+	h := newTestHandler(t, ownershipStrava(), tokens, &mockAllowlist{allowed: true}, &mockFirebase{token: "test-token"})
+	h.strava = closingStrava{ownershipStrava(), closeTab}
+	ownershipCallbackIn(ctx, t, h)
+	if !tokens.called || tokens.err != nil || !tokens.bounded {
+		t.Fatalf("saved = %t, context error = %v, has deadline = %t", tokens.called, tokens.err, tokens.bounded)
 	}
 }
 

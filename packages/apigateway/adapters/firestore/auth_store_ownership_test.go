@@ -275,8 +275,54 @@ func TestAuthStoreRetryRevalidatesOrigin(t *testing.T) {
 			if begins.Load() != 2 {
 				t.Fatalf("SDK attempts = %d, want 2", begins.Load())
 			}
-			assertNoCredentials(t, base, owner.UID)
+			if change == "bridge retired" {
+				assertAccessToken(t, base, owner.UID, tokens.AccessToken)
+			} else {
+				assertNoCredentials(t, base, owner.UID)
+			}
 			assertNoCredentials(t, base, owner.Subject)
+		})
+	}
+}
+
+func assertAccessToken(t *testing.T, s *AuthStore, uid, want string) {
+	t.Helper()
+	doc, err := s.client.Doc("users/" + uid + "/private/strava_tokens").Get(context.Background())
+	if err != nil || doc.Data()["access_token"] != want {
+		t.Fatalf("stored credentials = %v, %v", doc, err)
+	}
+}
+
+func TestAuthStoreKeepsAMovedAccountsGrantCurrent(t *testing.T) {
+	for state, want := range map[string]error{"active": auth.ErrSignInRetired, "deleting": activityconnection.ErrAdmissionDenied} {
+		t.Run(state, func(t *testing.T) {
+			ctx := context.Background()
+			store := newTestAuthStore(t)
+			owner := seedOwner(t, store, "moved-owner", "123")
+			account := map[string]any{"state": state, "bridge_retired_at": time.Now(), "sign_in_email": "owner@example.test"}
+			if _, err := store.client.Doc("users/"+owner.UID).Set(ctx, account); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.client.Doc("users/"+owner.UID+"/private/strava_tokens").Set(ctx, map[string]any{"access_token": "old"}); err != nil {
+				t.Fatal(err)
+			}
+			connections := activityconnection.Store{Client: store.client}
+			before, err := connections.ResolveConnection(ctx, owner.Subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tokens, profile := grant(t, owner.Subject)
+			if writeErr := store.WriteAuthData(ctx, credentialOwner(&owner), tokens, profile); !errors.Is(writeErr, want) {
+				t.Fatalf("write error = %v, want %v", writeErr, want)
+			}
+			if state == "active" {
+				assertAccessToken(t, store, owner.UID, tokens.AccessToken)
+			} else {
+				assertAccessToken(t, store, owner.UID, "old")
+			}
+			if after, resolveErr := connections.ResolveConnection(ctx, owner.Subject); resolveErr != nil || after.Generation != before.Generation {
+				t.Fatalf("connection changed: %+v, %v", after, resolveErr)
+			}
 		})
 	}
 }

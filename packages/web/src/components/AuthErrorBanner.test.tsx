@@ -34,9 +34,13 @@ async function seedFailedQuery(
     .catch(() => {});
 }
 
-function renderBanner(queryClient: QueryClient, user: User | null = SIGNED_IN_USER) {
+function renderBanner(
+  queryClient: QueryClient,
+  user: User | null = SIGNED_IN_USER,
+  signOut: () => Promise<void> = async () => {}
+) {
   return render(
-    <TestAuthProvider user={user}>
+    <TestAuthProvider user={user} signOut={signOut}>
       <QueryClientProvider client={queryClient}>
         <AuthErrorBanner />
       </QueryClientProvider>
@@ -110,19 +114,22 @@ describe("AuthErrorBanner", () => {
     expect(screen.getByRole("button", { name: "Reload page" })).toBeInTheDocument();
   });
 
-  it("shows access-denied copy without a reload CTA when a query fails with 403", async () => {
+  it("offers sign out, not a reload, when a query fails with 403", async () => {
     const queryClient = createTestClient();
     await seedFailedQuery(queryClient, ["activities"], createAuthError(403));
 
-    renderBanner(queryClient);
+    const signOut = vi.fn(async () => {});
+    renderBanner(queryClient, SIGNED_IN_USER, signOut);
 
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(
-      "Access denied. Your account is not authorized to load this data."
+      "This sign-in no longer has access. Sign out, then sign in again."
     );
     expect(alert).not.toHaveTextContent("session has expired");
     expect(screen.queryByRole("button", { name: "Reload page" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(signOut).toHaveBeenCalledOnce();
   });
 
   it("stays dismissed across unrelated query cache events and re-appears on a newer auth failure", async () => {
