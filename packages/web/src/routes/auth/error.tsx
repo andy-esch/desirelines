@@ -24,14 +24,17 @@ function AuthError() {
   const { signIn } = useAuth();
   const noticeId = useId();
 
+  const moved = errorCode === "sign_in_moved";
   const message = ERROR_MESSAGES[errorCode ?? ""] ?? "An unknown error occurred. Please try again.";
 
   return (
     <div className="flex items-center justify-center grow">
       <Panel className="max-w-md text-center" bodyClassName="p-8">
-        <h1 className="text-xl font-semibold text-body-text mb-4">Sign-In Error</h1>
+        <h1 className="text-xl font-semibold text-body-text mb-4">
+          {moved ? "Sign In With Email" : "Sign-In Error"}
+        </h1>
         <p className="text-muted-text mb-6">{message}</p>
-        {errorCode === "sign_in_moved" ? (
+        {moved ? (
           <Link to="/auth/email" className={buttonVariants({ size: "sm" })}>
             Sign in with email
           </Link>

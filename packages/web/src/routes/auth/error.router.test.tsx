@@ -25,6 +25,7 @@ function open(error: string) {
 it("sends a moved account to email sign-in instead of back to Strava", async () => {
   open("sign_in_moved");
   const link = await screen.findByRole("link", { name: "Sign in with email" });
+  expect(screen.queryByText("Sign-In Error")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();
   expect(screen.queryByText(/revoking access/i)).not.toBeInTheDocument();
   await userEvent.click(link);
