@@ -41,10 +41,12 @@ repos:
 
 # Secret scanning (Renovate keeps this version in step with `just secrets-check`)
 - repo: https://github.com/betterleaks/betterleaks
-  rev: v1.10.1
+  rev: v2.0.3
   hooks:
   - id: betterleaks
-    args: [--config, .betterleaks.toml, --legacy-print] # prints the fingerprint
+    # Detection only, as in `just secrets-check`: --validate or --analyze would send
+    # each finding to its provider.
+    args: [--config, .betterleaks.toml, --ignore-file, .betterleaksignore, --validate=false, --analyze=false]
 
 # Terraform validation and formatting
 - repo: https://github.com/antonbabenko/pre-commit-terraform
