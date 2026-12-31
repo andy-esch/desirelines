@@ -6,6 +6,7 @@ import {
   minutesToHours,
   type DistanceUnit,
 } from "./units";
+import { toUtcDateString } from "./dateUtils";
 import { getDaysInYear } from "./yearContext";
 
 export type DistanceTimeseries = DistanceEntry[];
@@ -98,23 +99,11 @@ export function toStoredGoals<T extends { id: string; value: number }>(
 }
 
 /**
- * Format a UTC-anchored Date as its UTC calendar day, YYYY-MM-DD.
- *
- * The chart pipeline's day strings are UTC: series dates parse as UTC midnight and
- * the chart hooks build `maxDate` with `Date.UTC(...)` or `new Date("YYYY-MM-DD")`.
- * Formatting such a Date with `toLocalDateString` returns the previous day west of
- * UTC, which used to drop the final point from every pacing line.
- */
-function utcDateString(date: Date): string {
-  return date.toISOString().split("T")[0] ?? "";
-}
-
-/**
  * Create a UTC date for a specific day of the year and return as YYYY-MM-DD string
  * Uses UTC throughout to avoid timezone-related off-by-one errors
  */
 function dayOfYearToDateString(year: number, dayOfYear: number): string {
-  return utcDateString(new Date(Date.UTC(year, 0, dayOfYear)));
+  return toUtcDateString(new Date(Date.UTC(year, 0, dayOfYear)));
 }
 
 /**
@@ -207,7 +196,7 @@ export function calculateDesireLine(
   const daysInYear = getDaysInYear(year);
   const line: DistanceTimeseries = [];
 
-  const maxDateStr = utcDateString(maxDate);
+  const maxDateStr = toUtcDateString(maxDate);
 
   for (let dayOfYear = 1; dayOfYear <= daysInYear; dayOfYear++) {
     const dateStr = dayOfYearToDateString(year, dayOfYear);
@@ -400,7 +389,7 @@ export function calculateActualPacing(
   maxDate: Date
 ): PacingTimeseries {
   const pacing: PacingTimeseries = [];
-  const maxDateStr = utcDateString(maxDate);
+  const maxDateStr = toUtcDateString(maxDate);
 
   for (let i = 0; i < distanceTraveled.length; i++) {
     const entry = distanceTraveled[i];
@@ -440,7 +429,7 @@ export function calculateDynamicPacingGoal(
 ): PacingTimeseries {
   const daysInYear = getDaysInYear(year);
   const pacing: PacingTimeseries = [];
-  const maxDateStr = utcDateString(maxDate);
+  const maxDateStr = toUtcDateString(maxDate);
 
   for (let i = 0; i < distanceTraveled.length; i++) {
     const entry = distanceTraveled[i];

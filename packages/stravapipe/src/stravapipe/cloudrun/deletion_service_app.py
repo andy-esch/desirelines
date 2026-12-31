@@ -610,7 +610,15 @@ async def handle_deauth_event(request: Request) -> UserDeletionResponse:
                         event_data.get("event_time", 0),
                     )
             if not authorized:
-                logger.info("No matching ownership record for deauthorization")
+                # A redelivery after a finished cleanup lands here, but so would a
+                # wrongly captured generation, which leaves data in place. Count it
+                # so the two can be told apart from "nothing happened".
+                if request.app.state.deletion_counter:
+                    request.app.state.deletion_counter.add(1, {"result": "skipped"})
+                logger.info(
+                    "No matching ownership record for deauthorization of user %s",
+                    user_id,
+                )
                 return UserDeletionResponse(
                     status=ResponseStatus.SKIPPED,
                     correlation_id=correlation_id,

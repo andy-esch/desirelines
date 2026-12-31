@@ -363,6 +363,9 @@ class TestDeauthEndpoint:
     def test_ownership_check_precedes_all_writes(
         self, client, mock_services, caplog, version, status, whole_second
     ):
+        from stravapipe.cloudrun.deletion_service_app import app
+
+        app.state.deletion_counter = MagicMock()
         if status == 409:
             mock_services["verify_owner"].side_effect = ConnectionConflictError(
                 "remapped"
@@ -383,8 +386,12 @@ class TestDeauthEndpoint:
         if status == 409:
             assert response.json()["detail"] == "Deauthorization ownership conflict"
             assert "Deauthorization ownership conflict (remapped)" in caplog.messages
+            app.state.deletion_counter.add.assert_not_called()
         else:
             assert response.json()["status"] == "skipped"
+            app.state.deletion_counter.add.assert_called_once_with(
+                1, {"result": "skipped"}
+            )
         mock_services["verify_owner"].assert_called_once_with(
             mock_services["firestore_client"],
             "app-user",
