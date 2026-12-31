@@ -105,6 +105,14 @@ checks staged changes the same way. When either one finds something:
 - **Not a secret:** use an obviously fake value, or add the fingerprint to
   `.betterleaksignore` with the reason.
 
+A fingerprint is the SHA-256 of the finding's exact value, so one entry covers
+that value in every file and commit. The scan output is redacted and doesn't show
+fingerprints: copy the value from the file and line it reports, run
+`just secrets-fingerprint`, paste it at the prompt, and add the printed line to
+`.betterleaksignore` under a comment saying why. Both scans only detect: they
+never pass `--validate` or `--analyze`, which would send each finding to its
+provider.
+
 ### 2. Python
 
 Tests, lints, and type-checks Python code using Pants.

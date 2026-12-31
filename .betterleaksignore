@@ -1,21 +1,27 @@
 # Reviewed findings. When to add one: "Secret scanning" in docs/guides/ci.md.
+#
+# Each entry is the SHA-256 of a finding's exact value (betterleaks v2), so it
+# covers that value in every file and commit where it appears.
 
 # Firebase web API key: a public identifier, not a secret. Since replaced with a
 # placeholder.
-d68abdfd233c684183bed3205e2cebf9ee36416b:packages/web/.env.development:gcp-api-key:15
+6dbda3512f0ddbeff0c95670b4e65d04c485b5c1694b02bc2b73d6f3a4ce5f8c
 
-# Strava embed token for one activity, in a test fixture. Since replaced with a fake.
-e125a60e85aea9e129826cb0a528928cf94bd5ce:packages/stravapipe/tests/fixtures/activity_1.json:generic-api-key:182
-37b25fa1468da03549d1ef4388f40196a806c7f7:packages/stravabqsync/tests/fixtures/activity_1.json:generic-api-key:182
+# Strava embed token for one activity, in test fixtures. Since replaced with a fake.
+8c9259f0192a8cb6f53fac5726ebe5342a9ab068eb55ae7272aa08402e8db188
 
-# Passwords for local and CI test databases, and a dummy value in a test.
-b7f65a76a16be0eb669e9303f329c2e98eb0270b:docker-compose.yml:generic-password:131
-b7f65a76a16be0eb669e9303f329c2e98eb0270b:docker-compose.yml:generic-password:152
-2442e512a37234072cde70f72eba9d4899f21020:docker-compose.yml:generic-password:232
-36fe59f64e113bde238ffe73167eac6162516781:.github/workflows/ci.yml:generic-password:540
-946b09785f591d474838695502c329557e4fec13:packages/apigateway/adapters/postgres/pool_test.go:generic-password:209
+# Passwords for local and CI test databases (docker-compose.yml, ci.yml), and a dummy
+# value in pool_test.go.
+613d4d7ad51ff2d21222ab1f4d2e99b967d71bd18aa3604148851a717673a53b
+1465aefb768ae34425641f0737966d59b2c5b85284e511f89fa0e441c89eebd8
+4bd8e7dc964c436995cd4ff4a55cc33ca66b4e2b300c4d21260a5dc8b0801ca7
 
-# Made-up passwords in connect.sh tests: a stub connection string and a throwaway role.
-# No commit SHA, so these still match after a rebase.
-scripts/database/test_connect.py:generic-credential-uri:20
-packages/stravapipe/tests/integration/test_activity_logins.py:generic-password:87
+# Made-up password for a throwaway role in test_activity_logins.py.
+72a8c09115e2667a1b37ec22ccfc94e9c93d2e8637d5676c9dce1cc60e2a679c
+
+# Pants cache names (gha-cache-key) in earlier versions of deploy.yml, not keys.
+1197e7ac96ec96ea270afebd6b43406e3239a9d122e8deb25d404859d7d572c1
+77c596753709093a55a31b97244defa9c44200e58bae8b83d72c1111a7208f66
+d370d5d05a84df464709d5ab7203bfe1bc96d17eedd25cd0b527b57756a8204f
+8a812408916dc9b9fc634271d5020f55d169faeab5a01f142bc8e520dcf45d08
+3fcdd256d1b3fb296c80df61ef1c5560a88eb3e7716f3adfa461320844cfa256

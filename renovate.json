@@ -122,16 +122,6 @@
       "matchManagers": ["npm"],
       "matchDepTypes": ["overrides"],
       "rangeStrategy": "bump"
-    },
-    {
-      "description": "Open a PR for betterleaks v2 once a stable release is out, instead of waiting on the Dependency Dashboard. Its checks fail until the changes in the note are made, because Go rejects v2 under the v1 module path. Must stay after the major-version rule to win under last-rule-wins.",
-      "matchDepNames": ["betterleaks/betterleaks"],
-      "matchUpdateTypes": ["major"],
-      "dependencyDashboardApproval": false,
-      "prPriority": 1,
-      "prBodyNotes": [
-        "**betterleaks v2 needs manual changes on this branch** ([migration guide](https://github.com/betterleaks/betterleaks/blob/main/docs/v2_migration.md)):\n\n- `justfiles/scripts.just`: add `/v2` to the module path and replace the removed flags. Do not use `-v`: in v2 it sends found secrets to their providers.\n- `.pre-commit-config.yaml`: remove `--legacy-print`.\n- `.betterleaks.toml`: copy the whole built-in rule, because v2 no longer merges overrides, and rename the `filter.*` helpers.\n- `.betterleaksignore`: regenerate each entry from the secret's value.\n- `renovate.json`: add `/v2` to the betterleaks `matchStrings`."
-      ]
     }
   ],
   "customManagers": [
@@ -164,10 +154,10 @@
     },
     {
       "customType": "regex",
-      "description": "Track betterleaks in the just recipe and the pre-commit hook together, so both scan with the same rules. The betterleaks packageRule above covers v2.",
+      "description": "Track betterleaks in the just recipes and the pre-commit hook together, so all of them scan with the same rules. On a bump, compare the generic-credential-uri copy in .betterleaks.toml with the new built-in rule: v2 replaces an inherited rule outright, so the copy doesn't pick up upstream changes.",
       "managerFilePatterns": ["/^justfiles/scripts\\.just$/", "/^\\.pre-commit-config\\.yaml$/"],
       "matchStrings": [
-        "go run github\\.com/betterleaks/betterleaks@(?<currentValue>v[0-9.]+)",
+        "go run github\\.com/betterleaks/betterleaks/v2@(?<currentValue>v[0-9.]+)",
         "repo: https://github\\.com/betterleaks/betterleaks\\s+rev: (?<currentValue>v[0-9.]+)"
       ],
       "depNameTemplate": "betterleaks/betterleaks",

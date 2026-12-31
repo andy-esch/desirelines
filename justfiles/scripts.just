@@ -69,8 +69,15 @@ planning-refs-check:
 
 # Scan every commit on this branch for secrets. For what to do about a finding,
 # see "Secret scanning" in docs/guides/ci.md. Redacted because CI logs are public.
+# Detection only: --validate or --analyze would send each finding to its provider.
 secrets-check:
-    @go run github.com/betterleaks/betterleaks@v2.0.3 git --config .betterleaks.toml --log-opts=HEAD --redact --verbose --legacy-print --no-banner
+    @go run github.com/betterleaks/betterleaks/v2@v2.0.3 git --config .betterleaks.toml --ignore-file .betterleaksignore --revision=HEAD --validate=false --analyze=false --redact --no-banner
+
+# Print the .betterleaksignore entry for a reviewed finding: the SHA-256 of its exact
+# value. Type the value at the prompt (it isn't echoed), or pipe it in with no
+# trailing newline.
+secrets-fingerprint:
+    @go run github.com/betterleaks/betterleaks/v2@v2.0.3 fingerprint
 
 ci-typecheck:
     pants check scripts/ci::
