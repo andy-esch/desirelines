@@ -19,7 +19,7 @@ export default function Logo({ fontSize, fontWeight, letterSpacing }: LogoProps)
         fontSize: fontSize ?? "var(--wordmark-size)",
         fontWeight: fontWeight ?? "var(--wordmark-weight)",
         letterSpacing: letterSpacing ?? "var(--wordmark-tracking)",
-        textTransform: "var(--wordmark-case)" as React.CSSProperties["textTransform"],
+        textTransform: "var(--wordmark-case)",
         textShadow: "var(--wordmark-shadow)",
         userSelect: "none",
         lineHeight: 1,
