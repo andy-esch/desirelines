@@ -406,9 +406,9 @@ async def _handle_create(
     # Decode the polyline BEFORE opening the transaction. It is pure CPU and
     # dominates for long routes, so doing it inside the transaction held a Neon
     # connection open across work that needs no database at all — and pooled
-    # connections are the scarce resource on this path (see the open task on
-    # bounding writer concurrency). Only insert_route / tag_activity_regions
-    # actually need the transaction.
+    # connections are the scarce resource on this path: every concurrent request
+    # opens its own. Only insert_route / tag_activity_regions actually need the
+    # transaction.
     #
     # Cost of hoisting: on a redelivered CREATE that turns out to be
     # ALREADY_EXISTS or RESURRECTION_BLOCKED we decode a polyline we then throw
@@ -446,7 +446,7 @@ async def _handle_create(
         # slowest postgres-side step on warm Neon (the Neon cold-compute
         # signal lands here, not on session.acquire which is just TCP).
         # Recording on the same `postgres/operation.duration` histogram with
-        # a sub-operation label lets the SLO task alert on it independently.
+        # a sub-operation label lets an alert or SLO read it independently.
         with (
             _pg_span(tracer, "postgres.activities.insert", "INSERT", external_id),
             record_duration(metrics.latency, {"operation": "activities_insert"}),

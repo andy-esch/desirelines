@@ -15,7 +15,7 @@ const GitHubIcon = () => (
  * Origins page - explains the project philosophy and the meaning behind "desirelines"
  *
  * This is the basic static version. A more elaborate scrollytelling version
- * is planned for the future (see about-origins-page.md task).
+ * is planned for the future.
  */
 /** A section heading: the page's tracked label over a rule, as the design draws. */
 function OriginsHeading({ children, first = false }: { children: string; first?: boolean }) {

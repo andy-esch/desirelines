@@ -106,8 +106,7 @@ type Pool struct {
 // time. On Neon's free tier, every cold-start ping wakes a suspended compute
 // for the full 5-minute idle window; with min_instances=0 this would burn the
 // CU-hour budget. The hourly Cloud Scheduler /api/ready probe is the canary
-// that catches a broken connection string or unreachable DB. See the
-// optimize-database-compute-usage task for the full analysis.
+// that catches a broken connection string or unreachable DB.
 //
 // The tracer is used to emit `postgres.session.acquire` spans on every
 // pool checkout via pgxpool's AcquireTracer interface. Pass nil to disable
