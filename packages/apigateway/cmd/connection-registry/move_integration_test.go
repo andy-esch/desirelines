@@ -21,13 +21,13 @@ import (
 
 var (
 	errStopped = errors.New("stopped by the test")
-	approval   = accountmove.Approval{Email: movedEmail, Backup: "before-move", Paused: true}
 )
 
 // movingAccount is a movable account with settings and a real email login.
 type movingAccount struct {
 	*movableAccount
-	mover accountmove.Mover
+	mover    accountmove.Mover
+	approval accountmove.Approval
 }
 
 func newMovingAccount(t *testing.T) *movingAccount {
@@ -40,12 +40,13 @@ func newMovingAccount(t *testing.T) *movingAccount {
 	}
 	m.set(t, m.user(ownerUID).Collection("config").Doc("v1"), map[string]any{"userId": ownerUID, "schemaVersion": "1", "goal": int64(5000)})
 	m.mover.Checker = m.checker
+	m.approval = accountmove.Approval{Email: movedEmail, Backup: "before-move", Paused: true, PostgresTarget: m.manifest.PostgresTarget}
 	return m
 }
 
 func (m *movingAccount) move(t *testing.T) (*accountmove.Record, error) {
 	t.Helper()
-	return m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: movedUID}, approval)
+	return m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: movedUID}, m.approval)
 }
 
 func (m *movingAccount) mustMove(t *testing.T) *accountmove.Record {
@@ -54,10 +55,25 @@ func (m *movingAccount) mustMove(t *testing.T) *accountmove.Record {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.Step != accountmove.StepLockedOut {
+	if record.Step != accountmove.StepRowsMoved {
 		t.Fatalf("step = %s", record.Step)
 	}
+	if old, moved := m.rows(t, ownerUID), m.rows(t, movedUID); old != 0 || moved != 3 {
+		t.Fatalf("rows = %d old, %d new", old, moved)
+	}
 	return record
+}
+
+// rows counts everything in PostgreSQL that belongs to one login.
+func (m *movingAccount) rows(t *testing.T, uid string) int {
+	t.Helper()
+	var count int
+	if err := m.pg.QueryRow(m.ctx, `SELECT (SELECT count(*) FROM desirelines.activities WHERE user_id=$1)
+ + (SELECT count(*) FROM desirelines.activity_deletion_fences WHERE user_id=$1)
+ + (SELECT count(*) FROM desirelines.activity_connection_generations WHERE user_id=$1)`, uid).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
 }
 
 // during runs f once, right after the move reaches a step.
@@ -164,7 +180,7 @@ func TestMoveSwitchesTheAccountAndLocksTheOldLogin(t *testing.T) {
 	if got := m.generation(t); got != generation || record.Generation != generation {
 		t.Errorf("generation = %s, was %s", got, generation)
 	}
-	if record.Activities != 1 || record.DeletionFences != 1 || record.Backup != approval.Backup {
+	if record.Activities != 1 || record.DeletionFences != 1 || record.Backup != m.approval.Backup || record.PostgresTarget != m.approval.PostgresTarget {
 		t.Errorf("record = %+v", record)
 	}
 
@@ -192,23 +208,19 @@ func TestMoveSwitchesTheAccountAndLocksTheOldLogin(t *testing.T) {
 	if got := m.documents(t, movedUID); !reflect.DeepEqual(got, after) {
 		t.Errorf("second run changed documents: %v", got)
 	}
-	m.requirePersistedOwnerUnchanged(t) // A later step moves PostgreSQL.
 }
 
-// With the remaining steps done by hand, the registry's own verifier accepts the move.
+// Once the old login is deleted, the registry's own verifier accepts the move.
 func TestMoveSatisfiesTheVerifier(t *testing.T) {
 	m := newMovingAccount(t)
 	m.mustMove(t)
-	m.exec(t, `UPDATE desirelines.activities SET user_id='`+movedUID+`';
- UPDATE desirelines.activity_deletion_fences SET user_id='`+movedUID+`';
- UPDATE desirelines.activity_connection_generations SET user_id='`+movedUID+`'`)
 	deleteAuthUser(m.ctx, t, m.auth, ownerUID)
 	m.manifest.UIDs, m.manifest.Moved = nil, map[string]string{movedUID: ownerUID}
 	m.mustRun(t, modeVerify, &m.manifest)
 }
 
 func TestMoveContinuesAfterAnInterruption(t *testing.T) {
-	for _, step := range []accountmove.Step{accountmove.StepRecorded, accountmove.StepSwitched, accountmove.StepLockedOut} {
+	for _, step := range []accountmove.Step{accountmove.StepRecorded, accountmove.StepSwitched, accountmove.StepLockedOut, accountmove.StepRowsMoved} {
 		t.Run(string(step), func(t *testing.T) {
 			m := newMovingAccount(t)
 			before := m.documents(t, ownerUID)
@@ -231,6 +243,146 @@ func TestMoveContinuesAfterAnInterruption(t *testing.T) {
 		}
 		m.mustMove(t)
 	})
+}
+
+// Losing the connection right after a commit leaves the rows moved and the step unsaved.
+// The new account may already have gained an activity.
+func TestMoveContinuesAfterAnUnrecordedCommit(t *testing.T) {
+	m := newMovingAccount(t)
+	m.stopAfter(t, accountmove.StepLockedOut)
+	m.exec(t, moveByHand+`; INSERT INTO desirelines.activities VALUES(7,'`+movedUID+`')`)
+	if record, err := m.move(t); err != nil || record.Step != accountmove.StepRowsMoved {
+		t.Fatalf("move = %+v, %v", record, err)
+	}
+	if old, moved := m.rows(t, ownerUID), m.rows(t, movedUID); old != 0 || moved != 4 {
+		t.Fatalf("rows = %d old, %d new", old, moved)
+	}
+}
+
+const moveByHand = `UPDATE desirelines.activities SET user_id='` + movedUID + `';
+ UPDATE desirelines.activity_deletion_fences SET user_id='` + movedUID + `';
+ UPDATE desirelines.activity_connection_generations SET user_id='` + movedUID + `'`
+
+// A finished step is checked again, because later steps build on it.
+func TestMoveChecksMovedRows(t *testing.T) {
+	for name, tc := range map[string]struct{ change, problem string }{
+		"moved back":   {"UPDATE desirelines.activities SET user_id='123'; UPDATE desirelines.activity_deletion_fences SET user_id='123'; UPDATE desirelines.activity_connection_generations SET user_id='123'", "still names the old UID"},
+		"old activity": {"INSERT INTO desirelines.activities VALUES(7,'123')", "rows under the old UID again"},
+		"not enforced": {"UPDATE desirelines.activity_connection_write_policy SET enforce_generation=FALSE", "isn't enforcing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMovingAccount(t)
+			m.mustMove(t)
+			m.exec(t, tc.change)
+			old := m.rows(t, ownerUID)
+			_, err := m.move(t)
+			requireErrorContains(t, err, tc.problem)
+			if m.rows(t, ownerUID) != old {
+				t.Error("a check changed rows")
+			}
+		})
+	}
+	t.Run("new activity", func(t *testing.T) { // Normal once deliveries resume.
+		m := newMovingAccount(t)
+		m.mustMove(t)
+		m.exec(t, "INSERT INTO desirelines.activities VALUES(7,'"+movedUID+"')")
+		if _, err := m.move(t); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A backup branch has the same rows, so moving those would look like success.
+func TestMoveRefusesAnUnconfirmedDatabase(t *testing.T) {
+	m := newMovingAccount(t)
+	live, backup := m.mover.PostgresURL, *m.postgresURL
+	backup.Host = "127.0.0.1:" + backup.Port()
+	before := m.documents(t, ownerUID)
+	m.mover.PostgresURL = backup.String()
+	_, err := m.move(t)
+	requireErrorContains(t, err, "isn't the one confirmed")
+	m.requireNotMoved(t, before)
+
+	m.mover.PostgresURL = live
+	m.stopAfter(t, accountmove.StepLockedOut)
+	// Confirming the backup part-way doesn't help either.
+	m.mover.PostgresURL = backup.String()
+	m.approval.PostgresTarget = "127.0.0.1:" + backup.Port() + "/" + backup.Path[1:]
+	_, err = m.move(t)
+	requireErrorContains(t, err, "another old login, backup or database")
+	m.requirePersistedOwnerUnchanged(t)
+}
+
+// PostgreSQL can't join the transaction that saves the step, so a replaced record must
+// stop the move before any row changes.
+func TestMoveRowsNeedsItsOwnRecord(t *testing.T) {
+	m := newMovingAccount(t)
+	m.stopAfter(t, accountmove.StepLockedOut)
+	m.mover.Operations = runningFunc(func() { m.update(t, m.db.Doc("uid_migrations/"+movedUID), "migration_id", "other") })
+	_, err := m.move(t)
+	requireErrorContains(t, err, "another run changed this move's record")
+	m.requirePersistedOwnerUnchanged(t)
+}
+
+type runningFunc func()
+
+func (runningFunc) Problems(context.Context, string) ([]string, error)  { return nil, nil }
+func (f runningFunc) Running(context.Context, string) ([]string, error) { f(); return nil, nil }
+
+// Messages that arrive after the switch name the new UID and wait for delivery.
+func TestMoveContinuesWithMessagesWaiting(t *testing.T) {
+	m := newMovingAccount(t)
+	m.during(accountmove.StepSwitched, func() error { m.mover.Operations = queued{}; return nil })
+	m.mustMove(t)
+}
+
+type queued struct{}
+
+func (queued) Problems(context.Context, string) ([]string, error) {
+	return []string{"a full queue"}, nil
+}
+func (queued) Running(context.Context, string) ([]string, error) { return nil, nil }
+
+func TestMoveRefusesUnexpectedRows(t *testing.T) {
+	const badConnection = "connection row isn't the one"
+	sql := func(statement string) func(*testing.T, *movingAccount) {
+		return func(t *testing.T, m *movingAccount) { t.Helper(); m.exec(t, statement) }
+	}
+	for name, tc := range map[string]struct {
+		change  func(*testing.T, *movingAccount)
+		problem string
+	}{
+		"late activity":      {sql("INSERT INTO desirelines.activities VALUES(7,'123')"), "has 2 activities and 1 deletion fences"},
+		"new activity":       {sql("INSERT INTO desirelines.activities VALUES(7,'" + movedUID + "')"), "already has rows for the new UID"},
+		"activity gone":      {sql("DELETE FROM desirelines.activities"), "has 0 activities and 1 deletion fences"},
+		"late fence":         {sql("INSERT INTO desirelines.activity_deletion_fences VALUES('strava','7','123','123')"), "has 1 activities and 2 deletion fences"},
+		"no connection":      {sql("DELETE FROM desirelines.activity_connection_generations"), badConnection},
+		"other owner":        {sql("UPDATE desirelines.activity_connection_generations SET user_id='other'"), badConnection},
+		"other generation":   {sql("UPDATE desirelines.activity_connection_generations SET generation='other'"), badConnection},
+		"other athlete":      {sql("UPDATE desirelines.activity_connection_generations SET external_owner_id='999'"), badConnection},
+		"other provider":     {sql("UPDATE desirelines.activity_connection_generations SET source='other'"), badConnection},
+		"another connection": {sql("INSERT INTO desirelines.activity_connection_generations VALUES('other','5','123','x')"), badConnection},
+		"not enforced":       {sql("UPDATE desirelines.activity_connection_write_policy SET enforce_generation=FALSE"), "isn't enforcing"},
+		"delivering":         {func(_ *testing.T, m *movingAccount) { m.mover.Operations = fakeOperations{"still delivering"} }, "still delivering"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMovingAccount(t)
+			var old, moved int
+			m.during(accountmove.StepLockedOut, func() error {
+				tc.change(t, m)
+				old, moved = m.rows(t, ownerUID), m.rows(t, movedUID)
+				return nil
+			})
+			_, err := m.move(t)
+			requireErrorContains(t, err, tc.problem)
+			if m.rows(t, ownerUID) != old || m.rows(t, movedUID) != moved {
+				t.Error("a refused step changed rows")
+			}
+			if step := m.read(t, m.db.Doc("uid_migrations/"+movedUID))["step"]; step != "locked_out" {
+				t.Errorf("step = %v", step)
+			}
+		})
+	}
 }
 
 // A move carries the settings as they are at the switch, not at the check.
@@ -297,6 +449,16 @@ func TestMoveRefusesAChangeBeforeTheSwitch(t *testing.T) {
 		}, "revoke it first"},
 		"new login disabled": {func(_ *testing.T, m *movingAccount) { m.login.Disabled = true }, "must be enabled"},
 		"new email changed":  {func(_ *testing.T, m *movingAccount) { m.login.Email = "other@example.test" }, "email address changed"},
+		"old login disabled": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			if _, err := m.auth.UpdateUser(m.ctx, ownerUID, (&firebaseauth.UserToUpdate{}).Disabled(true)); err != nil {
+				t.Fatal(err)
+			}
+		}, "already disabled"},
+		"activity deleted": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.exec(t, "DELETE FROM desirelines.activities")
+		}, "rows changed during the checks"},
 		"old admission removed": {func(t *testing.T, m *movingAccount) {
 			t.Helper()
 			m.delete(t, m.db.Collection("allowlist").Doc(ownerUID))
@@ -317,7 +479,9 @@ func TestMoveRefusesAChangeBeforeTheSwitch(t *testing.T) {
 			})
 			_, err := m.move(t)
 			requireErrorContains(t, err, tc.problem)
-			m.requireNotMoved(t, before)
+			if old := m.documents(t, ownerUID); !reflect.DeepEqual(old, before) {
+				t.Fatalf("old account changed: %v, was %v", old, before)
+			}
 		})
 	}
 }
@@ -413,31 +577,13 @@ func TestMoveStopsIfTheSwitchedAccountChanged(t *testing.T) {
 	}
 }
 
-func TestMoveNeedsApprovalAndReadiness(t *testing.T) {
+func TestMoveNeedsTheRightEmailAndReadiness(t *testing.T) {
 	m := newMovingAccount(t)
 	before := m.documents(t, ownerUID)
-	pair := accountmove.Pair{OldUID: ownerUID, NewUID: movedUID}
-	for name, tc := range map[string]struct {
-		pair     accountmove.Pair
-		approval accountmove.Approval
-		problem  string
-	}{
-		"no pair":      {accountmove.Pair{}, approval, "old UID"},
-		"no email":     {pair, accountmove.Approval{Backup: "b", Paused: true}, "a move needs"},
-		"blank backup": {pair, accountmove.Approval{Email: movedEmail, Backup: "  ", Paused: true}, "a move needs"},
-		"bad backup":   {pair, accountmove.Approval{Email: movedEmail, Backup: "a\nb", Paused: true}, "a move needs"},
-		"no backup":    {pair, accountmove.Approval{Email: movedEmail, Paused: true}, "a move needs"},
-		"not paused":   {pair, accountmove.Approval{Email: movedEmail, Backup: "b"}, "a move needs"},
-		"wrong email":  {pair, accountmove.Approval{Email: "other@example.test", Backup: "b", Paused: true}, "another email address"},
-	} {
-		_, err := m.mover.Move(m.ctx, tc.pair, tc.approval)
-		if err == nil {
-			t.Fatalf("%s: accepted", name)
-		}
-		requireErrorContains(t, err, tc.problem)
-	}
+	_, err := m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: movedUID}, accountmove.Approval{Email: "other@example.test", Backup: "b", Paused: true, PostgresTarget: m.approval.PostgresTarget})
+	requireErrorContains(t, err, "another email address")
 	m.mover.Operations = fakeOperations{"still delivering"}
-	_, err := m.move(t)
+	_, err = m.move(t)
 	requireErrorContains(t, err, "still delivering")
 	m.requireNotMoved(t, before)
 	if record := m.read(t, m.db.Doc("uid_migrations/"+movedUID)); record != nil {
@@ -448,16 +594,16 @@ func TestMoveNeedsApprovalAndReadiness(t *testing.T) {
 func TestMoveRefusesAChangedPairOrBackup(t *testing.T) {
 	m := newMovingAccount(t)
 	m.stopAfter(t, accountmove.StepSwitched)
-	_, err := m.mover.Move(m.ctx, accountmove.Pair{OldUID: "999", NewUID: movedUID}, approval)
-	requireErrorContains(t, err, "another old login or backup")
-	_, err = m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: movedUID}, accountmove.Approval{Email: movedEmail, Backup: "other", Paused: true})
-	requireErrorContains(t, err, "another old login or backup")
-	_, err = m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: "anotherNewUID"}, approval)
+	_, err := m.mover.Move(m.ctx, accountmove.Pair{OldUID: "999", NewUID: movedUID}, m.approval)
+	requireErrorContains(t, err, "another old login, backup or database")
+	_, err = m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: movedUID}, accountmove.Approval{Email: movedEmail, Backup: "other", Paused: true, PostgresTarget: m.approval.PostgresTarget})
+	requireErrorContains(t, err, "another old login, backup or database")
+	_, err = m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: "anotherNewUID"}, m.approval)
 	requireErrorContains(t, err, "another move is unfinished")
 	m.mustMove(t)
 	m.update(t, m.db.Doc("uid_migrations/"+movedUID), "new_uid", "other")
 	_, err = m.move(t)
-	requireErrorContains(t, err, "another old login or backup")
+	requireErrorContains(t, err, "another old login, backup or database")
 }
 
 // An athlete who disconnects after the switch loses their Strava tokens at once. The
@@ -483,6 +629,7 @@ func TestMoveRechecksBeforeRecording(t *testing.T) {
 type operationsFunc func()
 
 func (f operationsFunc) Problems(context.Context, string) ([]string, error) { f(); return nil, nil }
+func (f operationsFunc) Running(context.Context, string) ([]string, error)  { return nil, nil }
 
 // A finished step is checked again, because later steps build on it.
 func TestMoveChecksAFinishedLockOut(t *testing.T) {
@@ -505,10 +652,11 @@ func TestMoveChecksAFinishedLockOut(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMovingAccount(t)
-			m.mustMove(t)
+			m.stopAfter(t, accountmove.StepLockedOut)
 			tc.change(t, m)
 			_, err := m.move(t)
 			requireErrorContains(t, err, tc.problem)
+			m.requirePersistedOwnerUnchanged(t)
 		})
 	}
 }

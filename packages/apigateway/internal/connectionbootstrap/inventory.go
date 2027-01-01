@@ -35,16 +35,11 @@ func (i *Inventory) issue(uid, reason string, blocking bool) {
 // ownership. Token payloads are never read. Profiles can report a mismatch only.
 func Scan(ctx context.Context, auth *firebaseauth.Client, db *firestore.Client, postgresURL, project, database string) (Inventory, error) {
 	out := Inventory{Project: project, Database: database, Candidates: []string{}, Issues: []Issue{}}
-	config, configErr := pgx.ParseConfig(postgresURL)
-	if configErr != nil {
-		return out, inventoryError("parse Postgres target", configErr)
+	target, targetErr := PostgresTarget(postgresURL)
+	if targetErr != nil {
+		return out, targetErr
 	}
-	for _, fallback := range config.Fallbacks {
-		if fallback.Host != config.Host || fallback.Port != config.Port {
-			return out, errors.New("inventory requires one Postgres host/port; multi-host failover is not supported")
-		}
-	}
-	out.PostgresTarget = fmt.Sprintf("%s:%d/%s", config.Host, config.Port, config.Database)
+	out.PostgresTarget = target
 	users, userErr := readUsers(ctx, auth)
 	if userErr != nil {
 		return out, userErr
@@ -226,7 +221,7 @@ func (i *Inventory) checkPersistedOwners(ctx context.Context, postgresURL string
 			slog.Warn("close read-only inventory", "error", rollbackErr)
 		}
 	}()
-	if visibilityErr := checkOwnerVisibility(ctx, tx); visibilityErr != nil {
+	if visibilityErr := CheckOwnerVisibility(ctx, tx); visibilityErr != nil {
 		return visibilityErr
 	}
 	if generationErr := i.readGenerations(ctx, tx); generationErr != nil {
@@ -287,7 +282,9 @@ func (i *Inventory) countMovedActivities(ctx context.Context, tx pgx.Tx) error {
 	}
 	return nil
 }
-func checkOwnerVisibility(ctx context.Context, tx pgx.Tx) error {
+
+// CheckOwnerVisibility fails if row-level security could hide rows from this login.
+func CheckOwnerVisibility(ctx context.Context, tx pgx.Tx) error {
 	var visible bool
 	queryErr := tx.QueryRow(ctx, `SELECT bool_and(NOT c.relrowsecurity OR r.rolsuper OR r.rolbypassrls OR (NOT c.relforcerowsecurity AND pg_has_role(c.relowner, 'USAGE'))) FROM pg_class c CROSS JOIN pg_roles r WHERE c.oid IN ('desirelines.activities'::regclass, 'desirelines.activity_external_ids'::regclass, 'desirelines.activity_deletion_fences'::regclass, 'desirelines.activity_connection_generations'::regclass) AND r.rolname=current_user`).Scan(&visible)
 	if queryErr != nil {
@@ -323,4 +320,24 @@ func (i *Inventory) checkRegistry(ctx context.Context, db *firestore.Client, use
 			i.issue(resolved.UID, "PostgreSQL connection generation is missing or differs from the registry", true)
 		}
 	}
+}
+
+// PostgresTarget names the one database in an address, without its login.
+func PostgresTarget(postgresURL string) (string, error) {
+	config, err := pgx.ParseConfig(postgresURL)
+	if err != nil {
+		return "", inventoryError("parse Postgres target", err)
+	}
+	for _, fallback := range config.Fallbacks {
+		if fallback.Host != config.Host || fallback.Port != config.Port {
+			return "", errors.New("inventory requires one Postgres host/port; multi-host failover is not supported")
+		}
+	}
+	// These can send the connection elsewhere, such as to another Neon branch.
+	for _, name := range []string{"options", "hostaddr"} {
+		if config.RuntimeParams[name] != "" {
+			return "", fmt.Errorf("the Postgres address must not set %s", name)
+		}
+	}
+	return fmt.Sprintf("%s:%d/%s", strings.ToLower(config.Host), config.Port, config.Database), nil
 }

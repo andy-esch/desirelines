@@ -11,8 +11,10 @@ import (
 
 	"cloud.google.com/go/firestore"
 	firebaseauth "firebase.google.com/go/v4/auth"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/connectionbootstrap"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -25,6 +27,7 @@ const (
 	StepRecorded  Step = "recorded"   // Nothing has moved.
 	StepSwitched  Step = "switched"   // Firestore belongs to the new login.
 	StepLockedOut Step = "locked_out" // The old login can't be used.
+	StepRowsMoved Step = "rows_moved" // PostgreSQL belongs to the new login.
 )
 
 // Record tracks an unfinished move at uid_migrations/{new UID}, so that running the
@@ -35,6 +38,7 @@ type Record struct {
 	NewUID         string    `firestore:"new_uid" json:"new_uid"`
 	Generation     string    `firestore:"generation" json:"generation"`
 	Backup         string    `firestore:"backup" json:"backup"`
+	PostgresTarget string    `firestore:"postgres_target" json:"postgres_target"`
 	Activities     int64     `firestore:"activities" json:"activities"`
 	DeletionFences int64     `firestore:"deletion_fences" json:"deletion_fences"`
 	Step           Step      `firestore:"step" json:"step"`
@@ -48,6 +52,9 @@ type Approval struct {
 	Email string
 	// Backup names the PostgreSQL backup branch.
 	Backup string
+	// PostgresTarget is the live database's address, as move-check prints it. The backup
+	// holds the same rows, so nothing else would catch its address.
+	PostgresTarget string
 	// Paused confirms that deploys are paused and deliveries have been held for ten
 	// minutes. Nothing here can see either.
 	Paused bool
@@ -74,14 +81,8 @@ type Mover struct {
 // Move starts a move or continues an unfinished one. Every step can run again, and
 // none can be undone.
 func (m *Mover) Move(ctx context.Context, pair Pair, approval Approval) (*Record, error) {
-	if err := pair.Validate(); err != nil {
+	if err := m.validate(pair, approval); err != nil {
 		return nil, err
-	}
-	if err := m.validateException(); err != nil {
-		return nil, err
-	}
-	if approval.Email == "" || !backupName.MatchString(approval.Backup) || !approval.Paused {
-		return nil, errors.New("a move needs the new login's email, a named backup and confirmation that deploys are paused and deliveries held")
 	}
 	record, err := m.load(ctx, pair, approval)
 	if err != nil {
@@ -97,9 +98,37 @@ func (m *Mover) Move(ctx context.Context, pair Pair, approval Approval) (*Record
 		return record, checkErr
 	}
 	if record.Step == StepSwitched {
-		return record, m.lockOut(ctx, record)
+		if lockErr := m.lockOut(ctx, record); lockErr != nil {
+			return record, lockErr
+		}
+	} else if loginErr := m.checkOldLogin(ctx, record.OldUID, true); loginErr != nil {
+		return record, loginErr
 	}
-	return record, m.checkOldLogin(ctx, record.OldUID, true)
+	if record.Step == StepLockedOut {
+		return record, m.movePostgres(ctx, record)
+	}
+	return record, m.checkMovedRows(ctx, record)
+}
+
+// validate reads and changes nothing.
+func (m *Mover) validate(pair Pair, approval Approval) error {
+	if err := pair.Validate(); err != nil {
+		return err
+	}
+	if err := m.validateException(); err != nil {
+		return err
+	}
+	if approval.Email == "" || !backupName.MatchString(approval.Backup) || !approval.Paused {
+		return errors.New("a move needs the new login's email, a named backup and confirmation that deploys are paused and deliveries held")
+	}
+	target, err := connectionbootstrap.PostgresTarget(m.PostgresURL)
+	if err != nil {
+		return fmt.Errorf("read PostgreSQL address: %w", err)
+	}
+	if target != approval.PostgresTarget {
+		return blocked("the PostgreSQL address isn't the one confirmed")
+	}
+	return nil
 }
 
 var backupName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
@@ -121,11 +150,11 @@ func (m *Mover) load(ctx context.Context, pair Pair, approval Approval) (*Record
 	if err = doc.DataTo(&record); err != nil {
 		return nil, fmt.Errorf("decode move record: %w", err)
 	}
-	if record.OldUID != pair.OldUID || record.NewUID != pair.NewUID || record.Backup != approval.Backup {
-		return nil, blocked("this move was recorded with another old login or backup")
+	if record.OldUID != pair.OldUID || record.NewUID != pair.NewUID || record.Backup != approval.Backup || record.PostgresTarget != approval.PostgresTarget {
+		return nil, blocked("this move was recorded with another old login, backup or database")
 	}
 	switch record.Step {
-	case StepRecorded, StepSwitched, StepLockedOut:
+	case StepRecorded, StepSwitched, StepLockedOut, StepRowsMoved:
 		return &record, nil
 	default:
 		return nil, fmt.Errorf("unknown move step %q", record.Step)
@@ -147,7 +176,7 @@ func (m *Mover) start(ctx context.Context, pair Pair, approval Approval) (*Recor
 	now := time.Now().UTC().Truncate(time.Microsecond) // Firestore's precision.
 	record := &Record{
 		MigrationID: "owner-move-" + now.Format("20060102-") + rand.Text(), OldUID: pair.OldUID, NewUID: pair.NewUID,
-		Generation: report.Generation, Backup: approval.Backup,
+		Generation: report.Generation, Backup: approval.Backup, PostgresTarget: approval.PostgresTarget,
 		Activities: report.Rows.Activities, DeletionFences: report.Rows.DeletionFences,
 		Step: StepRecorded, StartedAt: now, UpdatedAt: now,
 	}
@@ -178,6 +207,17 @@ func (m *Mover) start(ctx context.Context, pair Pair, approval Approval) (*Recor
 	}
 	if loginErr := m.checkOldLogin(ctx, pair.OldUID, false); loginErr != nil {
 		return record, loginErr
+	}
+	// The switch can't be undone, so don't start it with counts that no longer match.
+	latest := Report{Pair: pair, Generation: record.Generation}
+	if rowsErr := m.checkPostgres(ctx, &latest); rowsErr != nil {
+		return record, rowsErr
+	}
+	if latest.Rows != report.Rows {
+		latest.problem("PostgreSQL's rows changed during the checks")
+	}
+	if len(latest.Problems) > 0 {
+		return record, blocked(latest.Problems...)
 	}
 	return record, m.switchFirestore(ctx, record, &report)
 }
@@ -272,6 +312,10 @@ func (m *Mover) switchFirestore(ctx context.Context, record *Record, report *Rep
 // requireStep stops a run whose record another run has replaced or advanced.
 func (m *Mover) requireStep(tx *firestore.Transaction, record *Record) error {
 	saved, err := tx.Get(m.recordRef(record.NewUID))
+	return sameStep(saved, err, record)
+}
+
+func sameStep(saved *firestore.DocumentSnapshot, err error, record *Record) error {
 	if err != nil {
 		return fmt.Errorf("read move record: %w", err)
 	}
@@ -346,18 +390,45 @@ func (m *Mover) lockOut(ctx context.Context, record *Record) error {
 	if err := m.Auth.RevokeRefreshTokens(ctx, record.OldUID); err != nil {
 		return fmt.Errorf("end old login's sessions: %w", err)
 	}
-	locked := *record
-	locked.Step, locked.UpdatedAt = StepLockedOut, time.Now().UTC().Truncate(time.Microsecond)
+	return m.finish(ctx, record, StepLockedOut)
+}
+
+// movePostgres needs deliveries to stay held, but their queues may fill. Messages sent
+// since the switch already name the new UID.
+func (m *Mover) movePostgres(ctx context.Context, record *Record) error {
+	problems, err := m.Operations.Running(ctx, record.OldUID)
+	if err != nil {
+		return fmt.Errorf("check operations: %w", err)
+	}
+	if len(problems) > 0 {
+		return blocked(problems...)
+	}
+	// PostgreSQL can't join the Firestore transaction that saves the step.
+	saved, err := m.recordRef(record.NewUID).Get(ctx)
+	if stepErr := sameStep(saved, err, record); stepErr != nil {
+		return stepErr
+	}
+	err = m.inPostgres(ctx, &pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error { return moveRows(ctx, tx, record) })
+	if err != nil {
+		return fmt.Errorf("move PostgreSQL rows: %w", err)
+	}
+	return m.finish(ctx, record, StepRowsMoved)
+}
+
+// finish saves a step that is already done.
+func (m *Mover) finish(ctx context.Context, record *Record, step Step) error {
+	done := *record
+	done.Step, done.UpdatedAt = step, time.Now().UTC().Truncate(time.Microsecond)
 	err := m.Firestore.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		if err := m.requireStep(tx, record); err != nil {
 			return err
 		}
-		return tx.Set(m.recordRef(record.NewUID), &locked)
+		return tx.Set(m.recordRef(record.NewUID), &done)
 	})
 	if err != nil {
-		return fmt.Errorf("record the lock-out: %w", err)
+		return fmt.Errorf("record step %s: %w", step, err)
 	}
-	*record = locked
+	*record = done
 	return m.progress(record)
 }
 

@@ -3,11 +3,15 @@
 package accountmove
 
 import (
+	"context"
+	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // TestReadPostgresOnTheRealSchema needs a database with every migration applied.
@@ -62,5 +66,103 @@ func TestReadPostgresOnTheRealSchema(t *testing.T) {
 				t.Fatalf("problems = %q, want %q", report.Problems, tc.want)
 			}
 		})
+	}
+}
+
+// TestMoveRowsOnTheRealSchema rolls back everything it writes.
+func TestMoveRowsOnTheRealSchema(t *testing.T) {
+	url := os.Getenv("POSTGRES_CONNECTION_STRING")
+	if url == "" {
+		t.Skip("POSTGRES_CONNECTION_STRING not set")
+	}
+	connect := func() *pgx.Conn {
+		conn, err := pgx.Connect(t.Context(), url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	const athlete, generation = "900000123", "2026-01-02T03:04:05.000006Z"
+	tx, err := connect().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	exec := func(statement string, args ...any) error {
+		_, execErr := tx.Exec(t.Context(), statement, args...)
+		return execErr
+	}
+	for _, statement := range []string{
+		"UPDATE desirelines.activity_connection_write_policy SET enforce_generation = TRUE",
+		"INSERT INTO desirelines.activity_connection_generations(source, external_owner_id, user_id, generation) VALUES ('strava', '" + athlete + "', '" + athlete + "', '" + generation + "')",
+		"INSERT INTO desirelines.activity_deletion_fences(source, external_id, user_id, external_owner_id, deletion_event_time) VALUES ('strava', '900000009', '" + athlete + "', '" + athlete + "', 1767312000)",
+		`INSERT INTO desirelines.activities(id, user_id, source, type, sport, start_date_local, year, distance, moving_time, elapsed_time)
+ OVERRIDING SYSTEM VALUE VALUES (900000001, '` + athlete + `', 'strava', 'Run', 'running', '2026-01-02', 2026, 1, 1, 1), (900000002, 'bystander', 'strava', 'Run', 'running', '2026-01-02', 2026, 1, 1, 1)`,
+		"INSERT INTO desirelines.activity_external_ids(source, external_id, activity_id, external_owner_id) VALUES ('strava', '900000001', 900000001, '" + athlete + "')",
+		// Like the admin login, this one is bound by row-level security but owns the tables.
+		"CREATE ROLE move_rows_admin IN ROLE desirelines_ddl_grp; CREATE ROLE move_rows_service",
+		"SET LOCAL ROLE move_rows_admin",
+	} {
+		if err = exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+
+	// A writer that is still saving an activity holds the same lock.
+	writer, err := connect().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = writer.Exec(t.Context(), "SELECT desirelines.lock_activity_connection('strava', $1, FALSE)", athlete); err != nil {
+		t.Fatal(err)
+	}
+	if err = exec("SAVEPOINT before"); err != nil {
+		t.Fatal(err)
+	}
+	record := Record{OldUID: athlete, NewUID: "newUID", Generation: generation, Activities: 1, DeletionFences: 1}
+	var timeout *pgconn.PgError
+	if err = moveRows(t.Context(), tx, &record); !errors.As(err, &timeout) || timeout.Code != "55P03" {
+		t.Fatalf("moved rows during a write: %v", err)
+	}
+	if err = errors.Join(writer.Rollback(t.Context()), exec("ROLLBACK TO before")); err != nil {
+		t.Fatal(err)
+	}
+	for statement, problem := range map[string]string{
+		"ALTER TABLE desirelines.activity_deletion_fences FORCE ROW LEVEL SECURITY":                            "RLS-filtered",
+		"RESET ROLE; GRANT USAGE ON SCHEMA desirelines TO move_rows_service; SET LOCAL ROLE move_rows_service": "use the admin login",
+	} {
+		if err = exec(statement); err != nil {
+			t.Fatal(err)
+		}
+		if err = moveRows(t.Context(), tx, &record); err == nil || !strings.Contains(err.Error(), problem) {
+			t.Fatalf("error = %v, want %s", err, problem)
+		}
+		if err = exec("ROLLBACK TO before"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for range 2 { // The second run finds nothing to do.
+		if err = moveRows(t.Context(), tx, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var moved, bystander, linked string
+	if err = tx.QueryRow(t.Context(), `SELECT (SELECT user_id FROM desirelines.activities WHERE id=900000001),
+ (SELECT user_id FROM desirelines.activities WHERE id=900000002),
+ (SELECT external_owner_id FROM desirelines.activity_external_ids WHERE activity_id=900000001)`).Scan(&moved, &bystander, &linked); err != nil {
+		t.Fatal(err)
+	}
+	if moved != "newUID" || bystander != "bystander" || linked != athlete {
+		t.Fatalf("owners = %s, %s, %s", moved, bystander, linked)
+	}
+	// The writer's own guard accepts the new UID and refuses the old one.
+	const guard = "SELECT desirelines.guard_activity_connection_write('strava', $1, $2, $3)"
+	if err = exec(guard, athlete, "newUID", generation); err != nil {
+		t.Fatal(err)
+	}
+	if err = exec(guard, athlete, athlete, generation); err == nil {
+		t.Fatal("a write under the old UID was accepted")
 	}
 }

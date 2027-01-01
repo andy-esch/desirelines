@@ -1,6 +1,8 @@
 package accountmove
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"google.golang.org/api/option"
 )
 
@@ -23,6 +26,108 @@ func TestPairValidation(t *testing.T) {
 	}
 }
 
+// Without clients, these would panic if the move read or changed anything.
+func TestMoveRefusesBadInputBeforeReading(t *testing.T) {
+	pair := Pair{"123", "aB3xYz"}
+	approval := func(change func(*Approval)) Approval {
+		a := Approval{Email: "new@example.test", Backup: "before-move", Paused: true}
+		change(&a)
+		return a
+	}
+	good := approval(func(*Approval) {})
+	for name, tc := range map[string]struct {
+		pair     Pair
+		approval Approval
+		mover    Mover
+		problem  string
+	}{
+		"no pair":                         {Pair{}, good, Mover{}, "old UID"},
+		"no email":                        {pair, approval(func(a *Approval) { a.Email = "" }), Mover{}, "a move needs"},
+		"no backup":                       {pair, approval(func(a *Approval) { a.Backup = "" }), Mover{}, "a move needs"},
+		"blank backup":                    {pair, approval(func(a *Approval) { a.Backup = "  " }), Mover{}, "a move needs"},
+		"bad backup":                      {pair, approval(func(a *Approval) { a.Backup = "a\nb" }), Mover{}, "a move needs"},
+		"not paused":                      {pair, approval(func(a *Approval) { a.Paused = false }), Mover{}, "a move needs"},
+		"no database":                     {pair, good, Mover{Checker: Checker{PostgresURL: "postgresql://db.example.test/app"}}, "isn't the one confirmed"},
+		"exception in prod":               {pair, good, Mover{Checker: Checker{Project: "example-prod", AllowMissingGrant: true}}, "only in a dev project"},
+		"exception in an unknown project": {pair, good, Mover{Checker: Checker{Project: "example", AllowMissingGrant: true}}, "only in a dev project"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := tc.mover.Move(t.Context(), tc.pair, tc.approval); err == nil || !strings.Contains(err.Error(), tc.problem) {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+func TestOwnedRows(t *testing.T) {
+	const connection, already = "connection row isn't the one", "already has rows for the new UID"
+	rows := Rows{Activities: 2, DeletionFences: 1}
+	record := Record{OldUID: "123", NewUID: "new", Activities: 2, DeletionFences: 1}
+	for name, tc := range map[string]struct {
+		found   ownedRows
+		moved   bool
+		problem string
+	}{
+		"ready":              {ownedRows{before: rows, connections: 1, connectedUID: "123"}, false, ""},
+		"moved":              {ownedRows{after: rows, connections: 1, connectedUID: "new"}, true, ""},
+		"moved, then used":   {ownedRows{after: Rows{Activities: 5}, connections: 1, connectedUID: "new"}, true, ""},
+		"activity gone":      {ownedRows{before: Rows{1, 1}, connections: 1, connectedUID: "123"}, false, "has 1 activities and 1 deletion fences"},
+		"fence added":        {ownedRows{before: Rows{2, 2}, connections: 1, connectedUID: "123"}, false, "has 2 activities and 2 deletion fences"},
+		"new activity":       {ownedRows{before: Rows{1, 1}, after: Rows{1, 0}, connections: 1, connectedUID: "123"}, false, already},
+		"new fence":          {ownedRows{before: rows, after: Rows{0, 1}, connections: 1, connectedUID: "123"}, false, already},
+		"old activity again": {ownedRows{before: Rows{1, 0}, after: rows, connections: 1, connectedUID: "new"}, true, "rows under the old UID again"},
+		"no connection":      {ownedRows{before: rows}, false, connection},
+		"other owner":        {ownedRows{before: rows, connections: 1, connectedUID: "other"}, false, connection},
+		"two connections":    {ownedRows{before: rows, connections: 2, connectedUID: "123"}, false, connection},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report := Report{}
+			if moved := tc.found.check(&record, &report); moved != tc.moved {
+				t.Errorf("moved = %t", moved)
+			}
+			if got := strings.Join(report.Problems, "; "); (tc.problem == "") != (got == "") || !strings.Contains(got, tc.problem) {
+				t.Errorf("problems = %q, want %q", got, tc.problem)
+			}
+		})
+	}
+}
+
+type fakeLogin struct {
+	login invitation.Login
+	err   error
+}
+
+func (f *fakeLogin) Login(context.Context, string) (*invitation.Login, error) { return &f.login, f.err }
+
+func TestNewLoginMustUseOnlyEmailedLinks(t *testing.T) {
+	const notReady = "the new login must be enabled and have signed in with an emailed link"
+	for name, tc := range map[string]struct {
+		change func(*invitation.Login)
+		want   []string
+	}{
+		"ready":              {func(*invitation.Login) {}, nil},
+		"no email":           {func(l *invitation.Login) { l.Email = "" }, []string{notReady}},
+		"unverified":         {func(l *invitation.Login) { l.EmailVerified = false }, []string{notReady}},
+		"disabled":           {func(l *invitation.Login) { l.Disabled = true }, []string{notReady}},
+		"never used a link":  {func(l *invitation.Login) { l.UsedEmailLink = false }, []string{notReady}},
+		"once had password":  {func(l *invitation.Login) { l.EverHadPassword = true }, []string{"the new login has had a password"}},
+		"also uses Google":   {func(l *invitation.Login) { l.Providers = append(l.Providers, "google.com") }, []string{`the new login must use only email, not ["password" "google.com"]`}},
+		"no sign-in methods": {func(l *invitation.Login) { l.Providers = nil }, []string{"the new login must use only email, not []"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			login := invitation.Login{Email: "new@example.test", EmailVerified: true, UsedEmailLink: true, Providers: []string{"password"}}
+			tc.change(&login)
+			report := Report{}
+			if err := (&Checker{Logins: &fakeLogin{login: login}}).checkNewLogin(t.Context(), &report); err != nil || !slices.Equal(report.Problems, tc.want) {
+				t.Fatalf("problems = %q, %v; want %q", report.Problems, err, tc.want)
+			}
+		})
+	}
+	if err := (&Checker{Logins: &fakeLogin{err: errors.New("unavailable")}}).checkNewLogin(t.Context(), &Report{}); err == nil {
+		t.Error("a failed read passed")
+	}
+}
+
 const (
 	subscriptions = "/v1/projects/example-dev/subscriptions/desirelines-"
 	location      = "projects/example-dev/locations/region"
@@ -31,6 +136,8 @@ const (
 	executions    = jobs + "/-/executions"
 	schedules     = "/v1/" + location + "/jobs"
 	series        = "/v3/projects/example-dev/timeSeries"
+
+	analytics = "/projects/example-dev/datasets/desirelines/tables/activities_guarded_connections"
 
 	held        = `{"state":"ACTIVE"}`
 	allServices = `{"services":[{"name":"x/desirelines-dispatcher"},{"name":"x/desirelines-api-gateway"},{"name":"x/desirelines-postgres-writer"},{"name":"x/desirelines-deletion-service"}]}`
@@ -53,7 +160,7 @@ func fakeCloud(t *testing.T, answers map[string]string) *Cloud {
 			body = held
 		case key == services:
 			body = allServices
-		case key != jobs && key != executions && key != schedules:
+		case key != jobs && key != executions && key != schedules && key != analytics:
 			t.Errorf("unexpected path %s", key)
 		}
 		if page := r.URL.Query().Get("pageToken"); page != "" {
@@ -144,7 +251,9 @@ func TestCloudProblems(t *testing.T) {
 		}, []string{"job run a hasn't finished", "job run b hasn't finished", "job run c hasn't finished"}},
 		"analytics scheduled": {map[string]string{schedules: `{"jobs":[{"name":"x/desirelines-guarded-analytics","state":"ENABLED"},{"name":"x/readiness","state":"ENABLED"}]}`},
 			[]string{"the desirelines-guarded-analytics schedule isn't paused"}},
-		"analytics paused": {map[string]string{schedules: `{"jobs":[{"name":"x/desirelines-guarded-analytics","state":"PAUSED"}]}`}, []string{}},
+		"analytics paused":  {map[string]string{schedules: `{"jobs":[{"name":"x/desirelines-guarded-analytics","state":"PAUSED"}]}`}, []string{}},
+		"analytics loaded":  {map[string]string{analytics: `{"numRows":"1"}`}, []string{"activities_guarded_connections isn't empty, and a move doesn't update it"}},
+		"analytics loading": {map[string]string{analytics: `{"numRows":"0","streamingBuffer":{}}`}, []string{"activities_guarded_connections isn't empty, and a move doesn't update it"}},
 	}
 	for _, name := range []string{"postgres-writer", "deletion-service", "account-deletion"} {
 		cases[name+" delivering"] = testCase{
@@ -173,10 +282,25 @@ func TestCloudProblems(t *testing.T) {
 }
 
 func TestCloudReportsAFailedRead(t *testing.T) {
-	for _, path := range []string{subscriptions + "deletion-service-dev", "desirelines-account-deletion-dev", services, jobs, executions, schedules} {
+	for _, path := range []string{subscriptions + "deletion-service-dev", "desirelines-account-deletion-dev", services, jobs, executions, schedules, analytics} {
 		if _, err := fakeCloud(t, map[string]string{path: "error"}).Problems(t.Context(), "123"); err == nil {
 			t.Errorf("a failed read of %s passed", path)
 		}
+	}
+}
+
+// Messages that arrive after the switch can wait, but nothing may run.
+func TestCloudRunningIgnoresQueues(t *testing.T) {
+	const writer = "desirelines-postgres-writer-dev"
+	answers := map[string]string{writer: queueSize(time.Minute, 1) + "}"}
+	if got, err := fakeCloud(t, answers).Running(t.Context(), "123"); err != nil || len(got) != 0 {
+		t.Fatalf("problems = %q, %v", got, err)
+	}
+	answers[subscriptions+"postgres-writer-dev"] = `{"state":"ACTIVE","pushConfig":{"pushEndpoint":"https://example.test"}}`
+	answers[schedules] = `{"jobs":[{"name":"x/desirelines-guarded-analytics","state":"ENABLED"}]}`
+	want := []string{writer + " is still delivering", "the desirelines-guarded-analytics schedule isn't paused"}
+	if got, err := fakeCloud(t, answers).Running(t.Context(), "123"); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("problems = %q, %v; want %q", got, err, want)
 	}
 }
 

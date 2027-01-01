@@ -19,6 +19,7 @@ import (
 type fakeOperations []string
 
 func (f fakeOperations) Problems(context.Context, string) ([]string, error) { return f, nil }
+func (f fakeOperations) Running(context.Context, string) ([]string, error)  { return f, nil }
 
 // movableAccount is a sealed legacy account that is ready to move to movedUID.
 type movableAccount struct {
@@ -41,7 +42,8 @@ func addMoveSchema(t *testing.T, r *registry) {
 	r.exec(t, `CREATE TABLE IF NOT EXISTS desirelines.activity_connection_write_policy(singleton BOOLEAN DEFAULT TRUE, enforce_generation BOOLEAN);
  TRUNCATE desirelines.activity_connection_write_policy;
  INSERT INTO desirelines.activity_connection_write_policy VALUES(TRUE, TRUE);
- CREATE OR REPLACE FUNCTION desirelines.lock_activity_connection(text,text,boolean) RETURNS void LANGUAGE sql AS 'SELECT'`)
+ CREATE OR REPLACE FUNCTION desirelines.lock_activity_connection(text,text,boolean) RETURNS void LANGUAGE plpgsql AS
+  'BEGIN IF current_setting(''transaction_isolation'') <> ''read committed'' THEN RAISE ''needs read committed''; END IF; END'`)
 }
 
 func newMovableAccount(t *testing.T) *movableAccount {

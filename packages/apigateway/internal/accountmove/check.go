@@ -1,5 +1,6 @@
 // Package accountmove moves one account from its Strava athlete ID to a random UID.
-// The move is unfinished: it doesn't change PostgreSQL yet, so no command offers it.
+// The move is unfinished: nothing verifies it or removes the old login yet, so no
+// command offers it.
 package accountmove
 
 import (
@@ -75,7 +76,10 @@ func (r *Report) problem(format string, args ...any) {
 
 // Operations reports deliveries, jobs and deploys that could write during a move.
 type Operations interface {
+	// Problems must be empty before the account switches.
 	Problems(ctx context.Context, oldUID string) ([]string, error)
+	// Running leaves out queue sizes. After the switch, held messages can wait.
+	Running(ctx context.Context, oldUID string) ([]string, error)
 }
 
 // reader reads Firestore directly or inside a transaction, so that a move can repeat
