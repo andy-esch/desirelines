@@ -11,8 +11,6 @@ import (
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
 )
 
-const pendingDeauthCollection = "deauthorization_cleanup_pending"
-
 // AccountDeletionStore marks accounts for the deletion service, which deletes
 // nothing unless it finds the mark.
 type AccountDeletionStore struct {
@@ -90,7 +88,7 @@ func (s *AccountDeletionStore) connected(tx *firestore.Transaction, user *firest
 			return true, nil
 		}
 	}
-	receipt, err := tx.GetAll([]*firestore.DocumentRef{s.client.Collection(pendingDeauthCollection).Doc(user.ID)})
+	receipt, err := tx.GetAll([]*firestore.DocumentRef{s.client.Collection(activityconnection.PendingCleanupCollection).Doc(user.ID)})
 	if err != nil {
 		return false, fmt.Errorf("read cleanup receipt: %w", err)
 	}

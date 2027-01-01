@@ -554,7 +554,8 @@ jobs:
         # Codecov instead of looking uncovered.
         # -count=1: Go's test cache does not track the migration SQL these tests
         # apply, so a SQL-only change would otherwise reuse an old pass.
-        run: go test -count=1 -tags=integration -v -race -coverpkg=./... -coverprofile=coverage.integration.out ./adapters/postgres/...
+        # -p 1: the packages share this database.
+        run: go test -p 1 -count=1 -tags=integration -v -race -coverpkg=./... -coverprofile=coverage.integration.out ./adapters/postgres/... ./internal/accountmove/...
 
       - name: Upload Go integration coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1

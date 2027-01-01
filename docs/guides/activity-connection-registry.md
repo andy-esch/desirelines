@@ -201,6 +201,48 @@ For every account, a connection row in PostgreSQL must have the registry's gener
 profile or token document needs the same acknowledgement as before. Apply refuses a manifest that
 names a moved account.
 
+### Check an account before moving it
+
+`move-check` reports whether one account can move from its athlete ID to an email login. It
+only reads. The command that moves an account doesn't exist yet.
+
+```sh
+just connection-registry --mode move-check --project PROJECT --database DATABASE --old-uid 123 --new-uid NEW_UID
+```
+
+Set `POSTGRES_CONNECTION_STRING` to the `admin` login. It owns the tables, so
+[row-level security](postgres-rls.md) doesn't hide rows from it, and only an owner can change
+connection rows. The service logins can't.
+
+The report names both logins and the new login's email address, so keep it private. It lists every
+problem and exits with an error until there are none. It checks that:
+
+- the new login uses only emailed links, never had a password, has no open or claimed invitation and
+  owns nothing
+- the old account is admitted and active, with a matching connection in Firestore and PostgreSQL and
+  no documents that a move wouldn't expect
+- the registry is frozen and sealed, the `enrollment` gate is on, and PostgreSQL enforces connection
+  generations
+- the Strava token lasts at least another hour, so that routine renewal doesn't change it part-way
+- the writer and both deletion subscriptions are held
+- those queues, the guarded analytics queue and their dead-letter queues have been empty for ten minutes
+- no service or job is being deployed in `--region`, no job is running, the guarded analytics schedule is
+  paused, and the readiness canary doesn't read this account
+
+`confirm_by_hand` lists what the command can't see: the owner's agreement, paused deploys, how long
+deliveries have been held, and the backup. In a dev project, `--allow-missing-grant` accepts an account
+with neither a Strava profile nor tokens.
+
+**Holding deliveries.** A subscription is held when it has no push endpoint. Pub/Sub then keeps its
+messages, for up to seven days, until the endpoint returns. Hold deliveries instead of blocking the
+webhook, because Strava stops retrying after a few attempts. Pause deploys first: any Terraform apply
+puts the endpoints back. Then wait at least ten minutes, because queue sizes arrive late.
+
+**The answer can go stale.** The dispatcher keeps running during a hold. An activity event published
+before a move names the old UID, and the writer refuses it afterwards. A disconnect deletes the Strava
+token at once, and only the rest of the cleanup waits in the queue. If either arrives, resume deliveries,
+let the queues drain and start again.
+
 ## Owner-controlled rollout
 
 These commands are for a reviewed maintenance window, not automatic deployment.
