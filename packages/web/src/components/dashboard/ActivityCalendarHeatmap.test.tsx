@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ActivityCalendarHeatmap from "./ActivityCalendarHeatmap";
@@ -38,6 +38,11 @@ describe("ActivityCalendarHeatmap", () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
+    // The calendar shows the 12 months to today, and the fixtures are in January 2026.
+    // Only the date is faked: user-event needs real timers.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
+
     // Default: user has 3 visible sports
     mockUseVisibleSports.mockReturnValue(mockVisibleSportsReturn());
 
@@ -45,6 +50,10 @@ describe("ActivityCalendarHeatmap", () => {
     mockUseSportConfig.mockReturnValue(
       mockSportConfigReturn({ sportConfig: mockMinimalSportConfig })
     );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   describe("loading state", () => {
