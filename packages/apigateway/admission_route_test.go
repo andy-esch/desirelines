@@ -11,6 +11,7 @@ import (
 	"firebase.google.com/go/v4/auth"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/server"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil/routertest"
 	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
 	"github.com/andy-esch/desirelines/packages/apigateway/pkg/cors"
 	"github.com/andy-esch/desirelines/packages/shared/ratelimit"
@@ -34,22 +35,20 @@ func TestAdmissionRouteProtections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	calls := 0
+	handlers := routertest.NewHandlers(&testutil.ActivityRepository{}, logger)
+	handlers.Admission = routertest.IdentityHandler(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusOK)
+	})
 	router := server.NewRouter(
-		server.RouterConfig{
+		&server.RouterConfig{
 			CORSHandler:        corsHandler,
-			AuthMiddleware:     &testutil.AuthMiddleware{UserID: "admitted"},
+			AuthMiddleware:     &testutil.AuthMiddleware{Block: true},
 			IdentityMiddleware: identity,
 			AuthRateLimiter:    ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 2}, logger),
 		},
-		server.PublicRoutes{Health: ok, Ready: ok, SportConfig: ok, AuthInitiate: ok, AuthInitiateStart: ok, AuthCallback: ok},
-		server.AuthenticatedRoutes{
-			GetMetadata: ok, GetMetrics: ok, GetSource: ok,
-			GetMapTile: ok, GetMapTileJSON: ok, GetMapRegions: ok, GetMapDataset: ok,
-			ListActivities: ok, GetActivitySummary: ok, GetActivityByID: ok,
-			Admission: func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(http.StatusOK) },
-		},
+		handlers,
 		logger,
 	)
 	for _, step := range []struct {
@@ -98,29 +97,28 @@ func TestAccountDeletionRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	for _, tc := range []struct {
 		name    string
-		handler http.HandlerFunc
+		enabled bool
 		token   string
 		status  int
 	}{
-		{"off", nil, "token", http.StatusNotFound},
-		{"on", ok, "token", http.StatusOK},
-		{"no token", ok, "", http.StatusUnauthorized},
+		{"off", false, "token", http.StatusNotFound},
+		{"on", true, "token", http.StatusOK},
+		{"no token", true, "", http.StatusUnauthorized},
 	} {
+		handlers := routertest.NewHandlers(&testutil.ActivityRepository{}, logger)
+		if !tc.enabled {
+			handlers.AccountDeletion = nil
+		}
 		router := server.NewRouter(
-			server.RouterConfig{
-				CORSHandler: corsHandler, AuthMiddleware: &testutil.AuthMiddleware{}, IdentityMiddleware: identity,
-				AuthRateLimiter: ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1}, logger),
+			&server.RouterConfig{
+				CORSHandler:        corsHandler,
+				AuthMiddleware:     &testutil.AuthMiddleware{Block: true},
+				IdentityMiddleware: identity,
+				AuthRateLimiter:    ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1}, logger),
 			},
-			server.PublicRoutes{Health: ok, Ready: ok, SportConfig: ok, AuthInitiate: ok, AuthInitiateStart: ok, AuthCallback: ok},
-			server.AuthenticatedRoutes{
-				GetMetadata: ok, GetMetrics: ok, GetSource: ok,
-				GetMapTile: ok, GetMapTileJSON: ok, GetMapRegions: ok, GetMapDataset: ok,
-				ListActivities: ok, GetActivitySummary: ok, GetActivityByID: ok,
-				Admission: ok, AccountDeletion: tc.handler,
-			},
+			handlers,
 			logger,
 		)
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/identity/deletion", http.NoBody)
@@ -132,10 +130,10 @@ func TestAccountDeletionRoute(t *testing.T) {
 		if w.Code != tc.status {
 			t.Errorf("%s: status %d, want %d", tc.name, w.Code, tc.status)
 		}
-		if tc.handler != nil && w.Header().Get("Cache-Control") != "no-store" {
+		if tc.enabled && w.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: response can be cached", tc.name)
 		}
-		if tc.handler != nil {
+		if tc.enabled {
 			w = httptest.NewRecorder()
 			router.ServeHTTP(w, r)
 			if w.Code != http.StatusTooManyRequests {

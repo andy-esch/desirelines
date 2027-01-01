@@ -30,7 +30,8 @@ func RecoverOutermost(logger *slog.Logger, metrics gcplog.RequestMetrics) func(h
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			ww := chiMiddleware.NewWrapResponseWriter(w, r.ProtoMajor)
-			//nolint:contextcheck // the 500 and the metrics deliberately use the request context, as the request logger's own deferred recorder does
+			// Use the request context for the 500 and metrics, as the request
+			// logger does in its own deferred recorder.
 			defer func() {
 				rec := recover()
 				if rec == nil {
