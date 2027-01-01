@@ -4,6 +4,7 @@
  */
 import type { ReactNode } from "react";
 import ChartTooltipFrame from "../charts/ChartTooltipFrame";
+import ChartTooltipRow from "../charts/ChartTooltipRow";
 
 export interface RouteChartTooltipProps {
   /** Set by Recharts: whether a point is hovered, its x value, and its series' values. */
@@ -31,15 +32,7 @@ export default function RouteChartTooltip({
 
   return (
     <ChartTooltipFrame title={formatLabel(label)}>
-      <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "11px" }}>
-        <span style={{ color: "var(--color-chart-tooltip-label)" }}>{name}</span>
-        <span
-          className="tabular-nums"
-          style={{ color: "var(--color-chart-tooltip-text)", fontWeight: 500, marginLeft: "auto" }}
-        >
-          {formatValue(Number(value))}
-        </span>
-      </div>
+      <ChartTooltipRow label={name} value={formatValue(Number(value))} />
     </ChartTooltipFrame>
   );
 }
