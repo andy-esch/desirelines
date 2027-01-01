@@ -259,9 +259,24 @@ finishes, normally within a few minutes.
    ```
 
 3. Create a PostgreSQL backup branch, and confirm that Firestore's recovery window covers the move.
-4. Run `move-check` until it is `ready`. Compare `postgres_target` with the live database's address:
+4. Turn on the two settings that a move needs. Nothing else should have them on yet.
+
+   - In the Firebase console, set `enrollment` to true in `identity_migration/independent_accounts`.
+   - In PostgreSQL, refuse writes that don't match the account's current connection. First check that the
+     running writer and backfill use protocol 2 in
+     [identity-rollout.json](../../scripts/ci/identity-rollout.json).
+
+     ```sh
+     echo "UPDATE desirelines.activity_connection_write_policy SET enforce_generation=TRUE WHERE singleton" \
+       | ./scripts/database/connect.sh ENV --admin
+     ```
+
+   This is only for the move. Keeping the second one on needs its own
+   [release](activity-ownership-fences.md#connection-generation-preparation).
+
+5. Run `move-check` until it is `ready`. Compare `postgres_target` with the live database's address:
    the backup holds the same rows, so nothing else would reveal a mix-up.
-5. Move the account:
+6. Move the account:
 
    ```sh
    just connection-registry --mode move --project PROJECT --database DATABASE --confirm-project PROJECT \
@@ -271,14 +286,17 @@ finishes, normally within a few minutes.
 
    In dev, add `--allow-missing-grant` if `move-check` needed it.
 
-6. Read the held messages without acknowledging them. Any that name the old UID will be refused, so note
+7. Once it prints `finished`, set both settings back to false. Do the same if you give up before the
+   move starts. Running the command again afterwards complains about the second setting, even though the
+   move is complete.
+8. Read the held messages without acknowledging them. Any that name the old UID will be refused, so note
    them. Backfill the year of each added or changed activity first. Then delete each deleted one from
    PostgreSQL. If one is a disconnect, settle it before going on.
-7. Resume deliveries and the schedule by applying Terraform, then allow deploys again. The
+9. Resume deliveries and the schedule by applying Terraform, then allow deploys again. The
    messages you noted may reach the dead-letter queues and raise an alert. They are settled, so acknowledge
    them there and don't replay them.
-8. Run [verify](#moved-accounts), sign in by email and compare the activity count. Then delete the
-   backup branch.
+10. Run [verify](#moved-accounts), sign in by email and compare the activity count. Then delete the
+    backup branch. The account now opens only by email, so keep that sign-in method on.
 
 It prints the record after each step. The output names both logins, so keep it private.
 
@@ -294,12 +312,12 @@ It prints the record after each step. The output names both logins, so keep it p
 **If it stops,** it says why and names the last confirmed step. Settle that, then run the same command
 again. It continues from there, and prints `finished` if nothing is left to do. The move may be one step
 further than it says, because a reply can get lost. So never delete the move record to start over without
-reading `step` in `uid_migrations/NEW_UID` first: only `recorded` means that nothing has moved. If deliveries resumed in the meantime, hold them again and wait ten
-minutes.
+reading `step` in `uid_migrations/NEW_UID` first: only `recorded` means that nothing has moved. If
+deliveries resumed in the meantime, hold them again and wait ten minutes. Both settings must still be on.
 
 If the rows changed during the hold, it stops before moving them. When the change was real, such as a
-deleted activity, set `activities` and `deletion_fences` in `uid_migrations/NEW_UID` to match. If rows are missing after
-they moved, find out why and compare with the backup branch before changing anything.
+deleted activity, set `activities` and `deletion_fences` in `uid_migrations/NEW_UID` to match. If rows are missing
+after they moved, find out why and compare with the backup branch before changing anything.
 
 ## Owner-controlled rollout
 

@@ -236,7 +236,17 @@ func move(ctx context.Context, config *options, db *firestore.Client, operations
 	if printed {
 		return nil
 	}
-	return commandError("encode finished move", json.NewEncoder(out).Encode(record)) // It had already finished.
+	return commandError("encode finished move", json.NewEncoder(out).Encode(finishedMove{
+		MigrationID: record.MigrationID, OldUID: record.OldUID, NewUID: record.NewUID, Step: record.Step,
+	}))
+}
+
+// finishedMove is what remains known about a move once its record is deleted.
+type finishedMove struct {
+	MigrationID string           `json:"migration_id"`
+	OldUID      string           `json:"old_uid"`
+	NewUID      string           `json:"new_uid"`
+	Step        accountmove.Step `json:"step"`
 }
 
 // moveCheck prints the whole report even when the account isn't ready.
