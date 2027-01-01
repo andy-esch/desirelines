@@ -12,6 +12,9 @@ message UserConfig {
   string user_id = 2;
   string last_updated = 3; // RFC3339 timestamp
 
+  // Unused numbers. A new field takes the next free one after the last field.
+  reserved 4 to 9;
+
   map<string, SportGoalsForYear> goals = 10; // key = year (e.g., "2025")
   map<string, AnnotationsForYear> annotations = 11;
   Preferences preferences = 12;
