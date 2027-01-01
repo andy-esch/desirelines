@@ -1,4 +1,5 @@
 import type { RouteFilterState } from "./routeFilters";
+import { toUtcDateString } from "./dateUtils";
 import { defaultRouteFilters } from "./routeFilters";
 import { normalizeSports } from "./sportConfig";
 
@@ -46,7 +47,7 @@ function isYmd(v: unknown): v is string {
   // valid date must serialize back to itself — otherwise the <input type="date"> that
   // receives the raw string renders blank while the slider sits at the rolled-over day.
   const d = new Date(v);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  return !Number.isNaN(d.getTime()) && toUtcDateString(d) === v;
 }
 
 /**

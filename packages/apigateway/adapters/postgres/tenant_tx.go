@@ -131,6 +131,21 @@ func releaseTenantConn(ctx context.Context, logger *slog.Logger, conn *pgxpool.C
 	conn.Release()
 }
 
+// scanTenantRows runs scan, closes rows, then checks rows.Err(). pgx ends
+// iteration early on a mid-stream error, so a scan that skips the check would
+// otherwise return partial results as success.
+func scanTenantRows(rows pgx.Rows, scan func(rows pgx.Rows) error) error {
+	defer rows.Close()
+	if err := scan(rows); err != nil {
+		return err
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read tenant rows: %w", err)
+	}
+	return nil
+}
+
 func (b *poolBackend) queryTenant(
 	ctx context.Context,
 	logger *slog.Logger,
@@ -176,11 +191,7 @@ func (b *poolBackend) queryTenant(
 	if err != nil {
 		return fmt.Errorf("execute tenant query: %w", err)
 	}
-	scanErr := func() error {
-		defer rows.Close()
-		return scan(rows)
-	}()
-	if scanErr != nil {
+	if scanErr := scanTenantRows(rows, scan); scanErr != nil {
 		return scanErr
 	}
 
@@ -261,11 +272,7 @@ func (b *pgxTxBackend) queryTenant(
 	if err != nil {
 		return fmt.Errorf("execute tenant query: %w", err)
 	}
-	scanErr := func() error {
-		defer rows.Close()
-		return scan(rows)
-	}()
-	if scanErr != nil {
+	if scanErr := scanTenantRows(rows, scan); scanErr != nil {
 		return scanErr
 	}
 
@@ -312,11 +319,6 @@ func validateTenantID(userID string) error {
 	return nil
 }
 
-// queryTenantRows is the single auditable seam through which every
-// ActivityRepository read executes SQL. It validates userID fail-closed,
-// delegates to backend.queryTenant (1-RTT pipelined READ ONLY batch in
-// production, savepoint in test transactions), verifies rows.Err(), and emits
-// structured logs for invalid tenant IDs or PostgreSQL 42501 RLS errors
 // tenantRLSError marks deterministic PostgreSQL tenant/RLS errors that
 // queryTenantRows has already classified and logged under
 // postgres_tenant_rls_error. Callers such as /api/ready can recognize these via
@@ -340,6 +342,11 @@ func redactTenantID(msg, userID string) string {
 	return strings.ReplaceAll(msg, userID, "[redacted]")
 }
 
+// queryTenantRows is the single auditable seam through which every
+// ActivityRepository read executes SQL. It validates userID fail-closed,
+// delegates to backend.queryTenant (1-RTT pipelined READ ONLY batch in
+// production, savepoint in test transactions), verifies rows.Err(), and emits
+// structured logs for invalid tenant IDs or PostgreSQL 42501 RLS errors
 // without logging user IDs or SQL parameters.
 func (r *ActivityRepository) queryTenantRows(
 	ctx context.Context,

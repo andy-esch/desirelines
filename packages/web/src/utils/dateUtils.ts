@@ -28,6 +28,7 @@ import type { ThemeStructure } from "../themes/registry";
  * see the useCumulativeChartData.ts header.
  *   - today             -> getTodayUtcAnchored()
  *   - build a boundary  -> new Date(Date.UTC(y, m, d))
+ *   - format a Date     -> toUtcDateString(d)    (never toLocalDateString)
  *   - read a Date back  -> UTC getters (getUTCFullYear/...) and getTime()
  *   - format for display -> Intl with { timeZone: "UTC" }
  *
@@ -41,8 +42,10 @@ import type { ThemeStructure } from "../themes/registry";
 /**
  * Format a Date object as YYYY-MM-DD string in local timezone.
  *
- * Use this instead of `date.toISOString().split('T')[0]` which
- * converts to UTC and can shift the date by one day.
+ * For Convention A dates only. There, use this instead of
+ * `date.toISOString().split('T')[0]`, which converts to UTC and can shift the date by
+ * one day. For a UTC-anchored chart date it is this function that shifts the day: use
+ * {@link toUtcDateString}.
  *
  * @param date - Date object to format
  * @returns Date string in YYYY-MM-DD format
@@ -58,6 +61,18 @@ export function toLocalDateString(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * Format a UTC-anchored Date as its UTC calendar day, YYYY-MM-DD.
+ *
+ * For Convention B dates only: series dates parse as UTC midnight, and the chart hooks
+ * build `maxDate` with `Date.UTC(...)` or `new Date("YYYY-MM-DD")`. Formatting one with
+ * {@link toLocalDateString} returns the previous day west of UTC, which used to drop the
+ * final point from every pacing line.
+ */
+export function toUtcDateString(date: Date): string {
+  return date.toISOString().slice(0, 10);
 }
 
 /**

@@ -431,3 +431,45 @@ func TestAllRepositoryMethods_RouteThroughTenantSeam(t *testing.T) {
 		})
 	}
 }
+
+// brokenRows ends iteration at once with an error only rows.Err() reports.
+type brokenRows struct {
+	pgx.Rows
+	err    error
+	closed bool
+}
+
+func (r *brokenRows) Next() bool { return false }
+func (r *brokenRows) Close()     { r.closed = true }
+func (r *brokenRows) Err() error { return r.err }
+
+func TestScanTenantRows(t *testing.T) {
+	errStream := errors.New("connection reset mid-stream")
+	errScan := errors.New("scan failed")
+	ignoresRowsErr := func(rows pgx.Rows) error {
+		for rows.Next() {
+			t.Fatal("unexpected row")
+		}
+		return nil
+	}
+
+	for _, tc := range []struct {
+		name string
+		rows *brokenRows
+		scan func(pgx.Rows) error
+		want error
+	}{
+		{"surfaces a stream error the scan skipped", &brokenRows{err: errStream}, ignoresRowsErr, errStream},
+		{"keeps the scan error", &brokenRows{err: errStream}, func(pgx.Rows) error { return errScan }, errScan},
+		{"succeeds on a clean read", &brokenRows{}, ignoresRowsErr, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := scanTenantRows(tc.rows, tc.scan); !errors.Is(err, tc.want) {
+				t.Errorf("scanTenantRows() = %v, want %v", err, tc.want)
+			}
+			if !tc.rows.closed {
+				t.Error("rows were not closed")
+			}
+		})
+	}
+}

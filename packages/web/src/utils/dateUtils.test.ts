@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   toLocalDateString,
+  toUtcDateString,
   parseLocalDate,
   parseLocalDateStrict,
   getTodayUtcAnchored,
@@ -40,6 +41,18 @@ describe("toLocalDateString", () => {
     const evening = new Date(2026, 0, 15, 23, 59);
     expect(toLocalDateString(morning)).toBe("2026-01-15");
     expect(toLocalDateString(evening)).toBe("2026-01-15");
+  });
+});
+
+describe("toUtcDateString", () => {
+  // The suite runs in America/New_York, where local getters read these as the day before.
+  it("keeps the UTC day of a UTC-anchored date", () => {
+    expect(toUtcDateString(new Date(Date.UTC(2026, 11, 31)))).toBe("2026-12-31");
+    expect(toUtcDateString(new Date("2026-01-05"))).toBe("2026-01-05");
+  });
+
+  it("differs from toLocalDateString west of UTC", () => {
+    expect(toLocalDateString(new Date("2026-01-05"))).toBe("2026-01-04");
   });
 });
 
