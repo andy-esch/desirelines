@@ -4,7 +4,7 @@ No credentials, API refreshes or applies: Terraform only plans against a fake
 project. Run via `just tf-test`, which initializes the module's provider cache.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 import copy
 import json
 import os
@@ -80,9 +80,19 @@ def synthetic_state(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def first(matches: Iterable[Any], expected: str) -> Any:
+    """Take the first match, or say what a rename or removal left missing."""
+    for match in matches:
+        return match
+    raise AssertionError(f"Expected {expected}")
+
+
 def assert_table_change(document: dict[str, Any], action: str) -> None:
     changes = document["resource_changes"]
-    table_change = next(r["change"] for r in changes if r["address"] == TABLE_ADDRESS)
+    table_change = first(
+        (r["change"] for r in changes if r["address"] == TABLE_ADDRESS),
+        f"{TABLE_ADDRESS} in the plan's resource changes",
+    )
     if table_change["actions"] != [action]:
         raise AssertionError(f"Expected {action}, got {table_change['actions']}")
     changed = {r["address"] for r in changes if r["change"]["actions"] != ["no-op"]}
@@ -132,19 +142,27 @@ def exercise_plans(
 ) -> None:
     assert_table_change(plan(), "no-op")
     top = copy.deepcopy(original)
-    next(f for f in top["schema"] if f["name"] == "name")["description"] = (
-        "Description-only lifecycle test"
+    name_field = first(
+        (f for f in top["schema"] if f["name"] == "name"),
+        "a `name` field in activities_live.json",
     )
+    name_field["description"] = "Description-only lifecycle test"
     schema.write_text(json.dumps(top))
     assert_table_change(plan(), "update")
     nested = copy.deepcopy(original)
-    next(f for f in nested["schema"] if f.get("fields"))["fields"][0]["description"] = (
-        "Nested description-only lifecycle test"
+    record_field = first(
+        (f for f in nested["schema"] if f.get("fields")),
+        "a field with nested `fields` in activities_live.json",
     )
+    record_field["fields"][0]["description"] = "Nested description-only lifecycle test"
     schema.write_text(json.dumps(nested))
     assert_table_change(plan(), "update")
     retyped = copy.deepcopy(original)
-    next(f for f in retyped["schema"] if f["name"] == "distance")["type"] = "STRING"
+    distance_field = first(
+        (f for f in retyped["schema"] if f["name"] == "distance"),
+        "a `distance` field in activities_live.json",
+    )
+    distance_field["type"] = "STRING"
     schema.write_text(json.dumps(retyped))
     plan(blocked=True)
     schema.write_text(json.dumps(original))
