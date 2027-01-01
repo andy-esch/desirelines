@@ -495,31 +495,13 @@ func TestMoveStopsIfTheSwitchedAccountChanged(t *testing.T) {
 	}
 }
 
-func TestMoveNeedsApprovalAndReadiness(t *testing.T) {
+func TestMoveNeedsTheRightEmailAndReadiness(t *testing.T) {
 	m := newMovingAccount(t)
 	before := m.documents(t, ownerUID)
-	pair := accountmove.Pair{OldUID: ownerUID, NewUID: movedUID}
-	for name, tc := range map[string]struct {
-		pair     accountmove.Pair
-		approval accountmove.Approval
-		problem  string
-	}{
-		"no pair":      {accountmove.Pair{}, approval, "old UID"},
-		"no email":     {pair, accountmove.Approval{Backup: "b", Paused: true}, "a move needs"},
-		"blank backup": {pair, accountmove.Approval{Email: movedEmail, Backup: "  ", Paused: true}, "a move needs"},
-		"bad backup":   {pair, accountmove.Approval{Email: movedEmail, Backup: "a\nb", Paused: true}, "a move needs"},
-		"no backup":    {pair, accountmove.Approval{Email: movedEmail, Paused: true}, "a move needs"},
-		"not paused":   {pair, accountmove.Approval{Email: movedEmail, Backup: "b"}, "a move needs"},
-		"wrong email":  {pair, accountmove.Approval{Email: "other@example.test", Backup: "b", Paused: true}, "another email address"},
-	} {
-		_, err := m.mover.Move(m.ctx, tc.pair, tc.approval)
-		if err == nil {
-			t.Fatalf("%s: accepted", name)
-		}
-		requireErrorContains(t, err, tc.problem)
-	}
+	_, err := m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: movedUID}, accountmove.Approval{Email: "other@example.test", Backup: "b", Paused: true})
+	requireErrorContains(t, err, "another email address")
 	m.mover.Operations = fakeOperations{"still delivering"}
-	_, err := m.move(t)
+	_, err = m.move(t)
 	requireErrorContains(t, err, "still delivering")
 	m.requireNotMoved(t, before)
 	if record := m.read(t, m.db.Doc("uid_migrations/"+movedUID)); record != nil {

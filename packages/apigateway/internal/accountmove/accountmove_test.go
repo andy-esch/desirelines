@@ -1,6 +1,8 @@
 package accountmove
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"google.golang.org/api/option"
 )
 
@@ -20,6 +23,74 @@ func TestPairValidation(t *testing.T) {
 		if pair.Validate() == nil {
 			t.Errorf("accepted %+v", pair)
 		}
+	}
+}
+
+// Without clients, these would panic if the move read or changed anything.
+func TestMoveRefusesBadInputBeforeReading(t *testing.T) {
+	pair := Pair{"123", "aB3xYz"}
+	approval := func(change func(*Approval)) Approval {
+		a := Approval{Email: "new@example.test", Backup: "before-move", Paused: true}
+		change(&a)
+		return a
+	}
+	good := approval(func(*Approval) {})
+	for name, tc := range map[string]struct {
+		pair     Pair
+		approval Approval
+		mover    Mover
+		problem  string
+	}{
+		"no pair":                         {Pair{}, good, Mover{}, "old UID"},
+		"no email":                        {pair, approval(func(a *Approval) { a.Email = "" }), Mover{}, "a move needs"},
+		"no backup":                       {pair, approval(func(a *Approval) { a.Backup = "" }), Mover{}, "a move needs"},
+		"blank backup":                    {pair, approval(func(a *Approval) { a.Backup = "  " }), Mover{}, "a move needs"},
+		"bad backup":                      {pair, approval(func(a *Approval) { a.Backup = "a\nb" }), Mover{}, "a move needs"},
+		"not paused":                      {pair, approval(func(a *Approval) { a.Paused = false }), Mover{}, "a move needs"},
+		"exception in prod":               {pair, good, Mover{Checker: Checker{Project: "example-prod", AllowMissingGrant: true}}, "only in a dev project"},
+		"exception in an unknown project": {pair, good, Mover{Checker: Checker{Project: "example", AllowMissingGrant: true}}, "only in a dev project"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := tc.mover.Move(t.Context(), tc.pair, tc.approval); err == nil || !strings.Contains(err.Error(), tc.problem) {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+type fakeLogin struct {
+	login invitation.Login
+	err   error
+}
+
+func (f *fakeLogin) Login(context.Context, string) (*invitation.Login, error) { return &f.login, f.err }
+
+func TestNewLoginMustUseOnlyEmailedLinks(t *testing.T) {
+	const notReady = "the new login must be enabled and have signed in with an emailed link"
+	for name, tc := range map[string]struct {
+		change func(*invitation.Login)
+		want   []string
+	}{
+		"ready":              {func(*invitation.Login) {}, nil},
+		"no email":           {func(l *invitation.Login) { l.Email = "" }, []string{notReady}},
+		"unverified":         {func(l *invitation.Login) { l.EmailVerified = false }, []string{notReady}},
+		"disabled":           {func(l *invitation.Login) { l.Disabled = true }, []string{notReady}},
+		"never used a link":  {func(l *invitation.Login) { l.UsedEmailLink = false }, []string{notReady}},
+		"once had password":  {func(l *invitation.Login) { l.EverHadPassword = true }, []string{"the new login has had a password"}},
+		"also uses Google":   {func(l *invitation.Login) { l.Providers = append(l.Providers, "google.com") }, []string{`the new login must use only email, not ["password" "google.com"]`}},
+		"no sign-in methods": {func(l *invitation.Login) { l.Providers = nil }, []string{"the new login must use only email, not []"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			login := invitation.Login{Email: "new@example.test", EmailVerified: true, UsedEmailLink: true, Providers: []string{"password"}}
+			tc.change(&login)
+			report := Report{}
+			if err := (&Checker{Logins: &fakeLogin{login: login}}).checkNewLogin(t.Context(), &report); err != nil || !slices.Equal(report.Problems, tc.want) {
+				t.Fatalf("problems = %q, %v; want %q", report.Problems, err, tc.want)
+			}
+		})
+	}
+	if err := (&Checker{Logins: &fakeLogin{err: errors.New("unavailable")}}).checkNewLogin(t.Context(), &Report{}); err == nil {
+		t.Error("a failed read passed")
 	}
 }
 

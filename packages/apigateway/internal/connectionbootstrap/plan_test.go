@@ -188,3 +188,39 @@ func TestReviewNamesExactlyTheMovedAccounts(t *testing.T) {
 		})
 	}
 }
+
+func TestPostgresTargetNamesOneDatabaseWithoutItsLogin(t *testing.T) {
+	got, err := PostgresTarget("postgresql://someone:hunter2@db.example.test:6543/app?sslmode=require")
+	if err != nil || got != "db.example.test:6543/app" {
+		t.Fatalf("target = %q, %v", got, err)
+	}
+	for _, url := range []string{"postgresql://someone:hunter2@a.example.test,b.example.test/app", "postgresql://someone:hunter2@a:bad/app"} {
+		if got, err = PostgresTarget(url); err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("target = %q, %v", got, err)
+		}
+	}
+}
+
+func TestEmailOnlyLogin(t *testing.T) {
+	login := func(change func(*firebaseauth.UserRecord)) *firebaseauth.ExportedUserRecord {
+		user := &firebaseauth.UserRecord{UserInfo: &firebaseauth.UserInfo{Email: "new@example.test"}, EmailVerified: true, ProviderUserInfo: []*firebaseauth.UserInfo{{ProviderID: "password"}}}
+		change(user)
+		return &firebaseauth.ExportedUserRecord{UserRecord: user}
+	}
+	if !emailOnlyLogin(login(func(*firebaseauth.UserRecord) {})) {
+		t.Error("refused an email login")
+	}
+	for name, user := range map[string]*firebaseauth.ExportedUserRecord{
+		"missing":    nil,
+		"disabled":   login(func(u *firebaseauth.UserRecord) { u.Disabled = true }),
+		"unverified": login(func(u *firebaseauth.UserRecord) { u.EmailVerified = false }),
+		"no email":   login(func(u *firebaseauth.UserRecord) { u.Email = "" }),
+		"another provider": login(func(u *firebaseauth.UserRecord) {
+			u.ProviderUserInfo = append(u.ProviderUserInfo, &firebaseauth.UserInfo{ProviderID: "google.com"})
+		}),
+	} {
+		if emailOnlyLogin(user) {
+			t.Errorf("accepted: %s", name)
+		}
+	}
+}
