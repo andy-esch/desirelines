@@ -167,7 +167,10 @@ func TestMoveCheckNamesEachProblem(t *testing.T) {
 			t.Helper()
 			m.set(t, m.credentials, map[string]any{"expires_at": time.Now().Add(30 * time.Minute).Unix()})
 		}, "token expires within an hour"},
-		"token expiry missing": {func(t *testing.T, m *movableAccount) { t.Helper(); m.set(t, m.credentials, map[string]any{}) }, "token expires within an hour"},
+		"token expiry missing":    {func(t *testing.T, m *movableAccount) { t.Helper(); m.set(t, m.credentials, map[string]any{}) }, "token expires within an hour"},
+		"another move unfinished": {doc("uid_migrations/other", map[string]any{"old_uid": ownerUID, "step": "recorded"}), "another move is unfinished"},
+		"move past its check":     {doc("uid_migrations/"+movedUID, map[string]any{"old_uid": ownerUID, "step": "switched"}), "another move is unfinished"},
+		"move of another account": {doc("uid_migrations/"+movedUID, map[string]any{"old_uid": "999", "step": "recorded"}), "another move is unfinished"},
 		"disconnected mid-check": {func(t *testing.T, m *movableAccount) {
 			t.Helper()
 			m.onLogin = func() { m.delete(t, m.credentials) }

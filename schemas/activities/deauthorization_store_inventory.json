@@ -98,6 +98,10 @@
       "status": "covered",
       "reason": "Ephemeral V2 retry receipt (subject, generation) cleared when retry converges."
     },
+    "uid_migrations": {
+      "status": "runtime_gap",
+      "reason": "Exists only while the owner moves an account, and holds its old and new UID. The move deletes it at the end. No cleanup does, so a disconnect or deletion during a move needs the operator to remove it."
+    },
     "invitations": {
       "status": "covered",
       "reason": "delete_user_documents deletes the invitation the account claimed, which holds its email address. Scoped cleanup keeps it. Unclaimed invitations belong to no account and stay until an operator deletes them."
