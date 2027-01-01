@@ -11,8 +11,10 @@ just start-backend
 # In another terminal, start frontend stack
 just start-frontend
 
-# Send a test webhook
-curl -X POST http://localhost:8081/webhook \
+# Send a test webhook. The path ends in the callback capability from .env.local,
+# and subscription_id must match STRAVA_WEBHOOK_SUBSCRIPTION_ID there.
+source .env.local
+curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY" \
   -H "Content-Type: application/json" \
   -d '{"aspect_type":"create","event_time":1234567890,"object_id":12345,"object_type":"activity","owner_id":67890,"subscription_id":123456}'
 ```
@@ -40,7 +42,7 @@ just start-backend
 
 ```bash
 # Create event
-curl -X POST http://localhost:8081/webhook \
+curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY" \
   -H "Content-Type: application/json" \
   -d '{"aspect_type":"create","object_id":12345,"object_type":"activity","owner_id":67890,"subscription_id":123456,"event_time":1704067200}'
 
@@ -100,17 +102,17 @@ This gives you the complete flow: webhook → processing → API → UI.
 
 ```bash
 # Test create event
-curl -X POST http://localhost:8081/webhook \
+curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY" \
   -H "Content-Type: application/json" \
   -d '{"aspect_type":"create","object_id":123,"object_type":"activity","owner_id":456,"subscription_id":123456,"event_time":1704067200}'
 
 # Test delete event
-curl -X POST http://localhost:8081/webhook \
+curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY" \
   -H "Content-Type: application/json" \
   -d '{"aspect_type":"delete","object_id":123,"object_type":"activity","owner_id":456,"subscription_id":123456,"event_time":1704067200}'
 
 # Test webhook verification (GET)
-curl "http://localhost:8081/webhook?hub.mode=subscribe&hub.challenge=test123&hub.verify_token=your_verify_token"
+curl "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY?hub.mode=subscribe&hub.challenge=test123&hub.verify_token=your_verify_token"
 ```
 
 ### Database Queries
