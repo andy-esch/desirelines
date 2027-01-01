@@ -47,12 +47,46 @@ func TestMoveRefusesBadInputBeforeReading(t *testing.T) {
 		"blank backup":                    {pair, approval(func(a *Approval) { a.Backup = "  " }), Mover{}, "a move needs"},
 		"bad backup":                      {pair, approval(func(a *Approval) { a.Backup = "a\nb" }), Mover{}, "a move needs"},
 		"not paused":                      {pair, approval(func(a *Approval) { a.Paused = false }), Mover{}, "a move needs"},
+		"no database":                     {pair, good, Mover{Checker: Checker{PostgresURL: "postgresql://db.example.test/app"}}, "isn't the one confirmed"},
 		"exception in prod":               {pair, good, Mover{Checker: Checker{Project: "example-prod", AllowMissingGrant: true}}, "only in a dev project"},
 		"exception in an unknown project": {pair, good, Mover{Checker: Checker{Project: "example", AllowMissingGrant: true}}, "only in a dev project"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := tc.mover.Move(t.Context(), tc.pair, tc.approval); err == nil || !strings.Contains(err.Error(), tc.problem) {
 				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+func TestOwnedRows(t *testing.T) {
+	const connection, already = "connection row isn't the one", "already has rows for the new UID"
+	rows := Rows{Activities: 2, DeletionFences: 1}
+	record := Record{OldUID: "123", NewUID: "new", Activities: 2, DeletionFences: 1}
+	for name, tc := range map[string]struct {
+		found   ownedRows
+		moved   bool
+		problem string
+	}{
+		"ready":              {ownedRows{before: rows, connections: 1, connectedUID: "123"}, false, ""},
+		"moved":              {ownedRows{after: rows, connections: 1, connectedUID: "new"}, true, ""},
+		"moved, then used":   {ownedRows{after: Rows{Activities: 5}, connections: 1, connectedUID: "new"}, true, ""},
+		"activity gone":      {ownedRows{before: Rows{1, 1}, connections: 1, connectedUID: "123"}, false, "has 1 activities and 1 deletion fences"},
+		"fence added":        {ownedRows{before: Rows{2, 2}, connections: 1, connectedUID: "123"}, false, "has 2 activities and 2 deletion fences"},
+		"new activity":       {ownedRows{before: Rows{1, 1}, after: Rows{1, 0}, connections: 1, connectedUID: "123"}, false, already},
+		"new fence":          {ownedRows{before: rows, after: Rows{0, 1}, connections: 1, connectedUID: "123"}, false, already},
+		"old activity again": {ownedRows{before: Rows{1, 0}, after: rows, connections: 1, connectedUID: "new"}, true, "rows under the old UID again"},
+		"no connection":      {ownedRows{before: rows}, false, connection},
+		"other owner":        {ownedRows{before: rows, connections: 1, connectedUID: "other"}, false, connection},
+		"two connections":    {ownedRows{before: rows, connections: 2, connectedUID: "123"}, false, connection},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report := Report{}
+			if moved := tc.found.check(&record, &report); moved != tc.moved {
+				t.Errorf("moved = %t", moved)
+			}
+			if got := strings.Join(report.Problems, "; "); (tc.problem == "") != (got == "") || !strings.Contains(got, tc.problem) {
+				t.Errorf("problems = %q, want %q", got, tc.problem)
 			}
 		})
 	}

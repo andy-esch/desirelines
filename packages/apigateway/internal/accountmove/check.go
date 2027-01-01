@@ -1,5 +1,6 @@
 // Package accountmove moves one account from its Strava athlete ID to a random UID.
-// The move is unfinished: it doesn't change PostgreSQL yet, so no command offers it.
+// The move is unfinished: nothing verifies it or removes the old login yet, so no
+// command offers it.
 package accountmove
 
 import (

@@ -190,11 +190,12 @@ func TestReviewNamesExactlyTheMovedAccounts(t *testing.T) {
 }
 
 func TestPostgresTargetNamesOneDatabaseWithoutItsLogin(t *testing.T) {
-	got, err := PostgresTarget("postgresql://someone:hunter2@db.example.test:6543/app?sslmode=require")
+	got, err := PostgresTarget("postgresql://someone:hunter2@DB.example.test:6543/app?sslmode=require")
 	if err != nil || got != "db.example.test:6543/app" {
 		t.Fatalf("target = %q, %v", got, err)
 	}
-	for _, url := range []string{"postgresql://someone:hunter2@a.example.test,b.example.test/app", "postgresql://someone:hunter2@a:bad/app"} {
+	for _, url := range []string{"postgresql://someone:hunter2@a.example.test,b.example.test/app", "postgresql://someone:hunter2@a:bad/app",
+		"postgresql://someone:hunter2@a/app?options=endpoint%3Db", "postgresql://someone:hunter2@a/app?hostaddr=127.0.0.1"} {
 		if got, err = PostgresTarget(url); err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("target = %q, %v", got, err)
 		}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -99,6 +100,9 @@ func TestMoveRowsOnTheRealSchema(t *testing.T) {
 		`INSERT INTO desirelines.activities(id, user_id, source, type, sport, start_date_local, year, distance, moving_time, elapsed_time)
  OVERRIDING SYSTEM VALUE VALUES (900000001, '` + athlete + `', 'strava', 'Run', 'running', '2026-01-02', 2026, 1, 1, 1), (900000002, 'bystander', 'strava', 'Run', 'running', '2026-01-02', 2026, 1, 1, 1)`,
 		"INSERT INTO desirelines.activity_external_ids(source, external_id, activity_id, external_owner_id) VALUES ('strava', '900000001', 900000001, '" + athlete + "')",
+		// Like the admin login, this one is bound by row-level security but owns the tables.
+		"CREATE ROLE move_rows_admin IN ROLE desirelines_ddl_grp; CREATE ROLE move_rows_service",
+		"SET LOCAL ROLE move_rows_admin",
 	} {
 		if err = exec(statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -123,6 +127,20 @@ func TestMoveRowsOnTheRealSchema(t *testing.T) {
 	}
 	if err = errors.Join(writer.Rollback(t.Context()), exec("ROLLBACK TO before")); err != nil {
 		t.Fatal(err)
+	}
+	for statement, problem := range map[string]string{
+		"ALTER TABLE desirelines.activity_deletion_fences FORCE ROW LEVEL SECURITY":                            "RLS-filtered",
+		"RESET ROLE; GRANT USAGE ON SCHEMA desirelines TO move_rows_service; SET LOCAL ROLE move_rows_service": "use the admin login",
+	} {
+		if err = exec(statement); err != nil {
+			t.Fatal(err)
+		}
+		if err = moveRows(t.Context(), tx, &record); err == nil || !strings.Contains(err.Error(), problem) {
+			t.Fatalf("error = %v, want %s", err, problem)
+		}
+		if err = exec("ROLLBACK TO before"); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for range 2 { // The second run finds nothing to do.

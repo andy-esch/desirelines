@@ -102,7 +102,7 @@ func TestMoveWithARealEmailedLink(t *testing.T) {
 	if status := settings(login.LocalID, login.LocalID, login.IDToken); status != http.StatusForbidden {
 		t.Fatalf("new login before the move: %d", status)
 	}
-	record, err := m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: login.LocalID}, approval)
+	record, err := m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: login.LocalID}, m.approval)
 	if err != nil || record.Step != accountmove.StepRowsMoved {
 		t.Fatalf("move = %+v, %v", record, err)
 	}
