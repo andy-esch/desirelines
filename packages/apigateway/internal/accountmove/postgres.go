@@ -104,20 +104,22 @@ func checkEnforcement(ctx context.Context, tx pgx.Tx, report *Report) error {
 
 // checkMovedRows looks again at a finished step, because later steps build on it.
 func (m *Mover) checkMovedRows(ctx context.Context, record *Record) error {
-	err := m.inPostgres(ctx, &pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := checkAccess(ctx, tx); err != nil {
-			return err
-		}
-		moved, err := rowsMoved(ctx, tx, record)
-		if err == nil && !moved {
-			return blocked("PostgreSQL still names the old UID, but the move recorded that step as finished")
-		}
-		return err
-	})
+	err := m.inPostgres(ctx, &pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error { return requireMovedRows(ctx, tx, record) })
 	if err != nil {
 		return fmt.Errorf("check moved rows: %w", err)
 	}
 	return nil
+}
+
+func requireMovedRows(ctx context.Context, tx pgx.Tx, record *Record) error {
+	if err := checkAccess(ctx, tx); err != nil {
+		return err
+	}
+	moved, err := rowsMoved(ctx, tx, record)
+	if err == nil && !moved {
+		return blocked("PostgreSQL still names the old UID")
+	}
+	return err
 }
 
 // moveRows gives the new UID every row that the old one owns, or changes nothing. The
@@ -200,8 +202,8 @@ type ownedRows struct {
 }
 
 // check reports whether the rows have moved. The connection row decides, because it moves
-// in the same transaction as the rest: once it names the new UID, that account may gain
-// and lose rows normally. Before that, every count must match.
+// in the same transaction as the rest. Before that, every count must match. Afterwards the
+// account may gain rows, but never lose any: deleting an activity leaves a fence.
 func (r *ownedRows) check(record *Record, report *Report) bool {
 	moved := r.connectedUID == record.NewUID
 	switch {
@@ -209,6 +211,9 @@ func (r *ownedRows) check(record *Record, report *Report) bool {
 		report.problem("PostgreSQL's connection row isn't the one that this move recorded")
 	case moved && r.before != Rows{}:
 		report.problem("PostgreSQL has rows under the old UID again")
+	case moved && r.after.Activities+r.after.DeletionFences < record.Activities+record.DeletionFences:
+		report.problem("PostgreSQL has only %d activities and %d deletion fences for the new UID, but the move recorded %d and %d",
+			r.after.Activities, r.after.DeletionFences, record.Activities, record.DeletionFences)
 	case !moved && r.after != Rows{}:
 		report.problem("PostgreSQL already has rows for the new UID")
 	case !moved && r.before != Rows{Activities: record.Activities, DeletionFences: record.DeletionFences}:

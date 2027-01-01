@@ -125,10 +125,7 @@ func (c *Checker) Check(ctx context.Context, pair Pair) (Report, error) {
 		"Deliveries have been held for at least ten minutes. Queue sizes arrive late.",
 		"A PostgreSQL backup branch exists, and Firestore's recovery window covers the move.",
 	}}
-	if err := pair.Validate(); err != nil {
-		return report, err
-	}
-	if err := c.validateException(); err != nil {
+	if err := c.ValidatePair(pair); err != nil {
 		return report, err
 	}
 	for _, check := range []func(context.Context, *Report) error{
@@ -149,7 +146,11 @@ func (c *Checker) Check(ctx context.Context, pair Pair) (Report, error) {
 	return report, nil
 }
 
-func (c *Checker) validateException() error {
+// ValidatePair checks the pair and the dev exception. It needs no clients.
+func (c *Checker) ValidatePair(pair Pair) error {
+	if err := pair.Validate(); err != nil {
+		return err
+	}
 	if !c.AllowMissingGrant {
 		return nil
 	}

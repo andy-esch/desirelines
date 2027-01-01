@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -89,10 +90,14 @@ func TestMoveCheckOptions(t *testing.T) {
 	}
 }
 
+var (
+	moveArgs     = []string{"--mode=move", "--project=p", "--database=d", "--confirm-project=p", "--old-uid=123", "--new-uid=abc"}
+	approvalArgs = []string{"--new-email=new@example.test", "--backup=before", "--postgres-target=db:5432/app", "--deliveries-held"}
+	checkArgs    = []string{"--mode=move-check", "--project=p", "--database=d", "--old-uid=123", "--new-uid=abc"}
+)
+
 func TestMoveOptions(t *testing.T) {
-	good := []string{"--mode=move", "--project=p", "--database=d", "--confirm-project=p", "--old-uid=123", "--new-uid=abc"}
-	approval := []string{"--new-email=new@example.test", "--backup=before", "--postgres-target=db:5432/app", "--deliveries-held"}
-	got, err := parseOptions(slices.Concat(good, approval))
+	got, err := parseOptions(slices.Concat(moveArgs, approvalArgs))
 	want := accountmove.Approval{Email: "new@example.test", Backup: "before", PostgresTarget: "db:5432/app", Paused: true}
 	if err != nil || got.approval != want {
 		t.Fatalf("approval = %+v, %v", got.approval, err)
@@ -106,6 +111,44 @@ func TestMoveOptions(t *testing.T) {
 		if _, err = parseOptions(args); err == nil {
 			t.Errorf("accepted %q", args)
 		}
+	}
+	for _, flag := range approvalArgs {
+		if _, err = parseOptions(append(slices.Clone(checkArgs), flag)); err == nil {
+			t.Errorf("move-check accepted %q", flag)
+		}
+	}
+}
+
+func TestMoveIsRefusedBeforeCreatingClients(t *testing.T) {
+	t.Setenv("POSTGRES_CONNECTION_STRING", "postgresql://user@db:5432/app")
+	validate := func(args ...string) error {
+		t.Helper()
+		config, parseErr := parseOptions(args)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		return validateMove(&config)
+	}
+	err := errors.Join(validate(slices.Concat(moveArgs, approvalArgs)...), validate(checkArgs...), validate("--project=p", "--database=d"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range approvalArgs {
+		if err = validate(slices.Concat(moveArgs, approvalArgs[:i], approvalArgs[i+1:])...); err == nil {
+			t.Errorf("accepted a move without %q", approvalArgs[i])
+		}
+	}
+	for _, args := range [][]string{slices.Concat(moveArgs, approvalArgs), checkArgs} {
+		if err = validate(append(slices.Clone(args), "--allow-missing-grant")...); err == nil || !strings.Contains(err.Error(), "only in a dev project") {
+			t.Errorf("exception outside dev: %v", err)
+		}
+	}
+	if err = run(t.Context(), moveArgs, io.Discard); err == nil || !strings.Contains(err.Error(), "a move needs") {
+		t.Errorf("unapproved move: %v", err)
+	}
+	t.Setenv("POSTGRES_CONNECTION_STRING", "")
+	if err = validate(checkArgs...); err == nil || !strings.Contains(err.Error(), "POSTGRES_CONNECTION_STRING") {
+		t.Errorf("no database: %v", err)
 	}
 }
 

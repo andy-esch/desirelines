@@ -151,6 +151,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if manifestErr != nil {
 		return manifestErr
 	}
+	if moveErr := validateMove(&config); moveErr != nil {
+		return moveErr
+	}
 	db, clientErr := firestore.NewClientWithDatabase(ctx, config.project, config.database)
 	if clientErr != nil {
 		return commandError("Firestore client", clientErr)
@@ -169,20 +172,35 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if cloudErr != nil {
 			return commandError("cloud clients", cloudErr)
 		}
-		if config.mode == modeMove {
-			return move(ctx, &config, db, cloud, out)
-		}
-		return moveCheck(ctx, &config, db, cloud, out)
+		return moveOperation(ctx, &config, db, cloud, out)
 	default:
 		return inventoryOperation(ctx, &config, db, store, &manifest, out)
 	}
 }
 
-func moveChecker(ctx context.Context, config *options, db *firestore.Client, operations accountmove.Operations) (accountmove.Checker, error) {
-	postgresURL := os.Getenv("POSTGRES_CONNECTION_STRING")
-	if postgresURL == "" {
-		return accountmove.Checker{}, errors.New("POSTGRES_CONNECTION_STRING required to move an account")
+// validateMove refuses what it can before any client exists.
+func validateMove(config *options) error {
+	if config.mode != modeMove && config.mode != modeMoveCheck {
+		return nil
 	}
+	checker := accountmove.Checker{PostgresURL: os.Getenv("POSTGRES_CONNECTION_STRING"), Project: config.project, AllowMissingGrant: config.allowMissingGrant}
+	if checker.PostgresURL == "" {
+		return errors.New("POSTGRES_CONNECTION_STRING required to move an account")
+	}
+	if config.mode == modeMove {
+		return commandError(modeMove, (&accountmove.Mover{Checker: checker}).Validate(config.move, config.approval))
+	}
+	return commandError(modeMoveCheck, checker.ValidatePair(config.move))
+}
+
+func moveOperation(ctx context.Context, config *options, db *firestore.Client, operations accountmove.Operations, out io.Writer) error {
+	if config.mode == modeMove {
+		return move(ctx, config, db, operations, out)
+	}
+	return moveCheck(ctx, config, db, operations, out)
+}
+
+func moveChecker(ctx context.Context, config *options, db *firestore.Client, operations accountmove.Operations) (accountmove.Checker, error) {
 	auth, authErr := authClient(ctx, config.project)
 	if authErr != nil {
 		return accountmove.Checker{}, authErr
@@ -192,7 +210,7 @@ func moveChecker(ctx context.Context, config *options, db *firestore.Client, ope
 		return accountmove.Checker{}, commandError("login reader", loginErr)
 	}
 	return accountmove.Checker{
-		Auth: auth, Logins: logins, Firestore: db, PostgresURL: postgresURL, Operations: operations,
+		Auth: auth, Logins: logins, Firestore: db, PostgresURL: os.Getenv("POSTGRES_CONNECTION_STRING"), Operations: operations,
 		Project: config.project, Database: config.database, AllowMissingGrant: config.allowMissingGrant,
 	}, nil
 }
@@ -210,7 +228,7 @@ func move(ctx context.Context, config *options, db *firestore.Client, operations
 	}}
 	record, moveErr := mover.Move(ctx, config.move, config.approval)
 	if moveErr != nil && record != nil {
-		return commandError(fmt.Sprintf("move stopped after step %q; run it again once this is settled", record.Step), moveErr)
+		return commandError(fmt.Sprintf("move stopped; the last confirmed step is %q; run it again once this is settled", record.Step), moveErr)
 	}
 	if moveErr != nil {
 		return commandError(modeMove, moveErr)

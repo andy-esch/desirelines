@@ -104,10 +104,10 @@ func TestMoveWithARealEmailedLink(t *testing.T) {
 	if status := settings(login.LocalID, login.LocalID, login.IDToken); status != http.StatusForbidden {
 		t.Fatalf("new login before the move: %d", status)
 	}
-	config := options{project: testProject, database: m.manifest.Database, move: accountmove.Pair{OldUID: ownerUID, NewUID: login.LocalID}, approval: m.approval}
+	config := options{mode: modeMove, project: testProject, database: m.manifest.Database, move: accountmove.Pair{OldUID: ownerUID, NewUID: login.LocalID}, approval: m.approval}
 	steps := func(operations accountmove.Operations) (string, error) {
 		m.output.Reset()
-		moveErr := move(m.ctx, &config, m.db, operations, &m.output)
+		moveErr := moveOperation(m.ctx, &config, m.db, operations, &m.output)
 		names := []string{}
 		for decoder := json.NewDecoder(&m.output); decoder.More(); {
 			var record accountmove.Record
@@ -123,7 +123,7 @@ func TestMoveWithARealEmailedLink(t *testing.T) {
 	if got != "recorded switched locked_out" {
 		t.Errorf("steps = %q", got)
 	}
-	requireErrorContains(t, err, `move stopped after step "locked_out"`)
+	requireErrorContains(t, err, `the last confirmed step is "locked_out"`)
 	if got, err = steps(fakeOperations{}); err != nil || got != "rows_moved verified finished" {
 		t.Errorf("steps = %q, %v", got, err)
 	}

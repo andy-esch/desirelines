@@ -69,6 +69,8 @@ func (e *BlockedError) Error() string {
 	return "the move is blocked: " + strings.Join(e.Problems, "; ")
 }
 
+const otherEmail = "the new login has another email address than the one confirmed"
+
 var errOldLoginGone = blocked("the old login is gone; settle the deletion that removed it")
 
 func blocked(problems ...string) error { return &BlockedError{Problems: problems} }
@@ -83,7 +85,7 @@ type Mover struct {
 // Move starts a move or continues an unfinished one. Every step can run again, and
 // none can be undone.
 func (m *Mover) Move(ctx context.Context, pair Pair, approval Approval) (*Record, error) {
-	if err := m.validate(pair, approval); err != nil {
+	if err := m.Validate(pair, approval); err != nil {
 		return nil, err
 	}
 	record, err := m.load(ctx, pair, approval)
@@ -107,7 +109,7 @@ func (m *Mover) Move(ctx context.Context, pair Pair, approval Approval) (*Record
 			return record, stepErr
 		}
 	}
-	return record, m.cleanUp(ctx, record)
+	return record, m.cleanUp(ctx, record, approval)
 }
 
 // advance takes a switched account through every step that the checks can still stop.
@@ -141,12 +143,9 @@ func (m *Mover) advance(ctx context.Context, record *Record, approval Approval) 
 	return m.finish(ctx, record, StepVerified)
 }
 
-// validate reads and changes nothing.
-func (m *Mover) validate(pair Pair, approval Approval) error {
-	if err := pair.Validate(); err != nil {
-		return err
-	}
-	if err := m.validateException(); err != nil {
+// Validate checks what the operator gave. It needs no clients.
+func (m *Mover) Validate(pair Pair, approval Approval) error {
+	if err := m.ValidatePair(pair); err != nil {
 		return err
 	}
 	if approval.Email == "" || !backupName.MatchString(approval.Backup) || !approval.Paused {
@@ -199,7 +198,7 @@ func (m *Mover) start(ctx context.Context, pair Pair, approval Approval) (*Recor
 		return nil, err
 	}
 	if report.NewLoginEmail != approval.Email {
-		report.problem("the new login has another email address than the one confirmed")
+		report.problem(otherEmail)
 	}
 	if len(report.Problems) > 0 {
 		return nil, blocked(report.Problems...)
@@ -473,7 +472,7 @@ func (m *Mover) checkSwitched(ctx context.Context, record *Record, approval Appr
 		return err
 	}
 	if report.NewLoginEmail != approval.Email {
-		report.problem("the new login has another email address than the one confirmed")
+		report.problem(otherEmail)
 	}
 	if err := m.checkMovedConnection(m.direct(ctx), record, &report); err != nil {
 		return err
