@@ -16,11 +16,12 @@ A single Strava webhook produces one trace that spans the dispatcher (Go) → Pu
 
 ```
                                   ┌─────────────────────┐
-   Strava POST /webhook ─────────▶│ desirelines-        │
+   Strava POST /webhook/… ───────▶│ desirelines-        │
                                   │   dispatcher (Go)   │
                                   │                     │
                                   │  spans:             │
-                                  │  - POST /webhook    │ ← otelhttp
+                                  │  - POST /webhook/   │ ← otelhttp
+                                  │      [redacted]     │
                                   │  - dispatcher.      │
                                   │      allowlist_check│
                                   │  - strava.          │

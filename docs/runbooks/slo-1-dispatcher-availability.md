@@ -8,7 +8,7 @@ share this runbook:
 - **Slow burn (6h)** — sustained mild degradation; at 6× normal rate the budget
   depletes in ~5 days. Lower urgency; investigate in the next working session.
 
-**Target**: 99% of `POST /webhook` requests return < 500 over a rolling 30 days.
+**Target**: 99% of webhook `POST` requests return < 500 over a rolling 30 days.
 **Error budget**: roughly 1.5–6 sustained 5xx per month at typical volume.
 
 **First place to look**:

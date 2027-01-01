@@ -356,14 +356,16 @@ resource "google_monitoring_alert_policy" "dispatcher_bad_request_surge" {
 
       **HIGH**: dispatcher is returning 400 (Bad Request) at >5/min
       sustained for 5 minutes. Legitimate Strava webhook payloads are
-      well-formed; bursts of 400 indicate someone is hitting the
-      `/webhook` endpoint with crafted/replayed payloads.
+      well-formed. A wrong callback path gets a 404, so whoever sends
+      these 400s knows the full callback URL.
 
       **Action**:
-      1. Check dispatcher logs for the rejection reason — proto
-         deserialization vs signature mismatch vs missing required field.
+      1. Check dispatcher logs for the rejection reason — invalid JSON vs
+         a missing or invalid field vs a bad verification request.
       2. Inspect source IPs. Strava webhook traffic comes from
          documented Strava IP ranges; any other origin is the actor.
+         If it isn't Strava, the callback URL leaked: rotate it
+         (docs/runbooks/webhook-callback-capability.md).
       3. If volume is high enough to threaten capacity, block at
          Cloud Run ingress or via Cloud Armor.
       4. If a real Strava-side schema change is the cause (Strava added
