@@ -9,9 +9,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
-	firebaseadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/firebase"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/accountmove"
 )
 
@@ -50,6 +50,13 @@ func emulator(t *testing.T, method, url, token string, body, result any) int {
 	return response.StatusCode
 }
 
+type stoppedAfterSwitch struct{}
+
+func (stoppedAfterSwitch) Problems(context.Context, string) ([]string, error) { return nil, nil }
+func (stoppedAfterSwitch) Running(context.Context, string) ([]string, error) {
+	return []string{"still delivering"}, nil
+}
+
 // A login made by a real emailed link can move, then use the account through the
 // security rules. The old login's session can't.
 func TestMoveWithARealEmailedLink(t *testing.T) {
@@ -83,11 +90,6 @@ func TestMoveWithARealEmailedLink(t *testing.T) {
 	}
 	t.Cleanup(func() { deleteAuthUser(context.WithoutCancel(t.Context()), t, m.auth, login.LocalID) })
 
-	reader, err := firebaseadapter.NewLoginReader(m.ctx, testProject, os.Getenv("FIREBASE_AUTH_EMULATOR_HOST"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.mover.Logins = reader
 	settings := func(uid, owner, token string) int {
 		t.Helper()
 		url := "http://" + os.Getenv("FIRESTORE_EMULATOR_HOST") + "/v1/projects/" + testProject + "/databases/" + m.manifest.Database + "/documents/users/" + uid + "/config/v1"
@@ -102,9 +104,31 @@ func TestMoveWithARealEmailedLink(t *testing.T) {
 	if status := settings(login.LocalID, login.LocalID, login.IDToken); status != http.StatusForbidden {
 		t.Fatalf("new login before the move: %d", status)
 	}
-	record, err := m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: login.LocalID}, m.approval)
-	if err != nil || record.Step != accountmove.StepRowsMoved {
-		t.Fatalf("move = %+v, %v", record, err)
+	config := options{project: testProject, database: m.manifest.Database, move: accountmove.Pair{OldUID: ownerUID, NewUID: login.LocalID}, approval: m.approval}
+	steps := func(operations accountmove.Operations) (string, error) {
+		m.output.Reset()
+		moveErr := move(m.ctx, &config, m.db, operations, &m.output)
+		names := []string{}
+		for decoder := json.NewDecoder(&m.output); decoder.More(); {
+			var record accountmove.Record
+			if err := decoder.Decode(&record); err != nil {
+				t.Fatal(err)
+			}
+			names = append(names, string(record.Step))
+		}
+		return strings.Join(names, " "), moveErr
+	}
+	// The command names the step it stopped at, then goes on from there.
+	got, err := steps(stoppedAfterSwitch{})
+	if got != "recorded switched locked_out" {
+		t.Errorf("steps = %q", got)
+	}
+	requireErrorContains(t, err, `move stopped after step "locked_out"`)
+	if got, err = steps(fakeOperations{}); err != nil || got != "rows_moved verified finished" {
+		t.Errorf("steps = %q, %v", got, err)
+	}
+	if got, err = steps(fakeOperations{}); err != nil || got != "finished" {
+		t.Errorf("steps after the end = %q, %v", got, err)
 	}
 	if status := settings(login.LocalID, login.LocalID, login.IDToken); status != http.StatusOK {
 		t.Errorf("new login after the move: %d", status)

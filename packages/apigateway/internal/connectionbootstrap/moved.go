@@ -14,6 +14,9 @@ import (
 	"google.golang.org/api/iterator"
 )
 
+// OldLoginRemains is the one issue that a move expects before it deletes the old login.
+const OldLoginRemains = "login left from before the move"
+
 // MovedOwner is an account that no longer uses its Strava athlete ID as its UID.
 type MovedOwner struct {
 	UID         string `json:"uid"`
@@ -60,8 +63,11 @@ func (i *Inventory) checkMovedLogins(users map[string]*firebaseauth.ExportedUser
 		if !allowed[uid] || !emailOnlyLogin(users[uid]) {
 			i.issue(uid, "moved account needs admission and an enabled login with only a verified email", true)
 		}
-		if users[moved.Subject] != nil || allowed[moved.Subject] {
-			i.issue(moved.Subject, "login or admission left from before the move", true)
+		if users[moved.Subject] != nil {
+			i.issue(moved.Subject, OldLoginRemains, true)
+		}
+		if allowed[moved.Subject] {
+			i.issue(moved.Subject, "admission left from before the move", true)
 		}
 	}
 }

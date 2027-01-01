@@ -203,8 +203,8 @@ names a moved account.
 
 ### Check an account before moving it
 
-`move-check` reports whether one account can move from its athlete ID to an email login. It
-only reads. The command that moves an account doesn't exist yet.
+`move-check` reports whether one account can [move](#move-an-account) from its athlete ID to an
+email login. It only reads.
 
 ```sh
 just connection-registry --mode move-check --project PROJECT --database DATABASE --old-uid 123 --new-uid NEW_UID
@@ -244,6 +244,56 @@ puts the endpoints back. Then wait at least ten minutes, because queue sizes arr
 before a move names the old UID, and the writer refuses it afterwards. A disconnect deletes the Strava
 token at once, and only the rest of the cleanup waits in the queue. If either arrives, resume deliveries,
 let the queues drain and start again.
+
+### Move an account
+
+**A move can't be undone.** Rehearse it in dev first. Activities are missing from the app until it
+finishes, normally within a few minutes.
+
+1. Pause deploys, backfills and the guarded analytics schedule.
+2. Hold deliveries by clearing the push endpoint of the `postgres-writer`, `deletion-service` and
+   `account-deletion` subscriptions. Record each subscription's settings first. Wait ten minutes.
+
+   ```sh
+   gcloud pubsub subscriptions modify-push-config SUBSCRIPTION --project PROJECT --push-endpoint=""
+   ```
+
+3. Create a PostgreSQL backup branch, and confirm that Firestore's recovery window covers the move.
+4. Run `move-check` until it is `ready`. Compare `postgres_target` with the live database's address:
+   the backup holds the same rows, so nothing else would reveal a mix-up.
+5. Move the account:
+
+   ```sh
+   just connection-registry --mode move --project PROJECT --database DATABASE --confirm-project PROJECT \
+     --old-uid 123 --new-uid NEW_UID --new-email EMAIL --backup BRANCH \
+     --postgres-target HOST:5432/NAME --deliveries-held
+   ```
+
+6. Read the held messages without acknowledging them. Any that name the old UID will be refused.
+   Backfill the year of an added or changed activity, and delete a deleted one from PostgreSQL. If one is
+   a disconnect, settle it before going on.
+7. Resume deliveries and the schedule by applying Terraform, then allow deploys again.
+8. Run [verify](#moved-accounts), sign in by email and compare the activity count. Then delete the
+   backup branch.
+
+It prints the record after each step. The output names both logins, so keep it private.
+
+| Step | What is done |
+| --- | --- |
+| `recorded` | Nothing has moved |
+| `switched` | The new login owns the account, and Strava sign-in is off |
+| `locked_out` | The old login is disabled and its sessions have ended |
+| `rows_moved` | PostgreSQL names the new login |
+| `verified` | Nothing is left under the old UID except its disabled login |
+| `finished` | The old login and the move record are deleted |
+
+**If it stops,** it says why and after which step. Settle that, then run the same command again. It
+continues from there, and prints `finished` if nothing is left to do. Don't delete the move record to start
+over once it has passed `recorded`. If deliveries resumed in the meantime, hold them again and wait ten
+minutes.
+
+If the rows changed during the hold, it stops before moving them. When the change was real, such as a
+deleted activity, set `activities` and `deletion_fences` in `uid_migrations/NEW_UID` to match.
 
 ## Owner-controlled rollout
 

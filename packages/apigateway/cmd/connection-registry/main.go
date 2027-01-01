@@ -31,13 +31,15 @@ const (
 	modeRollback  = "rollback"
 	modeSeal      = "seal"
 	modeMoveCheck = "move-check"
+	modeMove      = "move"
 )
 
 type options struct {
 	mode, project, database, manifest, confirm string
 
-	// For move-check only.
+	// For move-check and move only.
 	move              accountmove.Pair
+	approval          accountmove.Approval
 	region            string
 	allowMissingGrant bool
 }
@@ -64,15 +66,19 @@ func commandError(operation string, err error) error {
 func parseOptions(args []string) (options, error) {
 	var result options
 	flags := flag.NewFlagSet("connection-registry", flag.ContinueOnError)
-	flags.StringVar(&result.mode, "mode", modeInventory, "inventory, freeze, apply, verify, rollback, seal, or move-check")
+	flags.StringVar(&result.mode, "mode", modeInventory, "inventory, freeze, apply, verify, rollback, seal, move-check, or move")
 	flags.StringVar(&result.project, "project", "", "explicit Firebase/GCP project")
 	flags.StringVar(&result.database, "database", "", "explicit Firestore database")
 	flags.StringVar(&result.manifest, "manifest", "", "reviewed JSON manifest (apply/verify/rollback)")
 	flags.StringVar(&result.confirm, "confirm-project", "", "required for mutations; must match --project")
-	flags.StringVar(&result.move.OldUID, "old-uid", "", "move-check: the account's Strava athlete ID")
-	flags.StringVar(&result.move.NewUID, "new-uid", "", "move-check: the email login to move to")
-	flags.StringVar(&result.region, "region", "us-central1", "move-check: Cloud Run region")
-	flags.BoolVar(&result.allowMissingGrant, "allow-missing-grant", false, "move-check: accept a dev account without Strava documents")
+	flags.StringVar(&result.move.OldUID, "old-uid", "", "move-check and move: the account's Strava athlete ID")
+	flags.StringVar(&result.move.NewUID, "new-uid", "", "move-check and move: the email login to move to")
+	flags.StringVar(&result.region, "region", "us-central1", "move-check and move: Cloud Run region")
+	flags.BoolVar(&result.allowMissingGrant, "allow-missing-grant", false, "move-check and move: accept a dev account without Strava documents")
+	flags.StringVar(&result.approval.Email, "new-email", "", "move: the new login's email address, to confirm the pair")
+	flags.StringVar(&result.approval.Backup, "backup", "", "move: the PostgreSQL backup branch's name")
+	flags.StringVar(&result.approval.PostgresTarget, "postgres-target", "", "move: the live database's address, as move-check prints it")
+	flags.BoolVar(&result.approval.Paused, "deliveries-held", false, "move: confirm that deploys are paused and deliveries have been held for ten minutes")
 	if parseErr := flags.Parse(args); parseErr != nil {
 		return result, commandError("flags", parseErr)
 	}
@@ -80,21 +86,31 @@ func parseOptions(args []string) (options, error) {
 		return result, errors.New("explicit --project and --database required; positional arguments are not accepted")
 	}
 	switch result.mode {
-	case modeInventory, modeFreeze, modeApply, modeVerify, modeRollback, modeSeal, modeMoveCheck:
+	case modeInventory, modeFreeze, modeApply, modeVerify, modeRollback, modeSeal, modeMoveCheck, modeMove:
 	default:
 		return result, errors.New("unknown registry mode")
 	}
-	if result.mode == modeMoveCheck {
-		if pairErr := result.move.Validate(); pairErr != nil {
-			return result, commandError("--old-uid and --new-uid", pairErr)
-		}
-	} else if result.move != (accountmove.Pair{}) || result.allowMissingGrant {
-		return result, errors.New("--old-uid, --new-uid and --allow-missing-grant are only for move-check")
+	if moveErr := checkMoveOptions(&result); moveErr != nil {
+		return result, moveErr
 	}
 	if result.mode != modeInventory && result.mode != modeVerify && result.mode != modeMoveCheck && result.confirm != result.project {
 		return result, errors.New("mutation requires --confirm-project matching --project")
 	}
 	return result, nil
+}
+
+func checkMoveOptions(config *options) error {
+	if config.mode == modeMoveCheck || config.mode == modeMove {
+		if pairErr := config.move.Validate(); pairErr != nil {
+			return commandError("--old-uid and --new-uid", pairErr)
+		}
+	} else if config.move != (accountmove.Pair{}) || config.allowMissingGrant {
+		return errors.New("--old-uid, --new-uid and --allow-missing-grant are only for move-check and move")
+	}
+	if config.mode != modeMove && config.approval != (accountmove.Approval{}) {
+		return errors.New("--new-email, --backup, --postgres-target and --deliveries-held are only for move")
+	}
+	return nil
 }
 
 func readManifest(config *options) (connectionbootstrap.Manifest, error) {
@@ -148,10 +164,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return commandError("seal bootstrap", store.Seal(ctx))
 	case modeRollback:
 		return rollback(ctx, store, &manifest, out)
-	case modeMoveCheck:
+	case modeMoveCheck, modeMove:
 		cloud, cloudErr := accountmove.NewCloud(ctx, config.project, config.region)
 		if cloudErr != nil {
 			return commandError("cloud clients", cloudErr)
+		}
+		if config.mode == modeMove {
+			return move(ctx, &config, db, cloud, out)
 		}
 		return moveCheck(ctx, &config, db, cloud, out)
 	default:
@@ -159,23 +178,54 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 }
 
-// moveCheck prints the whole report even when the account isn't ready.
-func moveCheck(ctx context.Context, config *options, db *firestore.Client, operations accountmove.Operations, out io.Writer) error {
+func moveChecker(ctx context.Context, config *options, db *firestore.Client, operations accountmove.Operations) (accountmove.Checker, error) {
 	postgresURL := os.Getenv("POSTGRES_CONNECTION_STRING")
 	if postgresURL == "" {
-		return errors.New("POSTGRES_CONNECTION_STRING required for the move check")
+		return accountmove.Checker{}, errors.New("POSTGRES_CONNECTION_STRING required to move an account")
 	}
 	auth, authErr := authClient(ctx, config.project)
 	if authErr != nil {
-		return authErr
+		return accountmove.Checker{}, authErr
 	}
 	logins, loginErr := firebaseadapter.NewLoginReader(ctx, config.project, os.Getenv("FIREBASE_AUTH_EMULATOR_HOST"))
 	if loginErr != nil {
-		return commandError("login reader", loginErr)
+		return accountmove.Checker{}, commandError("login reader", loginErr)
 	}
-	checker := accountmove.Checker{
+	return accountmove.Checker{
 		Auth: auth, Logins: logins, Firestore: db, PostgresURL: postgresURL, Operations: operations,
 		Project: config.project, Database: config.database, AllowMissingGrant: config.allowMissingGrant,
+	}, nil
+}
+
+// move prints the record after each step. Running it again continues an unfinished move.
+func move(ctx context.Context, config *options, db *firestore.Client, operations accountmove.Operations, out io.Writer) error {
+	checker, checkerErr := moveChecker(ctx, config, db, operations)
+	if checkerErr != nil {
+		return checkerErr
+	}
+	printed := false
+	mover := accountmove.Mover{Checker: checker, Progress: func(record *accountmove.Record) error {
+		printed = true
+		return commandError("encode move step", json.NewEncoder(out).Encode(record))
+	}}
+	record, moveErr := mover.Move(ctx, config.move, config.approval)
+	if moveErr != nil && record != nil {
+		return commandError(fmt.Sprintf("move stopped after step %q; run it again once this is settled", record.Step), moveErr)
+	}
+	if moveErr != nil {
+		return commandError(modeMove, moveErr)
+	}
+	if printed {
+		return nil
+	}
+	return commandError("encode finished move", json.NewEncoder(out).Encode(record)) // It had already finished.
+}
+
+// moveCheck prints the whole report even when the account isn't ready.
+func moveCheck(ctx context.Context, config *options, db *firestore.Client, operations accountmove.Operations, out io.Writer) error {
+	checker, checkerErr := moveChecker(ctx, config, db, operations)
+	if checkerErr != nil {
+		return checkerErr
 	}
 	report, checkErr := checker.Check(ctx, config.move)
 	if checkErr != nil {

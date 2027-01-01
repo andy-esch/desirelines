@@ -28,6 +28,8 @@ const (
 	StepSwitched  Step = "switched"   // Firestore belongs to the new login.
 	StepLockedOut Step = "locked_out" // The old login can't be used.
 	StepRowsMoved Step = "rows_moved" // PostgreSQL belongs to the new login.
+	StepVerified  Step = "verified"   // Nothing is left under the old UID but its disabled login.
+	StepFinished  Step = "finished"   // The old login and the record are gone. Never saved.
 )
 
 // Record tracks an unfinished move at uid_migrations/{new UID}, so that running the
@@ -88,26 +90,55 @@ func (m *Mover) Move(ctx context.Context, pair Pair, approval Approval) (*Record
 	if err != nil {
 		return nil, err
 	}
+	if record == nil {
+		if record, err = m.findFinished(ctx, pair, approval); record != nil || err != nil {
+			return record, err
+		}
+	}
 	if record == nil || record.Step == StepRecorded {
 		if record, err = m.start(ctx, pair, approval); err != nil {
 			return record, err
 		}
 	}
+	// The old login may already be gone once every check has passed, and a deletion may
+	// have removed the new account since. Neither should keep the old login alive.
+	if record.Step != StepVerified {
+		if stepErr := m.advance(ctx, record, approval); stepErr != nil {
+			return record, stepErr
+		}
+	}
+	return record, m.cleanUp(ctx, record)
+}
+
+// advance takes a switched account through every step that the checks can still stop.
+func (m *Mover) advance(ctx context.Context, record *Record, approval Approval) error {
 	// Someone can change either login between runs, so check even a finished step.
-	if checkErr := m.checkSwitched(ctx, record, approval); checkErr != nil {
-		return record, checkErr
+	if err := m.checkSwitched(ctx, record, approval); err != nil {
+		return err
 	}
 	if record.Step == StepSwitched {
-		if lockErr := m.lockOut(ctx, record); lockErr != nil {
-			return record, lockErr
+		if err := m.lockOut(ctx, record); err != nil {
+			return err
 		}
-	} else if loginErr := m.checkOldLogin(ctx, record.OldUID, true); loginErr != nil {
-		return record, loginErr
+	} else if err := m.checkOldLogin(ctx, record.OldUID, true); err != nil {
+		return err
 	}
 	if record.Step == StepLockedOut {
-		return record, m.movePostgres(ctx, record)
+		if err := m.movePostgres(ctx, record); err != nil {
+			return err
+		}
 	}
-	return record, m.checkMovedRows(ctx, record)
+	problems, err := m.Operations.Running(ctx, record.OldUID)
+	if err != nil {
+		return fmt.Errorf("check operations: %w", err)
+	}
+	if len(problems) > 0 {
+		return blocked(problems...)
+	}
+	if verifyErr := m.verify(ctx, record, connectionbootstrap.OldLoginRemains); verifyErr != nil {
+		return verifyErr
+	}
+	return m.finish(ctx, record, StepVerified)
 }
 
 // validate reads and changes nothing.
@@ -154,7 +185,7 @@ func (m *Mover) load(ctx context.Context, pair Pair, approval Approval) (*Record
 		return nil, blocked("this move was recorded with another old login, backup or database")
 	}
 	switch record.Step {
-	case StepRecorded, StepSwitched, StepLockedOut, StepRowsMoved:
+	case StepRecorded, StepSwitched, StepLockedOut, StepRowsMoved, StepVerified:
 		return &record, nil
 	default:
 		return nil, fmt.Errorf("unknown move step %q", record.Step)
