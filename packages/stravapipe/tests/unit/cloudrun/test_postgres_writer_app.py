@@ -15,6 +15,10 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 import pytest
 
+from stravapipe.adapters.firestore.activity_connection import (
+    ConnectionConflictError,
+    ConnectionNotFoundError,
+)
 from stravapipe.cloudrun.postgres_writer_app import app
 from stravapipe.domain import StandardActivity
 from stravapipe.domain.ownership import ActivityOwner
@@ -1279,12 +1283,7 @@ class TestLifespanCleanup:
 
 @pytest.mark.parametrize("aspect", ["create", "update", "delete"])
 @pytest.mark.parametrize("failure", ["missing", "conflict", "unavailable"])
-def test_registry_failure_retries_without_sql(client, aspect, failure):
-    from stravapipe.adapters.firestore.activity_connection import (
-        ConnectionConflictError,
-        ConnectionNotFoundError,
-    )
-
+def test_registry_failure_retries_legacy_event_without_sql(client, aspect, failure):
     errors = {
         "missing": ConnectionNotFoundError("missing or inactive"),
         "conflict": ConnectionConflictError("inconsistent pair"),
@@ -1367,7 +1366,6 @@ def test_tagged_event_passes_captured_generation_to_sql(client, aspect):
         ("uid", "invalid/path", 422),
         ("generation", None, 422),
         ("generation", "2026-12-03T00:00:00.000Z", 422),
-        ("generation", "2026-12-03T00:00:00Z", 500),
         ("uid", "other-owner", 500),
     ],
 )
@@ -1385,6 +1383,66 @@ def test_bad_tagged_events_never_fall_back_to_legacy(client, field, value, statu
             json=make_pubsub_body(make_webhook_payload(aspect_type="delete"), attrs),
         )
     assert response.status_code == status
+    uow.assert_not_called()
+
+
+@pytest.mark.parametrize("aspect", ["create", "update", "delete"])
+@pytest.mark.parametrize("ended", ["missing_or_held", "reconnected"])
+def test_tagged_event_from_an_ended_connection_is_skipped(client, aspect, ended):
+    resolver = app.state.connection_resolver
+    if ended == "missing_or_held":
+        resolver.resolve.side_effect = ConnectionNotFoundError("missing or inactive")
+    else:
+        resolver.resolve.return_value = ActivityOwner(
+            "app-test", "98765", "2026-12-03T00:00:00Z"
+        )
+    app.state.stale_connection_counter = MagicMock()
+    payload = make_webhook_payload(aspect_type=aspect, raw_activity=SAMPLE_RAW_ACTIVITY)
+    with patch("stravapipe.cloudrun.postgres_writer_app.SqlAlchemyUnitOfWork") as uow:
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(payload, ACTIVITY_ATTRIBUTES),
+        )
+    assert response.status_code == 200
+    assert response.json()["status"] == "skipped"
+    assert response.json()["reason"] == "stale_connection"
+    app.state.stale_connection_counter.add.assert_called_once_with(
+        1, {"aspect_type": aspect}
+    )
+    uow.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error", [ConnectionConflictError("conflict"), RuntimeError("unavailable")]
+)
+def test_tagged_event_retries_when_the_registry_cannot_answer(client, error):
+    app.state.connection_resolver.resolve.side_effect = error
+    with patch("stravapipe.cloudrun.postgres_writer_app.SqlAlchemyUnitOfWork") as uow:
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(
+                make_webhook_payload(aspect_type="delete"), ACTIVITY_ATTRIBUTES
+            ),
+        )
+    assert response.status_code == 500
+    uow.assert_not_called()
+
+
+def test_tagged_event_for_a_moved_account_is_kept_for_review(client):
+    app.state.connection_resolver.resolve.return_value = ActivityOwner(
+        "new-owner", "98765", "2026-12-03T00:00:00Z"
+    )
+    with patch("stravapipe.cloudrun.postgres_writer_app.SqlAlchemyUnitOfWork") as uow:
+        response = client.post(
+            "/",
+            headers=make_cloudevent_headers(),
+            json=make_pubsub_body(
+                make_webhook_payload(aspect_type="delete"), ACTIVITY_ATTRIBUTES
+            ),
+        )
+    assert response.status_code == 500
     uow.assert_not_called()
 
 

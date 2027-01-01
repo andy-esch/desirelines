@@ -98,8 +98,12 @@ requires a writer that checks the captured binding in its write transaction.
 
 The [writer](../../packages/stravapipe/src/stravapipe/cloudrun/postgres_writer_app.py)
 checks the complete binding against the active registry pair before opening a
-PostgreSQL transaction. An untagged delivery uses the legacy registry routing and
-carries no generation. [DLQ replay](../runbooks/dlq-redrive.md) preserves the
+PostgreSQL transaction. If that connection was removed, held for disconnection or
+replaced by a newer generation for the same UID, the writer acknowledges the event,
+logs it, counts it and writes nothing. It retries when the registry can't be read, the
+pair is inconsistent, or the athlete now belongs to another UID. An untagged delivery
+uses the legacy registry routing and carries no generation, so a missing connection is
+retried too. [DLQ replay](../runbooks/dlq-redrive.md) preserves the
 original attributes.
 
 Verify that the binding-aware writer serves all traffic in each environment

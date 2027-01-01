@@ -8,7 +8,7 @@ Activity data is now provided inline in the enriched event from the dispatcher
 (raw_activity field) rather than fetched from the Strava API by this service.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from stravapipe.adapters.firestore.activity_connection import (
     PROVIDER,
+    ConnectionNotFoundError,
     ConnectionResolver,
     validate_generation,
     validate_uid,
@@ -32,7 +33,10 @@ from stravapipe.adapters.postgres import SqlAlchemyUnitOfWork
 from stravapipe.adapters.postgres._unit_of_work import create_session_factory
 from stravapipe.cloudrun._lifespan import shutdown_app_resources
 from stravapipe.cloudrun.errors import validate_or_422
-from stravapipe.cloudrun.webhook_handler import handle_webhook_cloudevent
+from stravapipe.cloudrun.webhook_handler import (
+    AspectCallback,
+    handle_webhook_cloudevent,
+)
 from stravapipe.config import load_postgres_writer_config
 from stravapipe.domain.activity import (
     StandardActivity,
@@ -45,7 +49,13 @@ from stravapipe.ports.out.postgres import (
     InsertResult,
     MetadataUpdateResult,
 )
-from stravapipe.shared.constants import ACTIVITY_SOURCE, ResponseStatus, SkipReason
+from stravapipe.shared.constants import (
+    ACTIVITY_SOURCE,
+    DEFAULT_UNKNOWN,
+    ResponseStatus,
+    SkipReason,
+    WebhookField,
+)
 from stravapipe.shared.correlation import get_dispatcher_received_at_ms
 from stravapipe.shared.logging import log_best_effort, setup_logging
 from stravapipe.shared.metrics import record_duration, setup_metrics
@@ -66,6 +76,10 @@ from stravapipe.shared.tracing import (
 from stravapipe.types.generated import webhook_pb2 as pb
 
 logger = setup_logging(__name__)
+
+OwnedCallback = Callable[
+    [pb.WebhookEvent, dict[str, Any], str, ActivityOwner], Awaitable[WebhookResponse]
+]
 
 
 def _pg_span(
@@ -203,6 +217,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "resurrected (late/reordered CREATE after a DELETE)."
             ),
         )
+        # Connection fence: incremented when a tagged event is dropped because the
+        # Strava connection it was captured under has been removed, held for
+        # disconnection or replaced.
+        app.state.stale_connection_counter = meter.create_counter(
+            "desirelines.io/stravapipe/write/stale_connection_dropped",
+            description=(
+                "Activity events dropped because the Strava connection they "
+                "were captured under has ended."
+            ),
+        )
         # End-to-end webhook freshness: time from dispatcher receiving the
         # Strava webhook to the activity row landing in postgres. Anchors
         # SLO 3 (data freshness). The dispatcher stamps a
@@ -287,7 +311,13 @@ def _resolve_owner(
     event: pb.WebhookEvent,
     attributes: dict[str, str],
     resolver: ConnectionResolver,
-) -> ActivityOwner:
+) -> ActivityOwner | None:
+    """Return the event's owner, or None when its captured connection has ended.
+
+    Only a tagged delivery can be proven stale: a connection's generation never
+    comes back, so a retry can't succeed. A legacy delivery carries none, and a
+    registry outage or conflict proves nothing, so those raise and are retried.
+    """
     if event.owner_id <= 0 or event.object_id <= 0:
         raise ActivityOwnershipError("activity event requires positive provider IDs")
 
@@ -312,9 +342,41 @@ def _resolve_owner(
         raise HTTPException(422, "Invalid activity ownership binding") from exc
 
     captured = ActivityOwner(uid, subject, generation)
-    if resolver.resolve(subject) != captured:
+    try:
+        current = resolver.resolve(subject)
+    except ConnectionNotFoundError:
+        return None
+    if current.uid != uid:
+        # The athlete now belongs to another account, for example after an owner
+        # move. Keep the event for review: it may be a live activity.
         raise ActivityOwnershipError("activity connection ownership changed")
-    return captured
+    return captured if current == captured else None
+
+
+def _skip_stale_connection(
+    event: pb.WebhookEvent,
+    event_data: dict[str, Any],
+    correlation_id: str,
+    counter: Counter | None,
+) -> WebhookResponse:
+    """Acknowledge an event whose connection ended, without touching PostgreSQL."""
+    aspect_type = event_data.get(WebhookField.ASPECT_TYPE, DEFAULT_UNKNOWN)
+    logger.warning(
+        "Activity connection has ended, skipping event",
+        extra={
+            "external_id": event.object_id,
+            "aspect_type": aspect_type,
+            "reason": SkipReason.STALE_CONNECTION,
+        },
+    )
+    if counter is not None:
+        counter.add(1, {"aspect_type": aspect_type})
+    return WebhookResponse(
+        status=ResponseStatus.SKIPPED,
+        reason=SkipReason.STALE_CONNECTION,
+        external_id=event.object_id,
+        correlation_id=correlation_id,
+    )
 
 
 @app.post("/")
@@ -326,41 +388,65 @@ async def handle_pubsub(request: Request) -> WebhookResponse:
     webhook_counter = request.app.state.webhook_counter
     stale_counter = request.app.state.stale_event_counter
     resurrection_counter = request.app.state.resurrection_counter
+    stale_connection_counter = request.app.state.stale_connection_counter
     tracer = request.app.state.tracer
     resolver = request.app.state.connection_resolver
     metrics = WriterMetrics(
         pg_hist, freshness_hist, stale_counter, resurrection_counter
     )
 
+    async def on_create(
+        event: pb.WebhookEvent,
+        event_data: dict[str, Any],
+        cid: str,
+        owner: ActivityOwner,
+    ) -> WebhookResponse:
+        return await _handle_create(
+            event, event_data, cid, session_factory, metrics, tracer, owner=owner
+        )
+
+    async def on_update(
+        event: pb.WebhookEvent,
+        event_data: dict[str, Any],
+        cid: str,
+        owner: ActivityOwner,
+    ) -> WebhookResponse:
+        return await _handle_update(
+            event, event_data, cid, session_factory, metrics, tracer, owner=owner
+        )
+
+    async def on_delete(
+        event: pb.WebhookEvent,
+        _event_data: dict[str, Any],
+        cid: str,
+        owner: ActivityOwner,
+    ) -> WebhookResponse:
+        return await _handle_delete(
+            event, cid, session_factory, metrics, tracer, owner=owner
+        )
+
+    def for_owner(handler: OwnedCallback) -> AspectCallback:
+        async def handle(
+            event: pb.WebhookEvent,
+            event_data: dict[str, Any],
+            cid: str,
+            attrs: dict[str, str],
+        ) -> WebhookResponse:
+            owner = _resolve_owner(event, attrs, resolver)
+            if owner is None:
+                return _skip_stale_connection(
+                    event, event_data, cid, stale_connection_counter
+                )
+            return await handler(event, event_data, cid, owner)
+
+        return handle
+
     return await handle_webhook_cloudevent(
         request,
         logger,
-        on_create=lambda event, event_data, cid, attrs: _handle_create(
-            event,
-            event_data,
-            cid,
-            session_factory,
-            metrics,
-            tracer,
-            owner=_resolve_owner(event, attrs, resolver),
-        ),
-        on_update=lambda event, event_data, cid, attrs: _handle_update(
-            event,
-            event_data,
-            cid,
-            session_factory,
-            metrics,
-            tracer,
-            owner=_resolve_owner(event, attrs, resolver),
-        ),
-        on_delete=lambda event, _event_data, cid, attrs: _handle_delete(
-            event,
-            cid,
-            session_factory,
-            metrics,
-            tracer,
-            owner=_resolve_owner(event, attrs, resolver),
-        ),
+        on_create=for_owner(on_create),
+        on_update=for_owner(on_update),
+        on_delete=for_owner(on_delete),
         webhook_counter=webhook_counter,
         tracer=tracer,
         # Service-prefixed so this doesn't collide with another service's

@@ -39,12 +39,16 @@ product-affecting: reads come from PostgreSQL. Repair PG and reconcile via the b
 2. Schema mismatch after a migration that the writer hasn't caught up to.
 3. Connection pool exhaustion under load — see `postgres-pool-exhaustion.md`.
 4. Constraint violation (NOT NULL, FK) from an unexpected payload shape.
+5. Activity ownership mismatch: the athlete now belongs to another UID, or the
+   [connection registry](../guides/activity-connection-registry.md#activity-events-and-backfill)
+   pair is inconsistent. An event from a connection that has ended doesn't land
+   here; the writer drops it and counts `stale_connection_dropped`.
 
 **Quick mitigations**:
 
 - Check Neon first: is the compute suspended or the project over quota?
 - Read one DLQ message; the failure shape in the service logs (schema vs
-  connection vs constraint) tells you which of the causes above applies.
+  connection vs constraint vs ownership) tells you which of the causes above applies.
 - If it was a transient Neon outage, messages replay cleanly once it recovers.
 
 **If still stuck**: check `postgres-query-latency.md` (slow queries hold
