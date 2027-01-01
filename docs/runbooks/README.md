@@ -52,7 +52,9 @@ look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.
 ## SLO burn-rate
 
 Each SLO has a fast-burn (1h) and a slow-burn (6h) alert. Both share one runbook
-— the remediation is the same; only the urgency differs.
+— the remediation is the same; only the urgency differs. Each must also be
+burning over a short window (5m or 30m), so a cleared alert means the failures
+stopped, not that the budget recovered.
 
 - [SLO 1 — dispatcher availability](slo-1-dispatcher-availability.md)
 - [SLO 2 — webhook ingest success](slo-2-webhook-ingest-success.md)
