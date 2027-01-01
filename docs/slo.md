@@ -76,7 +76,7 @@ postgres-writer is on the user-noticed critical path.
 | **Target** | 99% |
 | **Window** | Rolling 30 days |
 | **Error budget** | ~1.5-6 lost events/month |
-| **Metric source** | Pub/Sub subscription metrics — `(received_message_count - undelivered to DLQ) / received_message_count` for the postgres-writer subscription on `activity-events` |
+| **Metric source** | Pub/Sub subscription metrics — `(received_message_count - undelivered to DLQ) / received_message_count` for the postgres-writer subscription on `activity-events`. An event the writer skips, such as one from a Strava connection that has ended, is acknowledged and counts as good |
 | **Why postgres-writer only, not the BigQuery path** | BigQuery CDC failures are archive-only — user sees no impact when BQ is behind. postgres-writer DLQ failures break the dashboard. Asymmetric importance → only the user-facing one rolls into the SLO. The activity-rows DLQ has its own static-threshold alert. |
 | **Why activity-events only, not deauth-events** | Deauth events are rare and an off-platform concern; the failure mode is "tokens not deleted on time" which is operationally important but not tied to user-noticed product behavior. Separate alert exists. |
 | **Rationale** | Captures the "did my upload appear in the dashboard?" question. Distinct from SLO 1: dispatcher could be 100% available while postgres-writer DLQ rises (e.g. broken DB connection). |
