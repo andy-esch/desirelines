@@ -49,46 +49,63 @@ type RouterConfig struct {
 	EnableSyntheticFaults bool
 }
 
-// PublicRoutes are registered without authentication.
-type PublicRoutes struct {
-	Health            http.HandlerFunc
-	Ready             http.HandlerFunc
-	SportConfig       http.HandlerFunc
-	AuthInitiate      http.HandlerFunc // GET /auth/strava (canonical redirects)
-	AuthInitiateStart http.HandlerFunc // GET /auth/strava/start (state minting)
-	AuthCallback      http.HandlerFunc // GET /auth/callback
+// Handlers groups the gateway's feature handlers. The identity routes require
+// Admission and IdentityMiddleware. AccountDeletion and SyntheticFault are optional.
+type Handlers struct {
+	Health          HealthHandler
+	Sports          SportsHandler
+	Auth            AuthHandler
+	Activities      ActivitiesHandler
+	Admission       AdmissionHandler
+	AccountDeletion AccountDeletionHandler
+	SyntheticFault  SyntheticHandler
 }
 
-// AuthenticatedRoutes are registered with authentication middleware.
-type AuthenticatedRoutes struct {
-	GetMetadata        http.HandlerFunc
-	GetMetrics         http.HandlerFunc
-	GetSource          http.HandlerFunc
-	GetMapTile         http.HandlerFunc // GET /activities/map/tiles/{z}/{x}/{y}
-	GetMapTileJSON     http.HandlerFunc // GET /activities/map/tiles.json
-	GetMapRegions      http.HandlerFunc // GET /activities/map/regions
-	GetMapDataset      http.HandlerFunc // GET /activities/map/dataset
-	ListActivities     http.HandlerFunc
-	GetActivitySummary http.HandlerFunc // GET /activities/summary
-	GetActivityByID    http.HandlerFunc
+// HealthHandler serves liveness and readiness probes.
+type HealthHandler interface {
+	HandleLive(http.ResponseWriter, *http.Request)
+	HandleReady(http.ResponseWriter, *http.Request)
+}
 
-	// Admission is POST /identity/admission, behind IdentityMiddleware instead of
-	// AuthMiddleware. It is registered only when both are set.
-	Admission http.HandlerFunc
+// SportsHandler serves the public sport configuration.
+type SportsHandler interface {
+	HandleConfig(http.ResponseWriter, *http.Request)
+}
 
-	// AccountDeletion is POST /identity/deletion, behind IdentityMiddleware so it can
-	// be repeated after access has ended. Leave it nil to keep the route off.
-	AccountDeletion http.HandlerFunc
+// AuthHandler handles the Strava OAuth flow.
+type AuthHandler interface {
+	HandleInitiate(http.ResponseWriter, *http.Request)
+	HandleInitiateStart(http.ResponseWriter, *http.Request)
+	HandleCallback(http.ResponseWriter, *http.Request)
+}
 
-	// SyntheticFault is registered only when EnableSyntheticFaults is
-	// true (typically: any non-production environment). When non-nil
-	// and enabled, it's wired at `/v1/__synthetic_fault__` for
-	// validating that the SLO burn-rate alerts AND the per-response-
-	// code security alerts actually fire. Accepts an optional
-	// `?code=N` query param to choose which response code to return;
-	// see `internal/synthetic/handler.go` for the allowed-code list
-	// and removal instructions.
-	SyntheticFault http.HandlerFunc
+// ActivitiesHandler serves authenticated activity and map requests.
+type ActivitiesHandler interface {
+	HandleMetadata(http.ResponseWriter, *http.Request)
+	HandleMetrics(http.ResponseWriter, *http.Request)
+	HandleSource(http.ResponseWriter, *http.Request)
+	HandleMapTile(http.ResponseWriter, *http.Request)
+	HandleMapTileJSON(http.ResponseWriter, *http.Request)
+	HandleMapRegions(http.ResponseWriter, *http.Request)
+	HandleMapDataset(http.ResponseWriter, *http.Request)
+	HandleActivitySummary(http.ResponseWriter, *http.Request)
+	HandleListActivities(http.ResponseWriter, *http.Request)
+	HandleGetActivity(http.ResponseWriter, *http.Request)
+}
+
+// AdmissionHandler admits a verified login.
+type AdmissionHandler interface {
+	HandleAdmission(http.ResponseWriter, *http.Request)
+}
+
+// AccountDeletionHandler accepts deletion requests even after access ends.
+type AccountDeletionHandler interface {
+	HandleDeletion(http.ResponseWriter, *http.Request)
+}
+
+// SyntheticHandler serves the opt-in fault endpoint.
+type SyntheticHandler interface {
+	Fault(http.ResponseWriter, *http.Request)
 }
 
 // IsAuthenticatedActivityRequest reports whether r targets an authenticated
@@ -109,12 +126,7 @@ func IsAuthenticatedActivityRequest(r *http.Request) bool {
 // rather than here because it must sit OUTSIDE http.StripPrefix("/api", ...)
 // so otelhttp's WithFilter can match the public path (/api/health, /api/ready)
 // before chi sees the stripped path.
-// hugeParam: PublicRoutes/AuthenticatedRoutes are passed by value intentionally —
-// NewRouter runs once at the composition root (startup), never on a hot path, so
-// copying a handful of func pointers is fine.
-//
-//nolint:gocritic // hugeParam: AuthenticatedRoutes passed by value intentionally (startup-only) — see note above.
-func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, logger *slog.Logger) chi.Router {
+func NewRouter(cfg *RouterConfig, handlers *Handlers, logger *slog.Logger) chi.Router {
 	r := chi.NewRouter()
 
 	// MIDDLEWARE ORDER CONTRACT. chi runs Use-registered middleware
@@ -165,13 +177,13 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 	r.Use(chiMiddleware.Recoverer)
 
 	// Root-level endpoints (health checks)
-	r.Get("/health", public.Health)
+	r.Get("/health", handlers.Health.HandleLive)
 	if cfg.ReadinessMiddleware != nil {
 		// Keep auth failures and dependency results out of intermediary/browser
 		// caches. NoCacheHeaders must wrap the OIDC check to cover its 401s.
-		r.With(NoCacheHeaders, cfg.ReadinessMiddleware.Middleware).Get("/ready", public.Ready)
+		r.With(NoCacheHeaders, cfg.ReadinessMiddleware.Middleware).Get("/ready", handlers.Health.HandleReady)
 	} else {
-		r.Get("/ready", public.Ready)
+		r.Get("/ready", handlers.Health.HandleReady)
 	}
 
 	// Keep the two canonical redirects under the global limiter. Charging
@@ -180,31 +192,31 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 		// OAuth redirects carry state and, on completion, a custom token in the
 		// URL fragment. Prevent browsers/intermediaries caching any flow response.
 		r.Use(NoCacheHeaders)
-		r.Get("/strava", public.AuthInitiate)
+		r.Get("/strava", handlers.Auth.HandleInitiate)
 		if cfg.AuthRateLimiter != nil {
 			r = r.With(cfg.AuthRateLimiter.Middleware)
 		}
-		r.Get("/strava/start", public.AuthInitiateStart)
-		r.Get("/callback", public.AuthCallback)
+		r.Get("/strava/start", handlers.Auth.HandleInitiateStart)
+		r.Get("/callback", handlers.Auth.HandleCallback)
 	})
 
 	// Versioned API routes
 	r.Route("/v1", func(r chi.Router) {
 		// Public endpoints (no auth required)
-		r.Get("/sports/config", public.SportConfig)
+		r.Get("/sports/config", handlers.Sports.HandleConfig)
 
 		// A verified login asks for access here, before AuthMiddleware would let
 		// it in. The per-IP limiter runs first because verification calls Firebase.
-		if cfg.IdentityMiddleware != nil && auth.Admission != nil {
+		if cfg.IdentityMiddleware != nil && handlers.Admission != nil {
 			r.Group(func(r chi.Router) {
 				r.Use(NoCacheHeaders)
 				if cfg.AuthRateLimiter != nil {
 					r.Use(cfg.AuthRateLimiter.Middleware)
 				}
 				r.Use(cfg.IdentityMiddleware.Middleware)
-				r.Post("/identity/admission", auth.Admission)
-				if auth.AccountDeletion != nil {
-					r.Post("/identity/deletion", auth.AccountDeletion)
+				r.Post("/identity/admission", handlers.Admission.HandleAdmission)
+				if handlers.AccountDeletion != nil {
+					r.Post("/identity/deletion", handlers.AccountDeletion.HandleDeletion)
 				}
 			})
 		}
@@ -221,9 +233,9 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 			// burst cap, while still sitting inside root CORS + NoCacheHeaders.
 			if cfg.TileRateLimiter != nil {
 				r.With(cfg.TileRateLimiter.Middleware).
-					Get("/activities/map/tiles/{z}/{x}/{y}", auth.GetMapTile)
+					Get("/activities/map/tiles/{z}/{x}/{y}", handlers.Activities.HandleMapTile)
 			} else {
-				r.Get("/activities/map/tiles/{z}/{x}/{y}", auth.GetMapTile)
+				r.Get("/activities/map/tiles/{z}/{x}/{y}", handlers.Activities.HandleMapTile)
 			}
 
 			// All other authenticated routes share the per-UID JSON limiter.
@@ -233,34 +245,34 @@ func NewRouter(cfg RouterConfig, public PublicRoutes, auth AuthenticatedRoutes, 
 				}
 
 				// Multi-sport endpoints (PostgreSQL backed)
-				r.Get("/activities/{year}/metadata", auth.GetMetadata)
-				r.Get("/activities/{year}/metrics", auth.GetMetrics)
-				r.Get("/activities/{year}/source", auth.GetSource)
+				r.Get("/activities/{year}/metadata", handlers.Activities.HandleMetadata)
+				r.Get("/activities/{year}/metrics", handlers.Activities.HandleMetrics)
+				r.Get("/activities/{year}/source", handlers.Activities.HandleSource)
 
 				// Map subsystem: per-region viewport summary + TileJSON + dataset.
-				r.Get("/activities/map/regions", auth.GetMapRegions)
-				r.Get("/activities/map/tiles.json", auth.GetMapTileJSON)
-				r.Get("/activities/map/dataset", auth.GetMapDataset)
+				r.Get("/activities/map/regions", handlers.Activities.HandleMapRegions)
+				r.Get("/activities/map/tiles.json", handlers.Activities.HandleMapTileJSON)
+				r.Get("/activities/map/dataset", handlers.Activities.HandleMapDataset)
 
 				// Monthly (month × sport × geographic) aggregate for the charts view.
 				// Static segment, so chi matches it ahead of the {id} wildcard below.
-				r.Get("/activities/summary", auth.GetActivitySummary)
+				r.Get("/activities/summary", handlers.Activities.HandleActivitySummary)
 
 				// Individual activity endpoints
 				// Note: {id} occupies the same path segment as {year} above. Routes stay
 				// unambiguous because every {year} route has a sub-path (/metadata,
 				// /metrics, /source) and {id} has none; an /activities/{id}/... route
 				// would collide with them.
-				r.Get("/activities", auth.ListActivities)
-				r.Get("/activities/{id}", auth.GetActivityByID)
+				r.Get("/activities", handlers.Activities.HandleListActivities)
+				r.Get("/activities/{id}", handlers.Activities.HandleGetActivity)
 
 				// Synthetic-fault endpoint for SLO alert rehearsal. Conditional
 				// registration ensures it doesn't appear in the prod route table
 				// at all — see `internal/synthetic/handler.go` for context +
 				// removal steps. Auth-gated so random internet callers can't
 				// burn the SLO budget; only the developer (logged in) can hit it.
-				if cfg.EnableSyntheticFaults && auth.SyntheticFault != nil {
-					r.Get("/__synthetic_fault__", auth.SyntheticFault)
+				if cfg.EnableSyntheticFaults && handlers.SyntheticFault != nil {
+					r.Get("/__synthetic_fault__", handlers.SyntheticFault.Fault)
 				}
 			})
 		})

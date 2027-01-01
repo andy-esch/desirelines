@@ -460,21 +460,22 @@ func initReadinessAuth(ctx context.Context, cfg *config.Config, log *slog.Logger
 
 // buildRouter creates the HTTP router with all handlers wired up.
 func buildRouter(deps *Dependencies) http.Handler {
-	// Create feature handlers with their dependencies
-	healthHandler := health.NewHandlerWithTimeout(deps.repo, deps.logger, deps.readinessTimeout).
-		WithTenantCanary(deps.tenantCanary, deps.readinessCanaryUserID)
-	sportsHandler := sports.NewHandler(deps.logger, deps.sportConfig)
-	activitiesHandler := activities.NewHandler(deps.repo, deps.sportConfig, deps.logger)
+	handlers := &server.Handlers{
+		Health: health.NewHandlerWithTimeout(deps.repo, deps.logger, deps.readinessTimeout).
+			WithTenantCanary(deps.tenantCanary, deps.readinessCanaryUserID),
+		Sports:         sports.NewHandler(deps.logger, deps.sportConfig),
+		Activities:     activities.NewHandler(deps.repo, deps.sportConfig, deps.logger),
+		Auth:           deps.authHandler,
+		Admission:      deps.admission,
+		SyntheticFault: synthetic.NewHandler(deps.logger),
+	}
+	// Keep the interface nil when deletion is disabled. A typed nil pointer
+	// would otherwise register the route.
+	if deps.accountDeletion != nil {
+		handlers.AccountDeletion = deps.accountDeletion
+	}
 
-	// Synthetic-fault handler for SLO + security-alert rehearsal.
-	// Registered only when deps.enableSyntheticFaults is true (non-
-	// production envs). To remove cleanly, delete this assignment +
-	// the SyntheticFault field on AuthenticatedRoutes below + the
-	// `internal/synthetic` package itself.
-	syntheticHandler := synthetic.NewHandler(deps.logger)
-
-	// Configure and create router
-	routerCfg := server.RouterConfig{
+	routerCfg := &server.RouterConfig{
 		CORSHandler:           deps.corsHandler,
 		AuthMiddleware:        deps.authMiddleware,
 		IdentityMiddleware:    deps.identity,
@@ -487,36 +488,7 @@ func buildRouter(deps *Dependencies) http.Handler {
 		EnableSyntheticFaults: deps.enableSyntheticFaults,
 	}
 
-	// initDependencies refuses to return without authHandler set.
-	publicRoutes := server.PublicRoutes{
-		Health:            healthHandler.HandleLive,
-		Ready:             healthHandler.HandleReady,
-		SportConfig:       sportsHandler.HandleConfig,
-		AuthInitiate:      deps.authHandler.HandleInitiate,
-		AuthInitiateStart: deps.authHandler.HandleInitiateStart,
-		AuthCallback:      deps.authHandler.HandleCallback,
-	}
-
-	authRoutes := server.AuthenticatedRoutes{
-		GetMetadata:        activitiesHandler.HandleMetadata,
-		GetMetrics:         activitiesHandler.HandleMetrics,
-		GetSource:          activitiesHandler.HandleSource,
-		GetMapTile:         activitiesHandler.HandleMapTile,
-		GetMapTileJSON:     activitiesHandler.HandleMapTileJSON,
-		GetMapRegions:      activitiesHandler.HandleMapRegions,
-		GetMapDataset:      activitiesHandler.HandleMapDataset,
-		ListActivities:     activitiesHandler.HandleListActivities,
-		GetActivitySummary: activitiesHandler.HandleActivitySummary,
-		GetActivityByID:    activitiesHandler.HandleGetActivity,
-		SyntheticFault:     syntheticHandler.Fault,
-		Admission:          deps.admission.HandleAdmission,
-	}
-
-	if deps.accountDeletion != nil {
-		authRoutes.AccountDeletion = deps.accountDeletion.HandleDeletion
-	}
-
-	return server.NewRouter(routerCfg, publicRoutes, authRoutes, deps.logger)
+	return server.NewRouter(routerCfg, handlers, deps.logger)
 }
 
 // initAuthHandler creates the OAuth auth handler with all its dependencies.

@@ -8,11 +8,46 @@ import (
 	"testing"
 
 	"github.com/andy-esch/desirelines/packages/apigateway/config"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
 	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
+	"github.com/andy-esch/desirelines/packages/apigateway/pkg/cors"
 	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
+
+func TestBuildRouterOmitsUnconfiguredAccountDeletion(t *testing.T) {
+	logger := gcplog.NewNoOpLogger()
+	corsHandler, err := cors.NewHandler(nil, logger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Block at identity verification so neither endpoint needs a live backend.
+	// A typed nil deletion handler would register the route and return 401.
+	router := buildRouter(&Dependencies{
+		logger:         logger,
+		corsHandler:    corsHandler,
+		authMiddleware: &testutil.AuthMiddleware{Block: true},
+		authHandler:    &auth.Handler{},
+		identity:       &testutil.AuthMiddleware{Block: true},
+		admission:      &invitation.Handler{},
+	})
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/v1/identity/admission", http.StatusUnauthorized},
+		{"/v1/identity/deletion", http.StatusNotFound},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, tc.path, http.NoBody))
+		if w.Code != tc.want {
+			t.Errorf("POST %s: got %d, want %d", tc.path, w.Code, tc.want)
+		}
+	}
+}
 
 func TestInitRateLimiters(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

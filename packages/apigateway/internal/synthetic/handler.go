@@ -21,12 +21,11 @@
 // rehearsals):
 //
 //  1. Delete this directory: `packages/apigateway/internal/synthetic/`.
-//  2. In `packages/apigateway/internal/server/router.go`, remove the
-//     `SyntheticFault` field from `AuthenticatedRoutes` and the
-//     conditional route registration that references it.
+//  2. In `packages/apigateway/internal/server/router.go`, remove
+//     SyntheticHandler, the SyntheticFault field on Handlers, and the
+//     conditional route registration.
 //  3. In `packages/apigateway/cmd/apigateway/main.go`, remove the
-//     synthetic handler construction and the `SyntheticFault` field on
-//     the `AuthenticatedRoutes` struct literal.
+//     synthetic handler construction from the Handlers literal.
 //
 // Three small edits across three files. No infrastructure or config
 // changes required.

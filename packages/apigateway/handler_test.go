@@ -17,9 +17,8 @@ import (
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/activities"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/health"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/server"
-	"github.com/andy-esch/desirelines/packages/apigateway/internal/sports"
-	"github.com/andy-esch/desirelines/packages/apigateway/internal/synthetic"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil/routertest"
 	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
 	"github.com/andy-esch/desirelines/packages/apigateway/pkg/cors"
 	"github.com/andy-esch/desirelines/packages/apigateway/pkg/validate"
@@ -62,13 +61,6 @@ func newTestRouterWithSynthetic(activityRepo repository.ActivityRepository, auth
 }
 
 func newTestRouterWithReadiness(activityRepo repository.ActivityRepository, authMW, readinessMW server.AuthMiddleware, allowedOrigins []string, enableSynthetic bool, logger *slog.Logger) chi.Router {
-	// Load sport config for tests (uses embedded config)
-	sportConfig, err := config.NewSportConfig("")
-	if err != nil {
-		//nolint:forbidigo // test setup — embedded config failure means the test binary itself is broken, not a runtime error path
-		panic(fmt.Sprintf("failed to load sport config for tests: %v", err))
-	}
-
 	// Initialize CORS handler
 	corsHandler, err := cors.NewHandler(allowedOrigins, logger, false)
 	if err != nil {
@@ -76,16 +68,7 @@ func newTestRouterWithReadiness(activityRepo repository.ActivityRepository, auth
 		panic(fmt.Sprintf("failed to create CORS handler for tests: %v", err))
 	}
 
-	// Create feature handlers. Zero retry backoff so failure-path tests don't
-	// pay the production retry pause; retry behavior is covered in
-	// internal/health/handler_test.go.
-	healthHandler := health.NewHandlerWithOptions(activityRepo, logger, health.DefaultHealthCheckTimeout, 0)
-	sportsHandler := sports.NewHandler(logger, sportConfig)
-	activitiesHandler := activities.NewHandler(activityRepo, sportConfig, logger)
-	syntheticHandler := synthetic.NewHandler(logger)
-
-	// Configure and create router
-	routerCfg := server.RouterConfig{
+	routerCfg := &server.RouterConfig{
 		CORSHandler:           corsHandler,
 		AuthMiddleware:        authMW,
 		IdentityMiddleware:    &testutil.AuthMiddleware{UserID: "unadmitted"},
@@ -93,33 +76,7 @@ func newTestRouterWithReadiness(activityRepo repository.ActivityRepository, auth
 		EnableSyntheticFaults: enableSynthetic,
 	}
 
-	noopHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
-	publicRoutes := server.PublicRoutes{
-		Health:            healthHandler.HandleLive,
-		Ready:             healthHandler.HandleReady,
-		SportConfig:       sportsHandler.HandleConfig,
-		AuthInitiate:      noopHandler,
-		AuthInitiateStart: noopHandler,
-		AuthCallback:      noopHandler,
-	}
-
-	authRoutes := server.AuthenticatedRoutes{
-		GetMetadata:        activitiesHandler.HandleMetadata,
-		GetMetrics:         activitiesHandler.HandleMetrics,
-		GetSource:          activitiesHandler.HandleSource,
-		GetMapTile:         activitiesHandler.HandleMapTile,
-		GetMapTileJSON:     activitiesHandler.HandleMapTileJSON,
-		GetMapRegions:      activitiesHandler.HandleMapRegions,
-		GetMapDataset:      activitiesHandler.HandleMapDataset,
-		ListActivities:     activitiesHandler.HandleListActivities,
-		GetActivitySummary: activitiesHandler.HandleActivitySummary,
-		GetActivityByID:    activitiesHandler.HandleGetActivity,
-		SyntheticFault:     syntheticHandler.Fault,
-		Admission:          noopHandler,
-		AccountDeletion:    noopHandler,
-	}
-
-	return server.NewRouter(routerCfg, publicRoutes, authRoutes, logger)
+	return server.NewRouter(routerCfg, routertest.NewHandlers(activityRepo, logger), logger)
 }
 
 // TestTileRateLimitScopingAndCORS verifies the dual-profile rate-limit design:
@@ -146,21 +103,14 @@ func TestTileRateLimitScopingAndCORS(t *testing.T) {
 		Rate: 1000, Burst: 1000, Skip: server.IsAuthenticatedActivityRequest,
 	}, logger)
 
-	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	routerCfg := server.RouterConfig{
+	routerCfg := &server.RouterConfig{
 		CORSHandler:     corsHandler,
 		AuthMiddleware:  &testutil.AuthMiddleware{UserID: "test-user"},
 		RateLimiter:     globalLimiter,
 		UserRateLimiter: userLimiter,
 		TileRateLimiter: tileLimiter,
 	}
-	authRoutes := server.AuthenticatedRoutes{
-		GetMetadata: ok, GetMetrics: ok, GetSource: ok,
-		GetMapTile: ok, GetMapRegions: ok, GetMapDataset: ok,
-		ListActivities: ok, GetActivityByID: ok,
-	}
-	publicRoutes := server.PublicRoutes{Health: ok, Ready: ok, SportConfig: ok, AuthInitiate: ok, AuthInitiateStart: ok, AuthCallback: ok}
-	router := server.NewRouter(routerCfg, publicRoutes, authRoutes, logger)
+	router := server.NewRouter(routerCfg, routertest.NewHandlers(&testutil.ActivityRepository{}, logger), logger)
 
 	send := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -219,23 +169,17 @@ func newUIDRateLimitRouter(t *testing.T) http.Handler {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	userKey := func(r *http.Request) string { return middleware.GetUserID(r.Context()) }
 
 	return server.NewRouter(
-		server.RouterConfig{
+		&server.RouterConfig{
 			CORSHandler:     corsHandler,
 			AuthMiddleware:  authMW,
 			RateLimiter:     ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 1, Skip: server.IsAuthenticatedActivityRequest}, logger),
 			UserRateLimiter: ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 2, KeyFunc: userKey}, logger),
 			TileRateLimiter: ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 2, KeyFunc: userKey}, logger),
 		},
-		server.PublicRoutes{Health: ok, Ready: ok, SportConfig: ok, AuthInitiate: ok, AuthInitiateStart: ok, AuthCallback: ok},
-		server.AuthenticatedRoutes{
-			GetMetadata: ok, GetMetrics: ok, GetSource: ok,
-			GetMapTile: ok, GetMapTileJSON: ok, GetMapRegions: ok, GetMapDataset: ok,
-			ListActivities: ok, GetActivitySummary: ok, GetActivityByID: ok,
-		},
+		routertest.NewHandlers(&testutil.ActivityRepository{YearMetadata: &generated.YearMetadata{}}, logger),
 		logger,
 	)
 }

@@ -1,4 +1,4 @@
-package server
+package server_test
 
 import (
 	"context"
@@ -10,8 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/server"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/testutil/routertest"
 	"github.com/andy-esch/desirelines/packages/apigateway/pkg/cors"
+	"github.com/andy-esch/desirelines/packages/apigateway/types/generated"
+	activitiesv1 "github.com/andy-esch/desirelines/packages/apigateway/types/generated/activitiesv1"
 	"github.com/andy-esch/desirelines/packages/shared/gcplog"
 	"github.com/andy-esch/desirelines/packages/shared/ratelimit"
 	"github.com/go-chi/chi/v5"
@@ -28,7 +32,7 @@ func TestRespondJSON(t *testing.T) {
 		w := httptest.NewRecorder()
 
 		data := map[string]string{"message": "hello"}
-		RespondJSON(w, http.StatusOK, data, logger)
+		server.RespondJSON(w, http.StatusOK, data, logger)
 
 		if w.Code != http.StatusOK {
 			t.Errorf("status = %d, want %d", w.Code, http.StatusOK)
@@ -47,7 +51,7 @@ func TestRespondJSON(t *testing.T) {
 			Count int    `json:"count"`
 		}
 		data := TestData{Name: "test", Count: 42}
-		RespondJSON(w, http.StatusOK, data, logger)
+		server.RespondJSON(w, http.StatusOK, data, logger)
 
 		var result TestData
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
@@ -69,7 +73,7 @@ func TestRespondJSON(t *testing.T) {
 		for _, code := range codes {
 			w := httptest.NewRecorder()
 
-			RespondJSON(w, code, nil, logger)
+			server.RespondJSON(w, code, nil, logger)
 
 			if w.Code != code {
 				t.Errorf("status for %d = %d", code, w.Code)
@@ -86,7 +90,7 @@ func TestRespondRawJSON(t *testing.T) {
 		w := httptest.NewRecorder()
 
 		rawJSON := []byte(`{"raw":"data","number":123}`)
-		RespondRawJSON(w, http.StatusOK, rawJSON, logger)
+		server.RespondRawJSON(w, http.StatusOK, rawJSON, logger)
 
 		if w.Code != http.StatusOK {
 			t.Errorf("status = %d, want %d", w.Code, http.StatusOK)
@@ -106,7 +110,7 @@ func TestRespondRawJSON(t *testing.T) {
 
 		// Pre-marshaled JSON
 		rawJSON := []byte(`{"key":"value"}`)
-		RespondRawJSON(w, http.StatusOK, rawJSON, logger)
+		server.RespondRawJSON(w, http.StatusOK, rawJSON, logger)
 
 		// Should be exactly the same, not escaped/quoted
 		if w.Body.String() != `{"key":"value"}` {
@@ -124,7 +128,7 @@ func TestCORSMiddleware(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cors.NewHandler: %v", err)
 		}
-		middleware := CORSMiddleware(c)
+		middleware := server.CORSMiddleware(c)
 
 		nextCalled := false
 		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -149,7 +153,7 @@ func TestCORSMiddleware(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cors.NewHandler: %v", err)
 		}
-		middleware := CORSMiddleware(c)
+		middleware := server.CORSMiddleware(c)
 
 		nextCalled := false
 		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -172,7 +176,7 @@ func TestCORSMiddleware(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cors.NewHandler: %v", err)
 		}
-		middleware := CORSMiddleware(c)
+		middleware := server.CORSMiddleware(c)
 
 		var corsHeaderSet bool
 		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +198,7 @@ func TestCORSMiddleware(t *testing.T) {
 func TestSecurityHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	w := httptest.NewRecorder()
-	SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})).ServeHTTP(w, req)
 
@@ -221,31 +225,37 @@ func corsRequest(method, path string) *http.Request {
 	return req
 }
 
-// noopAuthRoutes returns AuthenticatedRoutes with no-op handlers for testing.
-func noopAuthRoutes() AuthenticatedRoutes {
-	return AuthenticatedRoutes{
-		GetMetadata:     func(w http.ResponseWriter, r *http.Request) {},
-		GetMetrics:      func(w http.ResponseWriter, r *http.Request) {},
-		GetSource:       func(w http.ResponseWriter, r *http.Request) {},
-		GetMapTile:      func(w http.ResponseWriter, r *http.Request) {},
-		GetMapRegions:   func(w http.ResponseWriter, r *http.Request) {},
-		ListActivities:  func(w http.ResponseWriter, r *http.Request) {},
-		GetActivityByID: func(w http.ResponseWriter, r *http.Request) {},
+func testHandlers(logger *slog.Logger) *server.Handlers {
+	repo := &testutil.ActivityRepository{
+		YearMetadata: &generated.YearMetadata{},
+		ActivityList: &activitiesv1.ListActivitiesResponse{},
+		Activity:     &activitiesv1.Activity{Sport: "Ride"},
 	}
+	return routertest.NewHandlers(repo, logger)
 }
 
-// newTestRouter creates a router with no-op handlers for testing
 func newTestRouter(c *cors.Handler, auth *testutil.AuthMiddleware, logger *slog.Logger) chi.Router {
-	return NewRouter(
-		RouterConfig{CORSHandler: c, AuthMiddleware: auth},
-		PublicRoutes{
-			Health:      func(w http.ResponseWriter, r *http.Request) {},
-			Ready:       func(w http.ResponseWriter, r *http.Request) {},
-			SportConfig: func(w http.ResponseWriter, r *http.Request) {},
-		},
-		noopAuthRoutes(),
-		logger,
-	)
+	return server.NewRouter(&server.RouterConfig{CORSHandler: c, AuthMiddleware: auth}, testHandlers(logger), logger)
+}
+
+// Track handler entry separately from middleware calls so a rejection can't
+// pass just because the handler returned the same status.
+type trackedHandlers struct {
+	server.ActivitiesHandler
+	server.HealthHandler
+	called bool
+}
+
+func (h *trackedHandlers) HandleMetadata(http.ResponseWriter, *http.Request) {
+	h.called = true
+}
+
+func (h *trackedHandlers) HandleReady(http.ResponseWriter, *http.Request) {
+	h.called = true
+}
+
+func (h *trackedHandlers) HandleLive(http.ResponseWriter, *http.Request) {
+	h.called = true
 }
 
 // Test NewRouter route registration
@@ -262,8 +272,8 @@ func TestNewRouter_RouteRegistration(t *testing.T) {
 		{"ready endpoint (public)", http.MethodGet, "/ready", false},
 		{"sports config (public)", http.MethodGet, "/v1/sports/config", false},
 		{"metadata (auth)", http.MethodGet, "/v1/activities/2024/metadata", true},
-		{"metrics (auth)", http.MethodGet, "/v1/activities/2024/metrics", true},
-		{"source (auth)", http.MethodGet, "/v1/activities/2024/source", true},
+		{"metrics (auth)", http.MethodGet, "/v1/activities/2024/metrics?sport=cycling", true},
+		{"source (auth)", http.MethodGet, "/v1/activities/2024/source?sport=cycling", true},
 		{"list activities (auth)", http.MethodGet, "/v1/activities", true},
 		{"get activity by ID (auth)", http.MethodGet, "/v1/activities/123", true},
 	}
@@ -274,13 +284,16 @@ func TestNewRouter_RouteRegistration(t *testing.T) {
 			if err != nil {
 				t.Fatalf("cors.NewHandler: %v", err)
 			}
-			auth := &testutil.AuthMiddleware{}
+			auth := &testutil.AuthMiddleware{UserID: "test-user"}
 			router := newTestRouter(c, auth, logger)
 
 			req := corsRequest(tt.method, tt.path)
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
 
+			if w.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200", w.Code)
+			}
 			if auth.Called() != tt.wantAuthCall {
 				t.Errorf("auth.Called() = %v, want %v", auth.Called(), tt.wantAuthCall)
 			}
@@ -297,19 +310,10 @@ func TestNewRouter_AuthBlocking(t *testing.T) {
 	}
 	auth := &testutil.AuthMiddleware{Block: true}
 
-	handlerCalled := false
-	authRoutes := noopAuthRoutes()
-	authRoutes.GetMetadata = func(w http.ResponseWriter, r *http.Request) { handlerCalled = true }
-	router := NewRouter(
-		RouterConfig{CORSHandler: c, AuthMiddleware: auth},
-		PublicRoutes{
-			Health:      func(w http.ResponseWriter, r *http.Request) {},
-			Ready:       func(w http.ResponseWriter, r *http.Request) {},
-			SportConfig: func(w http.ResponseWriter, r *http.Request) {},
-		},
-		authRoutes,
-		logger,
-	)
+	handlers := testHandlers(logger)
+	tracked := &trackedHandlers{ActivitiesHandler: handlers.Activities}
+	handlers.Activities = tracked
+	router := server.NewRouter(&server.RouterConfig{CORSHandler: c, AuthMiddleware: auth}, handlers, logger)
 
 	req := corsRequest(http.MethodGet, "/v1/activities/2024/metadata")
 	w := httptest.NewRecorder()
@@ -321,7 +325,7 @@ func TestNewRouter_AuthBlocking(t *testing.T) {
 	if got := w.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store on auth rejection", got)
 	}
-	if handlerCalled {
+	if tracked.called {
 		t.Error("handler should not be called when auth blocks")
 	}
 }
@@ -334,19 +338,16 @@ func TestNewRouter_ReadinessAuthBlocking(t *testing.T) {
 	}
 	userAuth := &testutil.AuthMiddleware{}
 	readinessAuth := &testutil.AuthMiddleware{Block: true}
-	readyCalled := false
-	router := NewRouter(
-		RouterConfig{
+	handlers := testHandlers(logger)
+	tracked := &trackedHandlers{HealthHandler: handlers.Health}
+	handlers.Health = tracked
+	router := server.NewRouter(
+		&server.RouterConfig{
 			CORSHandler:         c,
 			AuthMiddleware:      userAuth,
 			ReadinessMiddleware: readinessAuth,
 		},
-		PublicRoutes{
-			Health:      func(w http.ResponseWriter, r *http.Request) {},
-			Ready:       func(w http.ResponseWriter, r *http.Request) { readyCalled = true },
-			SportConfig: func(w http.ResponseWriter, r *http.Request) {},
-		},
-		noopAuthRoutes(),
+		handlers,
 		logger,
 	)
 
@@ -363,9 +364,17 @@ func TestNewRouter_ReadinessAuthBlocking(t *testing.T) {
 	if !readinessAuth.Called() || userAuth.Called() {
 		t.Errorf("readiness auth called=%v, user auth called=%v", readinessAuth.Called(), userAuth.Called())
 	}
-	if readyCalled {
+	if tracked.called {
 		t.Error("readiness handler should not be called when OIDC auth blocks")
 	}
+}
+
+type redirectAuth struct {
+	server.AuthHandler
+}
+
+func (redirectAuth) HandleInitiate(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusFound)
 }
 
 func TestNewRouter_OAuthResponsesAreNotCacheable(t *testing.T) {
@@ -374,17 +383,11 @@ func TestNewRouter_OAuthResponsesAreNotCacheable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cors.NewHandler: %v", err)
 	}
-	router := NewRouter(
-		RouterConfig{CORSHandler: c, AuthMiddleware: &testutil.AuthMiddleware{}},
-		PublicRoutes{
-			Health:            func(http.ResponseWriter, *http.Request) {},
-			Ready:             func(http.ResponseWriter, *http.Request) {},
-			SportConfig:       func(http.ResponseWriter, *http.Request) {},
-			AuthInitiate:      func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusFound) },
-			AuthInitiateStart: func(http.ResponseWriter, *http.Request) {},
-			AuthCallback:      func(http.ResponseWriter, *http.Request) {},
-		},
-		noopAuthRoutes(),
+	handlers := testHandlers(logger)
+	handlers.Auth = redirectAuth{handlers.Auth}
+	router := server.NewRouter(
+		&server.RouterConfig{CORSHandler: c, AuthMiddleware: &testutil.AuthMiddleware{}},
+		handlers,
 		logger,
 	)
 
@@ -409,23 +412,16 @@ func TestNewRouter_PublicBypassesAuth(t *testing.T) {
 	}
 	auth := &testutil.AuthMiddleware{Block: true}
 
-	healthCalled := false
-	router := NewRouter(
-		RouterConfig{CORSHandler: c, AuthMiddleware: auth},
-		PublicRoutes{
-			Health:      func(w http.ResponseWriter, r *http.Request) { healthCalled = true },
-			Ready:       func(w http.ResponseWriter, r *http.Request) {},
-			SportConfig: func(w http.ResponseWriter, r *http.Request) {},
-		},
-		noopAuthRoutes(),
-		logger,
-	)
+	handlers := testHandlers(logger)
+	tracked := &trackedHandlers{HealthHandler: handlers.Health}
+	handlers.Health = tracked
+	router := server.NewRouter(&server.RouterConfig{CORSHandler: c, AuthMiddleware: auth}, handlers, logger)
 
 	req := corsRequest(http.MethodGet, "/health")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	if !healthCalled {
+	if !tracked.called {
 		t.Error("health handler should be called even with blocking auth")
 	}
 }
@@ -496,7 +492,7 @@ func TestIsAuthenticatedActivityRequest(t *testing.T) {
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-		if got := IsAuthenticatedActivityRequest(req); got != tc.want {
+		if got := server.IsAuthenticatedActivityRequest(req); got != tc.want {
 			t.Errorf("IsAuthenticatedActivityRequest(%q) = %v, want %v", tc.path, got, tc.want)
 		}
 	}
@@ -531,23 +527,15 @@ func TestNewRouter_AuthRateLimiterScopedToAuth(t *testing.T) {
 		TTL:             time.Hour,
 	}, logger)
 
-	router := NewRouter(
-		RouterConfig{
+	router := server.NewRouter(
+		&server.RouterConfig{
 			CORSHandler:     c,
 			AuthMiddleware:  auth,
 			RateLimiter:     globalLimiter,
 			AuthRateLimiter: authLimiter,
 		},
-		PublicRoutes{
-			Health:            func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-			Ready:             func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-			SportConfig:       func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-			AuthInitiate:      func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-			AuthInitiateStart: func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-			AuthCallback:      func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-		},
-		noopAuthRoutes(),
-		slog.Default(),
+		testHandlers(logger),
+		logger,
 	)
 
 	const clientIP = "9.9.9.9:5555"
@@ -652,18 +640,13 @@ func TestGlobalRateLimit429CarriesCORSHeaders(t *testing.T) {
 		TTL:             time.Hour,
 	}, logger)
 
-	router := NewRouter(
-		RouterConfig{
+	router := server.NewRouter(
+		&server.RouterConfig{
 			CORSHandler:    c,
 			AuthMiddleware: &testutil.AuthMiddleware{},
 			RateLimiter:    globalLimiter,
 		},
-		PublicRoutes{
-			Health:      func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-			Ready:       func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-			SportConfig: func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-		},
-		noopAuthRoutes(),
+		testHandlers(logger),
 		logger,
 	)
 
@@ -725,18 +708,13 @@ func TestPreflightBypassesGlobalRateLimiter(t *testing.T) {
 		TTL:             time.Hour,
 	}, logger)
 
-	router := NewRouter(
-		RouterConfig{
+	router := server.NewRouter(
+		&server.RouterConfig{
 			CORSHandler:    c,
 			AuthMiddleware: &testutil.AuthMiddleware{},
 			RateLimiter:    globalLimiter,
 		},
-		PublicRoutes{
-			Health:      func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-			Ready:       func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-			SportConfig: func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) },
-		},
-		noopAuthRoutes(),
+		testHandlers(logger),
 		logger,
 	)
 
@@ -799,7 +777,7 @@ func TestRecoverOutermost_PanicBecomesAJSON500AndIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("counter: %v", err)
 	}
-	handler := RecoverOutermost(slog.New(slog.DiscardHandler), gcplog.RequestMetrics{Duration: hist, Count: counter})(
+	handler := server.RecoverOutermost(slog.New(slog.DiscardHandler), gcplog.RequestMetrics{Duration: hist, Count: counter})(
 		//nolint:forbidigo // the panic is what this test feeds the guard
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }),
 	)
@@ -824,7 +802,7 @@ func TestRecoverOutermost_PanicBecomesAJSON500AndIsRecorded(t *testing.T) {
 }
 
 func TestRecoverOutermost_LeavesAWrittenResponseAlone(t *testing.T) {
-	handler := RecoverOutermost(slog.New(slog.DiscardHandler), gcplog.RequestMetrics{})(
+	handler := server.RecoverOutermost(slog.New(slog.DiscardHandler), gcplog.RequestMetrics{})(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusAccepted)
 			panic("after the response started") //nolint:forbidigo // the panic is what this test feeds the guard
@@ -840,7 +818,7 @@ func TestRecoverOutermost_LeavesAWrittenResponseAlone(t *testing.T) {
 }
 
 func TestRecoverOutermost_PassesOnTheAbortSignal(t *testing.T) {
-	handler := RecoverOutermost(slog.New(slog.DiscardHandler), gcplog.RequestMetrics{})(
+	handler := server.RecoverOutermost(slog.New(slog.DiscardHandler), gcplog.RequestMetrics{})(
 		//nolint:forbidigo // the panic is what this test feeds the guard
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }),
 	)
