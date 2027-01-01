@@ -96,7 +96,7 @@ Trace explorer → filter by service name (`desirelines-dispatcher`, etc.) and t
 End-to-end, you should see a single trace with a span tree like:
 
 ```
-POST /webhook                                  (dispatcher, otelhttp)
+POST /webhook/[redacted]                       (dispatcher, otelhttp)
 ├─ dispatcher.allowlist_check                  ~50ms
 │    └─ firestore.DocumentRef.Get
 ├─ strava.fetch_activity                        ~200-400ms
@@ -139,15 +139,15 @@ Look for the **widest single span** in the timeline view. The pattern is usually
 
 Cloud Trace flags a span whose `parent_id` doesn't resolve. Four causes, ranked:
 
-1. **Upstream trust-boundary parent (the dispatcher's normal case).** The dispatcher's `POST /webhook` span continues the inbound `X-Cloud-Trace-Context` header by design (see [observability.md](../architecture/observability.md) — trusted callers continue the trace). Cloud Run's edge layer / Strava's webhook system owns the parent span_id and doesn't export to our Cloud Trace project, so Cloud Trace flags it as missing. **This appears on every dispatcher webhook trace and is not a bug.** Apigateway is exempt because of `WithPublicEndpointFn(true)`.
+1. **Upstream trust-boundary parent (the dispatcher's normal case).** The dispatcher's `POST /webhook/[redacted]` span continues the inbound `X-Cloud-Trace-Context` header by design (see [observability.md](../architecture/observability.md) — trusted callers continue the trace). Cloud Run's edge layer / Strava's webhook system owns the parent span_id and doesn't export to our Cloud Trace project, so Cloud Trace flags it as missing. **This appears on every dispatcher webhook trace and is not a bug.** Apigateway is exempt because of `WithPublicEndpointFn(true)`.
 
-   *To confirm this is the cause:* the missing span_id should equal `POST /webhook`'s `parent_span_id` (visible in the span attributes panel). All other spans in the trace will have visible parents.
+   *To confirm this is the cause:* the missing span_id should equal `POST /webhook/[redacted]`'s `parent_span_id` (visible in the span attributes panel). All other spans in the trace will have visible parents.
 
 2. **Exporter dropout** during cold start — BatchSpanProcessor's queue saturated before it could flush. Acceptable noise.
 3. **Sampling decision drift** — N/A while `AlwaysSample` is in effect.
 4. **Propagation gap** — the bug case. Signal: a Python service's `webhook.process` has a `parent_span_id` that doesn't match the dispatcher's `pubsub.publish` span_id. Check Go inject in `packages/dispatcher/adapters/pubsub/publisher.go` and Python extract in `packages/stravapipe/src/stravapipe/shared/tracing.py:extract_context_from_attributes`.
 
-Triage rule: if the missing ID matches `POST /webhook`'s parent, you're in case 1 — done. If a Python `webhook.process` doesn't parent to `pubsub.publish`, you're in case 4 — bug.
+Triage rule: if the missing ID matches `POST /webhook/[redacted]`'s parent, you're in case 1 — done. If a Python `webhook.process` doesn't parent to `pubsub.publish`, you're in case 4 — bug.
 
 ### "Show logs" doesn't work
 

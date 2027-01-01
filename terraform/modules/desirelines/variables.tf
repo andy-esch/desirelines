@@ -261,8 +261,8 @@ variable "infisical_project_id" {
 
 variable "dispatcher_webhook_callback_capability_secret_version" {
   description = "Numeric Google Secret Manager version mounted for the dispatcher webhook callback capability. This exceptional pin coordinates capability rotation with Strava subscription recreation; ordinary runtime secrets continue to use latest."
-  # Required: the capability is mounted unconditionally now that the plain
-  # /webhook route is retired, and the dispatcher fails startup without it.
+  # Required: the capability is part of the only webhook route, and the dispatcher
+  # fails startup without it.
   type     = string
   nullable = false
 

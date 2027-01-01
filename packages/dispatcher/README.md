@@ -57,13 +57,13 @@ for the consumer and independent enrollment checkpoints.
 | `GET` | `/health` | Health check endpoint |
 | `HEAD` | `/` | Health probe for Cloud Run |
 
-The capability URL is the only webhook route; plain `/webhook` is retired and
-returns the same generic `404` as any unknown path. The callback capability is a
+The capability URL is the only webhook route. Any other path returns a generic
+`404`. The callback capability is a
 bearer credential and is required at startup — the dispatcher fails to boot
 without a valid one rather than serving an unprotected route. Never print or
 store the full callback URL in logs, traces, dashboards, or support artifacts.
-Use the [callback-capability cutover runbook](../../docs/runbooks/webhook-callback-capability.md)
-for activation, re-registration, rollback, and rotation.
+Use the [callback-capability runbook](../../docs/runbooks/webhook-callback-capability.md)
+for rotation and re-registration.
 
 ## Deauthorization
 
@@ -155,8 +155,7 @@ are **not** plain config vars:
 # Start backend (includes PubSub emulator)
 just start-backend
 
-# Test the webhook through the capability route (plain /webhook is retired and
-# returns 404). Use a local capability; never paste a real one into shared output
+# Send a test webhook. Use a local capability; never paste a real one into shared output
 curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY" \
   -H "Content-Type: application/json" \
   -d '{"aspect_type":"create","event_time":1234567890,"object_id":12345,"object_type":"activity","owner_id":67890,"subscription_id":123456}'

@@ -330,7 +330,7 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_slow_bu
 # ============================================================================
 # SLO 1 — Dispatcher availability (target: 99% over 30 days)
 # ============================================================================
-# SLI: % of POST /webhook requests returning HTTP < 500.
+# SLI: % of webhook POST requests returning HTTP < 500.
 #
 # Lower target than apigateway (99% vs 99.5%) because volume is much lower
 # (~150-600 webhooks/month vs ~7.5K-30K apigateway requests/month). At low
@@ -406,7 +406,7 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_fast_bu
       The dispatcher availability SLO is burning fast. At the current rate
       the 30-day error budget will be exhausted in ~2 days.
 
-      **Targets**: 99% of POST /webhook requests return < 500 over rolling 30d.
+      **Targets**: 99% of webhook POST requests return < 500 over rolling 30d.
       **Error budget**: ~1.5-6 sustained 5xx/month at typical volume.
 
       **Investigate**:

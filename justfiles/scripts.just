@@ -49,15 +49,19 @@ workflow-lint:
     actionlint
 
 # Fail on comments or config that cite private planning records: dated audit
-# names, finding codes, or tasks, by slug or description. Say
-# what the code guards against instead. `.tskflwctl.toml` names the planning repo
-# on purpose so the tooling can find it. The bracketed spaces keep the pattern
-# from matching itself.
+# names, finding codes, or tasks. Say what the code guards against instead.
+# Tasks are matched narrowly, by a long slug, a file name or one fixed word right
+# before the noun, so that prose such as "keep it open while the task runs"
+# passes. `.tskflwctl.toml` names the planning repo on
+# purpose so the tooling can find it. The bracketed spaces keep the pattern from
+# matching itself.
 planning-refs-check:
     #!/usr/bin/env bash
     set -euo pipefail
     pattern='audit 20[0-9]{2}-[0-9]{2}-[0-9]{2}|20[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-z][a-z-]*:[hmlsi][0-9]+|audit finding [a-z]-[0-9]+|planning[ ]task'
-    pattern+='|[a-z0-9]+(-[a-z0-9]+){2,}(\.md)?[ ]task([^a-z]|$)|(^|[^a-z])(see|open|slo)[ ]([^ ]+[ ])*task([^a-z]|$)'
+    pattern+='|[a-z0-9]+(-[a-z0-9]+){3,}[ ]task([^a-z]|$)|[a-z0-9-]+\.md[ ]task([^a-z]|$)'
+    pattern+='|(^|[^a-z])see[ ](the[ ])?[a-z0-9]+(-[a-z0-9]+){2,}[ ]task([^a-z]|$)'
+    pattern+='|(^|[^a-z])(open|slo|re-audit)[ ]task([^a-z]|$)'
     if git grep -n -i -E "$pattern" -- . ':!.tskflwctl.toml'; then
         echo "❌ Private planning references found above. Describe the behavior instead."
         exit 1

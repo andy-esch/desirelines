@@ -15,7 +15,7 @@ All run on Cloud Run. Console → Cloud Run → the service name.
 | Service | Does |
 |---|---|
 | `desirelines-api-gateway` | Go HTTP API. Serves `/v1/*` to the frontend. |
-| `desirelines-dispatcher` | Go webhook receiver. Takes Strava `POST /webhook`, publishes to Pub/Sub. |
+| `desirelines-dispatcher` | Go webhook receiver. Takes Strava `POST /webhook/{callback-capability}`, publishes to Pub/Sub. |
 | `desirelines-postgres-writer` | Python. Consumes activity events, writes Postgres. |
 | `desirelines-deletion-service` | Python. Handles activity/user deletion. |
 

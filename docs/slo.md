@@ -40,7 +40,7 @@ enough), giving five SLOs total:
 
 | # | Path | Concern | SLO |
 |---|---|---|---|
-| 1 | Ingest entry | Availability | Dispatcher /webhook returns 2xx |
+| 1 | Ingest entry | Availability | Dispatcher webhook route returns 2xx |
 | 2 | Ingest end-to-end | Availability | Webhook event lands in postgres without hitting DLQ |
 | 3 | Ingest end-to-end | Latency | Webhook → postgres row visible within 3s |
 | 4 | Read | Availability | Apigateway request returns < 500 |
@@ -59,11 +59,11 @@ postgres-writer is on the user-noticed critical path.
 
 | Aspect | Value |
 |---|---|
-| **SLI** | `% of POST /webhook requests returning HTTP < 500` |
+| **SLI** | `% of POST /webhook/{callback-capability} requests returning HTTP < 500` |
 | **Target** | 99% |
 | **Window** | Rolling 30 days |
 | **Error budget** | ~1.5-6 failed responses/month (150-600 webhooks/month at 1%) |
-| **Metric source** | Cloud Run `request_count` scoped to the dispatcher service via an explicit `resource.label."service_name"` filter, split by `response_code_class`. The parent `google_monitoring_service` binding is organizational only and does **not** restrict the SLI — the explicit `service_name` scope is load-bearing (without it the SLI aggregates every Cloud Run service and goes blind to dispatcher-only regressions). See `slos.tf`. Not path-filtered — `request_count` carries no URL label — but the dispatcher serves only `/webhook`, a `/health` probe, and a `HEAD /` liveness ping, so this is effectively webhook traffic. (The dispatcher has **no** `/ready` endpoint; readiness probes are an apigateway-only surface.) |
+| **Metric source** | Cloud Run `request_count` scoped to the dispatcher service via an explicit `resource.label."service_name"` filter, split by `response_code_class`. The parent `google_monitoring_service` binding is organizational only and does **not** restrict the SLI — the explicit `service_name` scope is load-bearing (without it the SLI aggregates every Cloud Run service and goes blind to dispatcher-only regressions). See `slos.tf`. Not path-filtered — `request_count` carries no URL label — but the dispatcher serves only the webhook route, a `/health` probe, and a `HEAD /` liveness ping, so this is effectively webhook traffic. (The dispatcher has **no** `/ready` endpoint; readiness probes are an apigateway-only surface.) |
 | **What counts as "good"** | 2xx, 3xx, 4xx — Strava's retries handle transient blips; what we care about is sustained 5xx |
 | **What counts as "bad"** | 5xx (a 5xx that survives Strava's 3 retries = lost webhook) |
 | **Rationale** | Volume is low — 99% gives 1.5-6 fails/month budget, which fits the empirical rate of occasional Cloud Run cold-start blips. Tighten to 99.5% after a month of data. Note: a 5xx that Strava successfully retries is invisible to this SLO (good — those are recovered). |

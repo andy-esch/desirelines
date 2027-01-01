@@ -2,8 +2,8 @@
 
 **Symptom**: dispatcher returning 400 (Bad Request) at >5/min sustained for 5
 minutes. Fires as HIGH to email + Slack. Legitimate Strava webhook payloads are
-well-formed, so bursts of 400 indicate someone is hitting `/webhook` with
-crafted or replayed payloads.
+well-formed. A request with the wrong callback path gets a 404, so whoever sends
+these 400s knows the full callback URL.
 
 **First place to look**:
 
@@ -15,12 +15,12 @@ crafted or replayed payloads.
   httpRequest.status=400
   ```
 
-  The rejection reason distinguishes proto deserialization failure vs signature
-  mismatch vs a missing required field.
+  The rejection reason distinguishes a body that isn't valid JSON, a missing or
+  invalid field, and a bad subscription-verification request.
 
 **Likely causes** (ranked):
 
-1. Crafted or replayed payloads from a non-Strava origin.
+1. Crafted or replayed payloads from a non-Strava origin: the callback URL has leaked.
 2. A real Strava-side schema change — Strava added a required field and our
    proto has not caught up.
 
@@ -28,6 +28,8 @@ crafted or replayed payloads.
 
 - Inspect source IPs. Strava webhook traffic comes from documented Strava IP
   ranges; any other origin is the actor.
+- If the origin isn't Strava, rotate the callback capability: see
+  [Emergency rotation](webhook-callback-capability.md#emergency-rotation).
 - If volume threatens capacity, block at Cloud Run ingress or via Cloud Armor.
 - If Strava changed the schema: update the proto and redeploy.
 

@@ -1,9 +1,10 @@
-# Strava webhook callback-capability cutover
+# Strava webhook callback capability
 
-This runbook moves the dispatcher from the public `/webhook` callback to
-`/webhook/<capability>`. The capability is a bearer credential, not a Strava
-payload signature. Never paste the value or complete callback URL into tickets,
-task files, chat, screenshots, commands, dashboards, or logs.
+Strava delivers webhooks to `/webhook/<capability>`, the dispatcher's only webhook
+route. Use this runbook to rotate the capability and check its telemetry. The
+capability is a bearer credential, not a Strava payload signature. Never paste the
+value or complete callback URL into tickets, task files, chat, screenshots,
+commands, dashboards, or logs.
 
 **The capability and the registered Strava subscription are one unit.** The
 capability is half of a URL Strava has stored, so changing the deployed value
