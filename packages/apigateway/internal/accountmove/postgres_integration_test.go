@@ -128,10 +128,11 @@ func TestMoveRowsOnTheRealSchema(t *testing.T) {
 	if err = errors.Join(writer.Rollback(t.Context()), exec("ROLLBACK TO before")); err != nil {
 		t.Fatal(err)
 	}
-	for statement, problem := range map[string]string{
+	wrongLogins := map[string]string{
 		"ALTER TABLE desirelines.activity_deletion_fences FORCE ROW LEVEL SECURITY":                            "RLS-filtered",
 		"RESET ROLE; GRANT USAGE ON SCHEMA desirelines TO move_rows_service; SET LOCAL ROLE move_rows_service": "use the admin login",
-	} {
+	}
+	for statement, problem := range wrongLogins {
 		if err = exec(statement); err != nil {
 			t.Fatal(err)
 		}
@@ -145,6 +146,20 @@ func TestMoveRowsOnTheRealSchema(t *testing.T) {
 
 	for range 2 { // The second run finds nothing to do.
 		if err = moveRows(t.Context(), tx, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = errors.Join(requireMovedRows(t.Context(), tx, &record), exec("SAVEPOINT moved")); err != nil {
+		t.Fatal(err)
+	}
+	for statement, problem := range wrongLogins {
+		if err = exec(statement); err != nil {
+			t.Fatal(err)
+		}
+		if err = requireMovedRows(t.Context(), tx, &record); err == nil || !strings.Contains(err.Error(), problem) {
+			t.Fatalf("error = %v, want %s", err, problem)
+		}
+		if err = exec("ROLLBACK TO moved"); err != nil {
 			t.Fatal(err)
 		}
 	}

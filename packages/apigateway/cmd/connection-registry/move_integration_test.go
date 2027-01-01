@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,6 +292,7 @@ const moveByHand = `UPDATE desirelines.activities SET user_id='` + movedUID + `'
 func TestMoveChecksMovedRows(t *testing.T) {
 	for name, tc := range map[string]struct{ change, problem string }{
 		"moved back":   {"UPDATE desirelines.activities SET user_id='123'; UPDATE desirelines.activity_deletion_fences SET user_id='123'; UPDATE desirelines.activity_connection_generations SET user_id='123'", "still names the old UID"},
+		"rows lost":    {"DELETE FROM desirelines.activity_external_ids; DELETE FROM desirelines.activities; DELETE FROM desirelines.activity_deletion_fences", "only 0 activities and 0 deletion fences"},
 		"old activity": {"INSERT INTO desirelines.activities VALUES(7,'123')", "rows under the old UID again"},
 		"not enforced": {"UPDATE desirelines.activity_connection_write_policy SET enforce_generation=FALSE", "isn't enforcing"},
 	} {
@@ -324,6 +326,10 @@ func TestMoveKeepsTheOldLoginUntilEverythingIsClean(t *testing.T) {
 			t.Helper()
 			m.set(t, m.db.Doc("allowlist/"+ownerUID), map[string]any{})
 		}, "admission left from before the move"},
+		"no profile": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.delete(t, m.user(movedUID).Collection("private").Doc("profile"))
+		}, "the new account has no Strava profile"},
 		"activity of another athlete": {func(t *testing.T, m *movingAccount) {
 			t.Helper()
 			m.exec(t, "UPDATE desirelines.activity_external_ids SET external_owner_id='999'")
@@ -393,15 +399,34 @@ func TestMoveCleansUpAfterItsLastCheck(t *testing.T) {
 			t.Errorf("deleted a login in use: %v", err)
 		}
 	})
-	t.Run("record replaced", func(t *testing.T) {
-		m := newMovingAccount(t)
-		m.during(accountmove.StepVerified, func() error { m.update(t, m.migration(), "migration_id", "other"); return nil })
-		_, err := m.move(t)
-		requireErrorContains(t, err, "another run changed this move's record")
-		if m.read(t, m.migration()) == nil {
-			t.Error("deleted another run's record")
-		}
-	})
+	for name, tc := range map[string]struct {
+		change  func(*testing.T, *movingAccount)
+		problem string
+		gone    bool
+	}{
+		"record replaced": {func(t *testing.T, m *movingAccount) { t.Helper(); m.update(t, m.migration(), "migration_id", "other") }, "another run changed this move's record", false},
+		"record rewound":  {func(t *testing.T, m *movingAccount) { t.Helper(); m.update(t, m.migration(), "step", "rows_moved") }, "another run changed this move's record", false},
+		"record deleted":  {func(t *testing.T, m *movingAccount) { t.Helper(); m.delete(t, m.migration()) }, "read move record", true},
+		"wrong email":     {func(_ *testing.T, m *movingAccount) { m.approval.Email = "other@example.test" }, "another email address", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMovingAccount(t)
+			if name == "wrong email" { // Only a resumed run can bring another address.
+				m.stopAfter(t, accountmove.StepVerified)
+				tc.change(t, m)
+			} else {
+				m.during(accountmove.StepVerified, func() error { tc.change(t, m); return nil })
+			}
+			_, err := m.move(t)
+			requireErrorContains(t, err, tc.problem)
+			if (m.read(t, m.migration()) == nil) != tc.gone {
+				t.Error("deleted a record that isn't this run's")
+			}
+			if _, err = m.auth.GetUser(m.ctx, ownerUID); err != nil {
+				t.Errorf("deleted the old login: %v", err)
+			}
+		})
+	}
 }
 
 // Without its record, a move is finished only if every check agrees.
@@ -417,6 +442,20 @@ func TestMoveRecognizesOnlyAFinishedMove(t *testing.T) {
 			t.Fatal(err)
 		}
 		m.requireFinished(t, record)
+	})
+	// An account that connected Strava itself never moved.
+	t.Run("connected by its owner", func(t *testing.T) {
+		m := newMovingAccount(t)
+		m.mustMove(t)
+		for _, ref := range []*firestore.DocumentRef{m.lookup(), m.user(movedUID).Collection("connections").Doc("strava")} {
+			m.update(t, ref, "provenance", "oauth")
+			m.update(t, ref, "bootstrap_id", "")
+		}
+		_, err := m.move(t)
+		requireErrorContains(t, err, "the Strava connection does not belong to the old account")
+		if strings.Contains(err.Error(), "the account has moved") {
+			t.Errorf("error = %v", err)
+		}
 	})
 	t.Run("wrong email", func(t *testing.T) {
 		m := newMovingAccount(t)
@@ -444,6 +483,25 @@ func TestMoveRecognizesOnlyAFinishedMove(t *testing.T) {
 }
 
 // A backup branch has the same rows, so moving those would look like success.
+// The switch can't be undone, so PostgreSQL is checked once more right before it.
+func TestMoveRechecksPostgresBeforeTheSwitch(t *testing.T) {
+	for name, tc := range map[string]struct{ change, problem string }{
+		"not enforced":    {"UPDATE desirelines.activity_connection_write_policy SET enforce_generation=FALSE", "isn't enforcing"},
+		"new account":     {"INSERT INTO desirelines.activities VALUES(7,'" + movedUID + "')", "already has rows for the new UID"},
+		"connection gone": {"DELETE FROM desirelines.activity_connection_generations", "connection row is missing or differs"},
+		"activity gone":   {"DELETE FROM desirelines.activity_external_ids; DELETE FROM desirelines.activities", "rows changed during the checks"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMovingAccount(t)
+			before := m.documents(t, ownerUID)
+			m.during(accountmove.StepRecorded, func() error { m.exec(t, tc.change); return nil })
+			_, err := m.move(t)
+			requireErrorContains(t, err, tc.problem)
+			m.requireNotMoved(t, before)
+		})
+	}
+}
+
 func TestMoveRefusesAnUnconfirmedDatabase(t *testing.T) {
 	m := newMovingAccount(t)
 	live, backup := m.mover.PostgresURL, *m.postgresURL

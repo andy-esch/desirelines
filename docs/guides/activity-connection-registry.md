@@ -269,10 +269,14 @@ finishes, normally within a few minutes.
      --postgres-target HOST:5432/NAME --deliveries-held
    ```
 
-6. Read the held messages without acknowledging them. Any that name the old UID will be refused.
-   Backfill the year of an added or changed activity, and delete a deleted one from PostgreSQL. If one is
-   a disconnect, settle it before going on.
-7. Resume deliveries and the schedule by applying Terraform, then allow deploys again.
+   In dev, add `--allow-missing-grant` if `move-check` needed it.
+
+6. Read the held messages without acknowledging them. Any that name the old UID will be refused, so note
+   them. Backfill the year of each added or changed activity first. Then delete each deleted one from
+   PostgreSQL. If one is a disconnect, settle it before going on.
+7. Resume deliveries and the schedule by applying Terraform, then allow deploys again. The
+   messages you noted may reach the dead-letter queues and raise an alert. They are settled, so acknowledge
+   them there and don't replay them.
 8. Run [verify](#moved-accounts), sign in by email and compare the activity count. Then delete the
    backup branch.
 
@@ -287,13 +291,15 @@ It prints the record after each step. The output names both logins, so keep it p
 | `verified` | Nothing is left under the old UID except its disabled login |
 | `finished` | The old login and the move record are deleted |
 
-**If it stops,** it says why and after which step. Settle that, then run the same command again. It
-continues from there, and prints `finished` if nothing is left to do. Don't delete the move record to start
-over once it has passed `recorded`. If deliveries resumed in the meantime, hold them again and wait ten
+**If it stops,** it says why and names the last confirmed step. Settle that, then run the same command
+again. It continues from there, and prints `finished` if nothing is left to do. The move may be one step
+further than it says, because a reply can get lost. So never delete the move record to start over without
+reading `step` in `uid_migrations/NEW_UID` first: only `recorded` means that nothing has moved. If deliveries resumed in the meantime, hold them again and wait ten
 minutes.
 
 If the rows changed during the hold, it stops before moving them. When the change was real, such as a
-deleted activity, set `activities` and `deletion_fences` in `uid_migrations/NEW_UID` to match.
+deleted activity, set `activities` and `deletion_fences` in `uid_migrations/NEW_UID` to match. If rows are missing after
+they moved, find out why and compare with the backup branch before changing anything.
 
 ## Owner-controlled rollout
 

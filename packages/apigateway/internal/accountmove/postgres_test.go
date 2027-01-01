@@ -145,3 +145,27 @@ func TestReadPostgresReportsEveryProblem(t *testing.T) {
 		}
 	}
 }
+
+func TestRequireMovedRows(t *testing.T) {
+	record := &Record{OldUID: "123", NewUID: "new", Activities: 2, DeletionFences: 1}
+	yes := []any{true}
+	script := []any{yes, yes, []any{int64(0), int64(0), int64(2), int64(1), int64(1), "new"}, yes} // Owner, visibility, counts, enforcement.
+	if err := requireMovedRows(t.Context(), &scriptedTx{answers: script}, record); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		at      int
+		answer  any
+		problem string
+	}{
+		"not the owner": {0, []any{false}, notOwner},
+		"rows hidden":   {1, []any{false}, "RLS-filtered"},
+		"not moved":     {2, []any{int64(2), int64(1), int64(0), int64(0), int64(1), "123"}, "still names the old UID"},
+		"lost":          {2, errLost, errLost.Error()},
+		"not enforced":  {3, []any{false}, "isn't enforcing"},
+	} {
+		if err := requireMovedRows(t.Context(), &scriptedTx{answers: with(script, tc.at, tc.answer)}, record); err == nil || !strings.Contains(err.Error(), tc.problem) {
+			t.Errorf("%s: error = %v", name, err)
+		}
+	}
+}
