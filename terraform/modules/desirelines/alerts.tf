@@ -493,8 +493,8 @@ resource "google_monitoring_alert_policy" "service_5xx_errors" {
   # count per service. threshold > 4 (≥5 in 10m) clears a transient cold-start
   # event — even the worst case (probe + its one retry + a Pub/Sub redelivery
   # all hitting the same cold instance) tops out at ~3-4 — while a sustained
-  # real outage easily exceeds it. The exact floor is a first cut; calibrate
-  # against real prod data (see the planning-repo SLO re-audit task).
+  # real outage easily exceeds it. The exact floor is a first cut, not yet
+  # calibrated against real prod data.
   conditions {
     display_name = "Service 5xx count ≥ 5 in 10m"
 

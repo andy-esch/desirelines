@@ -360,7 +360,7 @@ resource "google_cloud_run_v2_service" "api_gateway" {
       # probe against /api/ready would wake Neon's compute on every cold start
       # for the full 5-min idle window — burns the free-tier CU-hour budget.
       # The hourly Cloud Scheduler /api/ready probe is the canary that catches
-      # a broken DB connection. See the optimize-database-compute-usage task.
+      # a broken DB connection.
       startup_probe {
         http_get {
           path = "/api/health"
@@ -461,6 +461,12 @@ resource "google_cloud_run_v2_service" "postgres_writer" {
     labels          = local.backend_revision_labels
     service_account = google_service_account.postgres_writer.email
 
+    # Request concurrency stays at Cloud Run's default of 80. With one instance,
+    # that is at most 80 database clients at once. Neon's pooled endpoint queues
+    # transactions past its pool instead of refusing them, and a direct endpoint
+    # is capped at 5 connections by the client-side pool (PoolConfig in the
+    # stravapipe Postgres adapter). Raising max_instance_count multiplies both
+    # numbers, so revisit concurrency before doing that.
     scaling {
       max_instance_count = 1
       min_instance_count = 0
@@ -692,6 +698,8 @@ resource "google_cloud_run_v2_service" "deletion_service" {
   template {
     service_account = google_service_account.deletion_service.email
 
+    # Default request concurrency is safe only while this stays at one instance;
+    # see the scaling note on postgres_writer.
     scaling {
       max_instance_count = 1
       min_instance_count = 0
