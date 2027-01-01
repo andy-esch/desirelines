@@ -105,9 +105,11 @@ func TestMoveWithARealEmailedLink(t *testing.T) {
 		t.Fatalf("new login before the move: %d", status)
 	}
 	config := options{mode: modeMove, project: testProject, database: m.manifest.Database, move: accountmove.Pair{OldUID: ownerUID, NewUID: login.LocalID}, approval: m.approval}
+	var printed bytes.Buffer
 	steps := func(operations accountmove.Operations) (string, error) {
 		m.output.Reset()
-		moveErr := moveOperation(m.ctx, &config, m.db, operations, &m.output)
+		printed.Reset()
+		moveErr := moveOperation(m.ctx, &config, m.db, operations, io.MultiWriter(&m.output, &printed))
 		names := []string{}
 		for decoder := json.NewDecoder(&m.output); decoder.More(); {
 			var record accountmove.Record
@@ -129,6 +131,10 @@ func TestMoveWithARealEmailedLink(t *testing.T) {
 	}
 	if got, err = steps(fakeOperations{}); err != nil || got != "finished" {
 		t.Errorf("steps after the end = %q, %v", got, err)
+	}
+	// The counts went with the record, so a rerun must not print zeros for them.
+	if printed.String() == "" || strings.Contains(printed.String(), "activities") || !strings.Contains(printed.String(), login.LocalID) {
+		t.Errorf("output after the end = %s", printed.String())
 	}
 	if status := settings(login.LocalID, login.LocalID, login.IDToken); status != http.StatusOK {
 		t.Errorf("new login after the move: %d", status)
