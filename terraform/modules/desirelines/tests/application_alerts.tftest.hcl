@@ -446,12 +446,13 @@ run "burn_alerts_require_a_long_and_a_short_window" {
         { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn, slo = google_monitoring_slo.apigateway_latency.name, long = "21600s", short = "1800s", rate = 6 },
         ] : (
         a.policy.combiner == "AND" &&
+        one(a.policy.alert_strategy).auto_close == "1800s" &&
         one(a.policy.conditions[0].condition_threshold).filter == "select_slo_burn_rate(\"${a.slo}\", \"${a.long}\")" &&
         one(a.policy.conditions[1].condition_threshold).filter == "select_slo_burn_rate(\"${a.slo}\", \"${a.short}\")" &&
         one(a.policy.conditions[0].condition_threshold).threshold_value == a.rate &&
         one(a.policy.conditions[1].condition_threshold).threshold_value == a.rate
       )
     ])
-    error_message = "Every burn alert must exceed its burn rate over both its long window and one 1/12 as long."
+    error_message = "Every burn alert must exceed its burn rate over both its long window and one 1/12 as long, and close after 30 minutes without data."
   }
 }

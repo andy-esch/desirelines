@@ -10,7 +10,7 @@
 #
 # Each alert also requires the same burn rate over a window 1/12 as long (5m for
 # fast, 30m for slow), so it pages only while the problem is still happening and
-# clears soon after it stops. `alignment_period` is how often the burn rate is
+# clears once good traffic follows. `alignment_period` is how often the burn rate is
 # sampled, not a second window.
 #
 # GCP-native SLOs (this file): SLO 1 (dispatcher availability),
@@ -31,6 +31,14 @@
 # `local.notification_channels` (email + Slack); slow-burn alerts use
 # `local.slack_only_notification_channels`. Both locals live in monitoring.tf
 # alongside the channel resource definitions.
+
+locals {
+  # Close a burn incident after 30 minutes without data, the shortest Cloud
+  # Monitoring allows. At this traffic the data often just stops after a failure,
+  # and the default of 7 days would leave the incident open, so a new failure
+  # would join it instead of notifying again.
+  slo_burn_auto_close = "1800s"
+}
 
 # ============================================================================
 # Service definitions — required parent for google_monitoring_slo resources.
@@ -213,6 +221,10 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_fast_bu
 
   notification_channels = local.notification_channels
 
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
+
   documentation {
     content   = <<-EOT
       **Runbook**: docs/runbooks/slo-4-apigateway-availability.md
@@ -293,6 +305,10 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_slow_bu
   }
 
   notification_channels = local.slack_only_notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT
@@ -379,6 +395,10 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_fast_bu
 
   notification_channels = local.notification_channels
 
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
+
   documentation {
     content   = <<-EOT
       **Runbook**: docs/runbooks/slo-1-dispatcher-availability.md
@@ -437,6 +457,10 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_bu
   }
 
   notification_channels = local.slack_only_notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT
@@ -575,6 +599,10 @@ resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_fast_burn" {
 
   notification_channels = local.notification_channels
 
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
+
   documentation {
     content   = <<-EOT
       **Runbook**: docs/runbooks/slo-5-apigateway-latency.md
@@ -655,6 +683,10 @@ resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_slow_burn" {
   }
 
   notification_channels = local.slack_only_notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT
@@ -774,6 +806,10 @@ resource "google_monitoring_alert_policy" "slo_2_webhook_ingest_success_fast_bur
 
   notification_channels = local.notification_channels
 
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
+
   documentation {
     content   = <<-EOT
       **Runbook**: docs/runbooks/slo-2-webhook-ingest-success.md
@@ -836,6 +872,10 @@ resource "google_monitoring_alert_policy" "slo_2_webhook_ingest_success_slow_bur
   }
 
   notification_channels = local.slack_only_notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT

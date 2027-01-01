@@ -146,8 +146,9 @@ Each SLO gets two burn-rate alerts following the
 
 An alert fires only when the burn rate is over the threshold in both
 windows. The long window shows that real budget is gone. The short one
-shows that the problem is still happening, so the alert clears soon
-after it stops and a burst that has already passed doesn't page.
+shows that the problem is still happening, so a burst that has already
+passed doesn't page, and the alert clears once good traffic follows. If
+traffic stops instead, the incident closes after 30 minutes without data.
 
 Routing:
 
