@@ -14,6 +14,7 @@ import (
 	firebaseauth "firebase.google.com/go/v4/auth"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/accountmove"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -91,6 +92,13 @@ func (m *movingAccount) read(t *testing.T, ref *firestore.DocumentRef) map[strin
 	return doc.Data()
 }
 
+func (m *movingAccount) update(t *testing.T, ref *firestore.DocumentRef, field string, value any) {
+	t.Helper()
+	if _, err := ref.Update(m.ctx, []firestore.Update{{Path: field, Value: value}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // documents returns everything stored for one login, by path under its UID.
 func (m *movingAccount) documents(t *testing.T, uid string) map[string]map[string]any {
 	t.Helper()
@@ -130,6 +138,9 @@ func (m *movingAccount) requireNotMoved(t *testing.T, before map[string]map[stri
 func TestMoveSwitchesTheAccountAndLocksTheOldLogin(t *testing.T) {
 	m := newMovingAccount(t)
 	m.set(t, m.db.Collection("allowlist").Doc(ownerUID), map[string]any{"added_by": "owner"})
+	m.set(t, m.user(ownerUID), map[string]any{"state": "active", "bridge_retired_at": nil, "kept": "yes"})
+	// Firebase counts sessions in whole seconds. Start in a later one than the login.
+	time.Sleep(1100 * time.Millisecond)
 	before := m.documents(t, ownerUID)
 	generation := m.generation(t)
 	record := m.mustMove(t)
@@ -160,6 +171,9 @@ func TestMoveSwitchesTheAccountAndLocksTheOldLogin(t *testing.T) {
 	// Only the email login opens the account now.
 	account := after["account"]
 	email := auth.Session{UID: movedUID, Provider: "password", Email: movedEmail, EmailVerified: true}
+	if account["kept"] != "yes" {
+		t.Errorf("account = %v", account)
+	}
 	if allowed, err := email.Check(account, false); err != nil || !allowed {
 		t.Errorf("email session = %t, %v", allowed, err)
 	}
@@ -259,17 +273,38 @@ func TestMoveRefusesAChangeBeforeTheSwitch(t *testing.T) {
 		"new settings written": {func(t *testing.T, m *movingAccount) {
 			t.Helper()
 			m.set(t, m.user(movedUID).Collection("config").Doc("v1"), map[string]any{})
-		}, "already exists"},
+		}, "it has documents"},
+		"extra settings": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.set(t, m.user(ownerUID).Collection("config").Doc("v2"), map[string]any{})
+		}, "unexpected document, config/v2"},
+		"profile removed": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.delete(t, m.user(ownerUID).Collection("private").Doc("profile"))
+		}, "no Strava profile"},
+		"profile of another athlete": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.set(t, m.user(ownerUID).Collection("private").Doc("profile"), map[string]any{"strava_athlete_id": int64(999)})
+		}, "another athlete"},
+		"new settings where the old has none": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.delete(t, m.user(ownerUID).Collection("config").Doc("v1"))
+			m.set(t, m.user(movedUID).Collection("config").Doc("v1"), map[string]any{})
+		}, "it has documents"},
+		"new email invited": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.set(t, m.db.Doc("invitations/"+invitation.DocumentID(movedEmail)), map[string]any{"status": invitation.Pending})
+		}, "revoke it first"},
+		"new login disabled": {func(_ *testing.T, m *movingAccount) { m.login.Disabled = true }, "must be enabled"},
+		"new email changed":  {func(_ *testing.T, m *movingAccount) { m.login.Email = "other@example.test" }, "email address changed"},
 		"old admission removed": {func(t *testing.T, m *movingAccount) {
 			t.Helper()
 			m.delete(t, m.db.Collection("allowlist").Doc(ownerUID))
 		}, "isn't admitted"},
 		"record replaced": {func(t *testing.T, m *movingAccount) {
 			t.Helper()
-			if _, err := m.db.Doc("uid_migrations/"+movedUID).Update(m.ctx, []firestore.Update{{Path: "migration_id", Value: "other"}}); err != nil {
-				t.Fatal(err)
-			}
-		}, "replaced this move's record"},
+			m.update(t, m.db.Doc("uid_migrations/"+movedUID), "migration_id", "other")
+		}, "another run changed this move's record"},
 		"record removed": {func(t *testing.T, m *movingAccount) { t.Helper(); m.delete(t, m.db.Doc("uid_migrations/"+movedUID)) }, "move record"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -287,14 +322,14 @@ func TestMoveRefusesAChangeBeforeTheSwitch(t *testing.T) {
 	}
 }
 
-// A disconnect or deletion can land between the switch and the lock-out. The move
-// stops, and never restores a login.
+// A deletion can run between the switch and the lock-out. The move stops, and never
+// restores a login.
 func TestMoveStopsIfTheSwitchedAccountChanged(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change  func(*testing.T, *movingAccount)
 		problem string
 	}{
-		"disconnected": {func(t *testing.T, m *movingAccount) {
+		"connection deleted": {func(t *testing.T, m *movingAccount) {
 			t.Helper()
 			m.delete(t, m.user(movedUID).Collection("connections").Doc("strava"))
 			m.delete(t, m.lookup())
@@ -317,6 +352,38 @@ func TestMoveStopsIfTheSwitchedAccountChanged(t *testing.T) {
 			t.Helper()
 			m.delete(t, m.db.Collection("allowlist").Doc(movedUID))
 		}, "isn't active, admitted"},
+		"disconnect unfinished before the switch": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.set(t, m.db.Doc("deauthorization_cleanup_pending/"+ownerUID), map[string]any{})
+		}, "cleanup is unfinished"},
+		"old account document back": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.set(t, m.user(ownerUID), map[string]any{})
+		}, "came back"},
+		"old settings back": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.set(t, m.user(ownerUID).Collection("config").Doc("v1"), map[string]any{})
+		}, "came back"},
+		"Strava sign-in back on": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.update(t, m.user(movedUID), "bridge_retired_at", nil)
+		}, "isn't active, admitted"},
+		"sign-in address changed": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.update(t, m.user(movedUID), "sign_in_email", "other@example.test")
+		}, "isn't active, admitted"},
+		"another migration": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.update(t, m.lookup(), "bootstrap_id", "other")
+			m.update(t, m.user(movedUID).Collection("connections").Doc("strava"), "bootstrap_id", "other")
+		}, "isn't the one that this move switched"},
+		"connected to another login": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			connection := m.read(t, m.lookup())
+			connection["uid"] = "other"
+			m.set(t, m.lookup(), connection)
+			m.set(t, m.user("other").Collection("connections").Doc("strava"), connection)
+		}, "isn't the one that this move switched"},
 		"old account back": {func(t *testing.T, m *movingAccount) {
 			t.Helper()
 			m.set(t, m.db.Collection("allowlist").Doc(ownerUID), map[string]any{})
@@ -355,11 +422,13 @@ func TestMoveNeedsApprovalAndReadiness(t *testing.T) {
 		approval accountmove.Approval
 		problem  string
 	}{
-		"no pair":     {accountmove.Pair{}, approval, "old UID"},
-		"no email":    {pair, accountmove.Approval{Backup: "b", Paused: true}, "a move needs"},
-		"no backup":   {pair, accountmove.Approval{Email: movedEmail, Paused: true}, "a move needs"},
-		"not paused":  {pair, accountmove.Approval{Email: movedEmail, Backup: "b"}, "a move needs"},
-		"wrong email": {pair, accountmove.Approval{Email: "other@example.test", Backup: "b", Paused: true}, "another email address"},
+		"no pair":      {accountmove.Pair{}, approval, "old UID"},
+		"no email":     {pair, accountmove.Approval{Backup: "b", Paused: true}, "a move needs"},
+		"blank backup": {pair, accountmove.Approval{Email: movedEmail, Backup: "  ", Paused: true}, "a move needs"},
+		"bad backup":   {pair, accountmove.Approval{Email: movedEmail, Backup: "a\nb", Paused: true}, "a move needs"},
+		"no backup":    {pair, accountmove.Approval{Email: movedEmail, Paused: true}, "a move needs"},
+		"not paused":   {pair, accountmove.Approval{Email: movedEmail, Backup: "b"}, "a move needs"},
+		"wrong email":  {pair, accountmove.Approval{Email: "other@example.test", Backup: "b", Paused: true}, "another email address"},
 	} {
 		_, err := m.mover.Move(m.ctx, tc.pair, tc.approval)
 		if err == nil {
@@ -386,6 +455,85 @@ func TestMoveRefusesAChangedPairOrBackup(t *testing.T) {
 	_, err = m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: "anotherNewUID"}, approval)
 	requireErrorContains(t, err, "another move is unfinished")
 	m.mustMove(t)
+	m.update(t, m.db.Doc("uid_migrations/"+movedUID), "new_uid", "other")
+	_, err = m.move(t)
+	requireErrorContains(t, err, "another old login or backup")
+}
+
+// An athlete who disconnects after the switch loses their Strava tokens at once. The
+// old login still has to close. The queued deletion finishes after PostgreSQL moves.
+func TestMoveLocksOutAfterALateDisconnect(t *testing.T) {
+	m := newMovingAccount(t)
+	m.stopAfter(t, accountmove.StepSwitched)
+	m.delete(t, m.user(movedUID).Collection("private").Doc("strava_tokens"))
+	m.mustMove(t)
+}
+
+// A change during the slow checks must not leave a record behind.
+func TestMoveRechecksBeforeRecording(t *testing.T) {
+	m := newMovingAccount(t)
+	m.mover.Operations = operationsFunc(func() { m.delete(t, m.credentials) })
+	_, err := m.move(t)
+	requireErrorContains(t, err, "may have just disconnected")
+	if record := m.read(t, m.db.Doc("uid_migrations/"+movedUID)); record != nil {
+		t.Fatalf("recorded: %v", record)
+	}
+}
+
+type operationsFunc func()
+
+func (f operationsFunc) Problems(context.Context, string) ([]string, error) { f(); return nil, nil }
+
+// A finished step is checked again, because later steps build on it.
+func TestMoveChecksAFinishedLockOut(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change  func(*testing.T, *movingAccount)
+		problem string
+	}{
+		"old login enabled": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			if _, err := m.auth.UpdateUser(m.ctx, ownerUID, (&firebaseauth.UserToUpdate{}).Disabled(false)); err != nil {
+				t.Fatal(err)
+			}
+		}, "enabled again"},
+		"new login disabled": {func(_ *testing.T, m *movingAccount) { m.login.Disabled = true }, "must be enabled"},
+		"new email changed":  {func(_ *testing.T, m *movingAccount) { m.login.Email = "other@example.test" }, "another email address"},
+		"connection deleted": {func(t *testing.T, m *movingAccount) { t.Helper(); m.delete(t, m.lookup()) }, "no matching active Strava connection"},
+		"exception in prod": {func(_ *testing.T, m *movingAccount) {
+			m.mover.AllowMissingGrant, m.mover.Project = true, "example-prod"
+		}, "only in a dev project"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMovingAccount(t)
+			m.mustMove(t)
+			tc.change(t, m)
+			_, err := m.move(t)
+			requireErrorContains(t, err, tc.problem)
+		})
+	}
+}
+
+// Another run can advance the record while this one disables the login.
+func TestLockOutKeepsANewerRecord(t *testing.T) {
+	m := newMovingAccount(t)
+	m.stopAfter(t, accountmove.StepSwitched)
+	record := m.db.Doc("uid_migrations/" + movedUID)
+	// The login is the last thing read before the lock-out begins.
+	m.onLogin = func() { m.update(t, record, "step", "rows_moved") }
+	_, err := m.move(t)
+	requireErrorContains(t, err, "another run changed this move's record")
+	if step := m.read(t, record)["step"]; step != "rows_moved" {
+		t.Fatalf("step = %v", step)
+	}
+}
+
+func TestMoveWithoutSettings(t *testing.T) {
+	m := newMovingAccount(t)
+	m.delete(t, m.user(ownerUID).Collection("config").Doc("v1"))
+	m.mustMove(t)
+	if settings := m.read(t, m.user(movedUID).Collection("config").Doc("v1")); settings != nil {
+		t.Fatalf("settings = %v", settings)
+	}
 }
 
 // Dev's account never had a Strava grant.
@@ -394,6 +542,14 @@ func TestMoveWithoutAGrantInDev(t *testing.T) {
 	m.delete(t, m.credentials)
 	m.delete(t, m.user(ownerUID).Collection("private").Doc("profile"))
 	m.mover.AllowMissingGrant, m.mover.Project = true, "example-dev"
+	// Half a grant is damage, even in dev.
+	m.during(accountmove.StepRecorded, func() error {
+		m.set(t, m.user(ownerUID).Collection("private").Doc("profile"), map[string]any{"strava_athlete_id": int64(123)})
+		return nil
+	})
+	_, err := m.move(t)
+	requireErrorContains(t, err, "profile but no tokens")
+	m.delete(t, m.user(ownerUID).Collection("private").Doc("profile"))
 	m.mustMove(t)
 	if after := m.documents(t, movedUID); len(after) != 4 { // Account, admission, settings, connection.
 		t.Fatalf("documents = %v", after)

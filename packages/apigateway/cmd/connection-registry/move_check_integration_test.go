@@ -137,6 +137,8 @@ func TestMoveCheckNamesEachProblem(t *testing.T) {
 		"old account malformed":     {doc("users/"+ownerUID, map[string]any{"state": "active"}), badOld},
 		"old account has an email":  {doc("users/"+ownerUID, map[string]any{"state": "active", "bridge_retired_at": nil, "sign_in_email": movedEmail}), badOld},
 		"old account has more data": {doc("users/"+ownerUID+"/config/v2", map[string]any{}), "unexpected document, config/v2"},
+		"unknown collection":        {doc("users/"+ownerUID+"/other/x", map[string]any{}), "unexpected collection, other"},
+		"new unknown collection":    {doc("users/"+movedUID+"/other/x", map[string]any{}), "unexpected collection, other"},
 		"registry not frozen":       {doc("identity_migration/legacy_admissions", map[string]any{"frozen": false, "rollback_allowed": false}), "frozen and sealed"},
 		"registry not sealed":       {doc("identity_migration/legacy_admissions", map[string]any{"frozen": true, "rollback_allowed": true}), "frozen and sealed"},
 		"new disconnect unfinished": {doc("deauthorization_cleanup_pending/"+movedUID, map[string]any{}), "cleanup is unfinished"},

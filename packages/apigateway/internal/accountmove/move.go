@@ -2,8 +2,10 @@ package accountmove
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -58,6 +60,8 @@ func (e *BlockedError) Error() string {
 	return "the move is blocked: " + strings.Join(e.Problems, "; ")
 }
 
+var errOldLoginGone = blocked("the old login is gone; settle the deletion that removed it")
+
 func blocked(problems ...string) error { return &BlockedError{Problems: problems} }
 
 // Mover changes the account that its Checker checks.
@@ -73,7 +77,10 @@ func (m *Mover) Move(ctx context.Context, pair Pair, approval Approval) (*Record
 	if err := pair.Validate(); err != nil {
 		return nil, err
 	}
-	if approval.Email == "" || approval.Backup == "" || !approval.Paused {
+	if err := m.validateException(); err != nil {
+		return nil, err
+	}
+	if approval.Email == "" || !backupName.MatchString(approval.Backup) || !approval.Paused {
 		return nil, errors.New("a move needs the new login's email, a named backup and confirmation that deploys are paused and deliveries held")
 	}
 	record, err := m.load(ctx, pair, approval)
@@ -85,11 +92,17 @@ func (m *Mover) Move(ctx context.Context, pair Pair, approval Approval) (*Record
 			return record, err
 		}
 	}
-	if record.Step == StepSwitched {
-		err = m.lockOut(ctx, record, approval)
+	// Someone can change either login between runs, so check even a finished step.
+	if checkErr := m.checkSwitched(ctx, record, approval); checkErr != nil {
+		return record, checkErr
 	}
-	return record, err
+	if record.Step == StepSwitched {
+		return record, m.lockOut(ctx, record)
+	}
+	return record, m.checkOldLogin(ctx, record.OldUID, true)
 }
+
+var backupName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
 
 func (m *Mover) recordRef(newUID string) *firestore.DocumentRef {
 	return m.Firestore.Collection(activityconnection.UIDMigrationsCollection).Doc(newUID)
@@ -133,14 +146,14 @@ func (m *Mover) start(ctx context.Context, pair Pair, approval Approval) (*Recor
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond) // Firestore's precision.
 	record := &Record{
-		MigrationID: "owner-move-" + now.Format("20060102T150405Z"), OldUID: pair.OldUID, NewUID: pair.NewUID,
+		MigrationID: "owner-move-" + now.Format("20060102-") + rand.Text(), OldUID: pair.OldUID, NewUID: pair.NewUID,
 		Generation: report.Generation, Backup: approval.Backup,
 		Activities: report.Rows.Activities, DeletionFences: report.Rows.DeletionFences,
 		Step: StepRecorded, StartedAt: now, UpdatedAt: now,
 	}
 	// Nothing has moved yet, so fresh counts can replace an earlier attempt's.
 	err = m.Firestore.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		if checkErr := m.recheck(tx, &report); checkErr != nil {
+		if _, checkErr := m.recheck(tx, &report); checkErr != nil {
 			return checkErr
 		}
 		return tx.Set(m.recordRef(pair.NewUID), record)
@@ -151,23 +164,55 @@ func (m *Mover) start(ctx context.Context, pair Pair, approval Approval) (*Recor
 	if progressErr := m.progress(record); progressErr != nil {
 		return record, progressErr
 	}
+	// The checks above take a while. Firebase can't join the transaction, so look at
+	// both logins again right before it.
+	logins := Report{Pair: pair}
+	if loginErr := m.checkNewLogin(ctx, &logins); loginErr != nil {
+		return record, loginErr
+	}
+	if logins.NewLoginEmail != approval.Email {
+		logins.problem("the new login's email address changed")
+	}
+	if len(logins.Problems) > 0 {
+		return record, blocked(logins.Problems...)
+	}
+	if loginErr := m.checkOldLogin(ctx, pair.OldUID, false); loginErr != nil {
+		return record, loginErr
+	}
 	return record, m.switchFirestore(ctx, record, &report)
+}
+
+func (m *Mover) checkOldLogin(ctx context.Context, uid string, disabled bool) error {
+	user, err := m.Auth.GetUser(ctx, uid)
+	if firebaseauth.IsUserNotFound(err) {
+		return errOldLoginGone
+	}
+	if err != nil {
+		return fmt.Errorf("read old login: %w", err)
+	}
+	switch {
+	case user.Disabled && !disabled:
+		return blocked("the old login is already disabled")
+	case !user.Disabled && disabled:
+		return blocked("the old login was enabled again")
+	}
+	return nil
 }
 
 // recheck repeats the Firestore checks in the transaction that depends on them. It
 // must run before the transaction's first write.
-func (m *Mover) recheck(tx *firestore.Transaction, checked *Report) error {
+func (m *Mover) recheck(tx *firestore.Transaction, checked *Report) (*Report, error) {
 	current := Report{Pair: checked.Pair, NewLoginEmail: checked.NewLoginEmail}
 	if err := m.checkRecords(m.within(tx), &current); err != nil {
-		return err
+		return nil, err
 	}
 	if current.Generation != checked.Generation {
 		current.problem("the Strava connection changed during the move")
 	}
 	if len(current.Problems) > 0 {
-		return blocked(current.Problems...)
+		return nil, blocked(current.Problems...)
 	}
-	return nil
+	return &current, nil
 }
 
 func (m *Mover) within(tx *firestore.Transaction) reader {
@@ -186,26 +231,19 @@ func (m *Mover) switchFirestore(ctx context.Context, record *Record, report *Rep
 	switched := *record
 	switched.Step, switched.UpdatedAt = StepSwitched, time.Now().UTC().Truncate(time.Microsecond)
 	err := m.Firestore.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		if err := m.recheck(tx, report); err != nil {
-			return err
-		}
-		current, err := tx.Get(m.recordRef(record.NewUID))
-		if err != nil {
-			return fmt.Errorf("read move record: %w", err)
-		}
-		if current.Data()["migration_id"] != record.MigrationID {
-			return blocked("another run replaced this move's record")
-		}
-		connection, err := m.within(tx).resolve(record.OldUID)
+		current, err := m.recheck(tx, report)
 		if err != nil {
 			return err
+		}
+		if stepErr := m.requireStep(tx, record); stepErr != nil {
+			return stepErr
 		}
 		moves, err := m.readDocuments(tx, record, report.NewLoginEmail, switched.UpdatedAt)
 		if err != nil {
 			return err
 		}
 
-		moved := connection.Record
+		moved := current.connection
 		moved.UID, moved.Provenance, moved.BootstrapID = record.NewUID, activityconnection.OwnerMove, record.MigrationID
 		if err = moved.Validate(); err != nil {
 			return fmt.Errorf("moved connection: %w", err)
@@ -229,6 +267,18 @@ func (m *Mover) switchFirestore(ctx context.Context, record *Record, report *Rep
 	}
 	*record = switched
 	return m.progress(record)
+}
+
+// requireStep stops a run whose record another run has replaced or advanced.
+func (m *Mover) requireStep(tx *firestore.Transaction, record *Record) error {
+	saved, err := tx.Get(m.recordRef(record.NewUID))
+	if err != nil {
+		return fmt.Errorf("read move record: %w", err)
+	}
+	if data := saved.Data(); data["migration_id"] != record.MigrationID || data["step"] != string(record.Step) {
+		return blocked("another run changed this move's record")
+	}
+	return nil
 }
 
 type movedDocument struct {
@@ -286,32 +336,35 @@ func (m *Mover) readDocuments(tx *firestore.Transaction, record *Record, email s
 
 // lockOut disables the old login and ends its sessions. It never recreates a login:
 // if either has gone, a deletion ran, and someone has to settle that first.
-func (m *Mover) lockOut(ctx context.Context, record *Record, approval Approval) error {
-	if err := m.checkSwitched(ctx, record, approval); err != nil {
-		return err
-	}
+func (m *Mover) lockOut(ctx context.Context, record *Record) error {
 	if _, err := m.Auth.UpdateUser(ctx, record.OldUID, (&firebaseauth.UserToUpdate{}).Disabled(true)); err != nil {
 		if firebaseauth.IsUserNotFound(err) {
-			return blocked("the old login is gone; settle the deletion that removed it")
+			return errOldLoginGone
 		}
 		return fmt.Errorf("disable old login: %w", err)
 	}
 	if err := m.Auth.RevokeRefreshTokens(ctx, record.OldUID); err != nil {
 		return fmt.Errorf("end old login's sessions: %w", err)
 	}
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	// Update fails if the record has gone.
-	if _, err := m.recordRef(record.NewUID).Update(ctx, []firestore.Update{
-		{Path: "step", Value: StepLockedOut}, {Path: "updated_at", Value: now},
-	}); err != nil {
+	locked := *record
+	locked.Step, locked.UpdatedAt = StepLockedOut, time.Now().UTC().Truncate(time.Microsecond)
+	err := m.Firestore.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		if err := m.requireStep(tx, record); err != nil {
+			return err
+		}
+		return tx.Set(m.recordRef(record.NewUID), &locked)
+	})
+	if err != nil {
 		return fmt.Errorf("record the lock-out: %w", err)
 	}
-	record.Step, record.UpdatedAt = StepLockedOut, now
+	*record = locked
 	return m.progress(record)
 }
 
-// checkSwitched confirms that the new account is still whole, because a disconnect or
-// deletion can arrive between runs.
+// checkSwitched confirms that the new account still stands, because a deletion can
+// run between steps. It accepts missing Strava tokens: the dispatcher deletes them as
+// soon as the athlete disconnects, but the rest of that deletion fails until PostgreSQL
+// has moved. Stopping here would only leave the old login open.
 func (m *Mover) checkSwitched(ctx context.Context, record *Record, approval Approval) error {
 	report := Report{Pair: Pair{OldUID: record.OldUID, NewUID: record.NewUID}}
 	if err := m.checkNewLogin(ctx, &report); err != nil {
@@ -360,7 +413,11 @@ func (m *Mover) checkMovedAccount(read reader, email string, report *Report) err
 	if _, retired := account["bridge_retired_at"].(time.Time); account["state"] != "active" || account["sign_in_email"] != email || !retired || !docs[1].Exists() {
 		report.problem("the new account isn't active, admitted and ready for email sign-in")
 	}
-	if docs[2].Exists() || docs[3].Exists() {
+	leftover, err := m.storedDocuments(read, report.OldUID)
+	if err != nil {
+		return err
+	}
+	if docs[2].Exists() || docs[3].Exists() || len(leftover) > 0 {
 		report.problem("the old account came back after the switch")
 	}
 	if docs[4].Exists() || docs[5].Exists() {
