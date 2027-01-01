@@ -7,8 +7,8 @@ assumes the metrics it references already exist.
 
 > **Status:** deployed 2026-05. SLOs 1/2/4/5 are live as
 > `google_monitoring_slo` in `slos.tf` (dev) with fast/slow burn-rate
-> alert pairs; fast-burn alerting was validated end-to-end 2026-05-11
-> (see [Implementation status](#implementation-status)). SLO 3 (data
+> alert pairs; fast-burn alerting was validated end-to-end 2026-05-11,
+> before the short window was added (see [Implementation status](#implementation-status)). SLO 3 (data
 > freshness) is not yet wired — pending a `webhook/end_to_end.duration`
 > data window to calibrate its threshold. Targets remain near the
 > achievable baseline; retighten after ~a month of observed data.
@@ -254,6 +254,9 @@ Resolved 2027-01-01:
   over 1/12 of its window (5 minutes for fast, 30 minutes for slow).
   Trade-off: an alert now needs a failure inside the short window, so
   one that would have opened after the failures stopped stays quiet.
+- **Auto-close after 30 minutes without data** on every burn-rate alert,
+  instead of Cloud Monitoring's default of 7 days. Otherwise a new failure
+  could join an old incident without notifying.
 
 ## Implementation status
 
@@ -284,6 +287,10 @@ Resolved 2027-01-01:
       `desirelines.io/http/requests` counter (Decisions log,
       2026-12-21).
 - [x] **Volume guard** on the SLO 4 and SLO 5 burn-rate alerts.
+- [x] **Short window and auto-close** on all eight burn-rate alerts
+      (Decisions log, 2027-01-01).
+- [ ] **Re-validate fast burn end-to-end** with the short window. The
+      2026-05-11 check below predates it.
 - [x] `docs/architecture/observability.md` Metrics section updated
       with canonical metric names + operation labels (shipped
       alongside PR #598).
