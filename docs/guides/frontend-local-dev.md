@@ -146,6 +146,9 @@ suppresses anything.
 
 ### Port Already in Use
 
+The dev server stops if port 3000 is taken. It doesn't move to another port, because
+sign-in returns to port 3000. Free the port first:
+
 ```bash
 lsof -i :3000
 kill <PID>
