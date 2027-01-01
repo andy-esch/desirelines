@@ -1,6 +1,7 @@
 import { useThemeDateFormat } from "../theme/useThemeDateFormat";
 import { MissingValue } from "../theme/MissingValue";
 import ChartTooltipFrame from "./ChartTooltipFrame";
+import ChartTooltipRow from "./ChartTooltipRow";
 import { formatNumber } from "../../utils/units";
 
 export interface ChartTooltipProps {
@@ -171,46 +172,21 @@ const ChartTooltip = ({
     <ChartTooltipFrame title={formattedDate}>
       <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
         {payload.map((entry, index) => {
-          const color = entry.stroke || entry.color || "var(--color-chart-neutral)";
           const value =
             typeof entry.value === "number"
               ? formatNumber(entry.value, decimals)
               : (entry.value ?? "");
 
           return (
-            <div
+            <ChartTooltipRow
               key={index}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                fontSize: "11px",
+              mark={{
+                kind: "line",
+                color: entry.stroke || entry.color || "var(--color-chart-neutral)",
               }}
-            >
-              <div
-                style={{
-                  width: "8px",
-                  height: "8px",
-                  borderRadius: "min(var(--radius), 2px)",
-                  backgroundColor: color,
-                  flexShrink: 0,
-                }}
-              />
-              <span style={{ color: "var(--color-chart-tooltip-label)" }}>
-                {entry.name ?? entry.dataKey}
-              </span>
-              <span
-                style={{
-                  color: "var(--color-chart-tooltip-text)",
-                  fontWeight: "500",
-                  // Clear of a goal's name, which ends in its total ("Target 4,000").
-                  marginLeft: "auto",
-                  paddingLeft: "16px",
-                }}
-              >
-                {value}
-              </span>
-            </div>
+              label={entry.name ?? entry.dataKey}
+              value={value}
+            />
           );
         })}
       </div>

@@ -27,6 +27,7 @@ import type { SportConfig } from "../../api/activities";
 import type { ChartData, ChartRow } from "../../utils/activityBuckets";
 import { CHART_CONFIG } from "../../constants/chartConfig";
 import ChartTooltipFrame from "./ChartTooltipFrame";
+import ChartTooltipRow from "./ChartTooltipRow";
 import { getSportColor, getSportDisplayName } from "../../utils/sportConfig";
 
 /**
@@ -222,40 +223,12 @@ function VolumeTooltip({
     >
       <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
         {rows.map((r) => (
-          <div
+          <ChartTooltipRow
             key={r.meta.key}
-            style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "11px" }}
-          >
-            <span
-              aria-hidden="true"
-              style={{
-                width: "8px",
-                height: "8px",
-                // A sport mark, so it takes the theme's shape: square in Arcade.
-                borderRadius: "min(var(--sport-mark-radius), 2px)",
-                backgroundColor: getSportColor(r.meta.sport),
-                // Same outline as the bars and legend. This one earns its keep on the
-                // near-white light tooltip, where an 8px neon square is ~1.3:1; in dark
-                // it's a faint hairline against the tooltip fill rather than invisible,
-                // which is the intended cost of keeping one token for all sport marks.
-                boxShadow: "0 0 0 1px var(--color-chart-mark-outline)",
-                flexShrink: 0,
-              }}
-            />
-            <span style={{ color: "var(--color-chart-tooltip-label)" }}>
-              {getSportDisplayName(r.meta.sport, sportConfig)}
-            </span>
-            <span
-              style={{
-                color: "var(--color-chart-tooltip-text)",
-                fontWeight: 500,
-                marginLeft: "auto",
-              }}
-              className="tabular-nums"
-            >
-              {formatValue(r.value)}
-            </span>
-          </div>
+            mark={{ kind: "sport", color: getSportColor(r.meta.sport) }}
+            label={getSportDisplayName(r.meta.sport, sportConfig)}
+            value={formatValue(r.value)}
+          />
         ))}
       </div>
     </ChartTooltipFrame>

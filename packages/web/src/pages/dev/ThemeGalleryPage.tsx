@@ -30,6 +30,7 @@ import { DemoBanner } from "../../components/DemoBanner";
 import { LoadingValue } from "../../components/theme/LoadingValue";
 import ChartLegend, { type LegendItem } from "../../components/charts/ChartLegend";
 import ChartTooltipFrame from "../../components/charts/ChartTooltipFrame";
+import ChartTooltipRow from "../../components/charts/ChartTooltipRow";
 import { CHART_COLORS } from "../../constants/chartColors";
 import {
   ACTUAL_LINE,
@@ -80,27 +81,6 @@ const SAMPLE_LEGEND: LegendItem[] = [
   ].map(legendItem),
   { label: "Danger zone", swatch: "danger-zone" },
 ];
-
-/** One row of a sample chart tooltip. */
-function TooltipRow({
-  color,
-  label,
-  value,
-}: {
-  color: string | undefined;
-  label: string;
-  value: string;
-}) {
-  return (
-    <div className="flex items-center gap-2 text-[11px]">
-      <span aria-hidden="true" className="size-2 shrink-0" style={{ backgroundColor: color }} />
-      <span style={{ color: "var(--color-chart-tooltip-label)" }}>{label}</span>
-      <span className="ml-auto" style={{ color: "var(--color-chart-tooltip-text)" }}>
-        {value}
-      </span>
-    </div>
-  );
-}
 
 /** The contract's role colors, and its other slots by their style-guide group. */
 const ROLE_COLORS = Object.keys(THEME_CONTRACT.Colors);
@@ -465,12 +445,24 @@ function ThemePanel({ theme }: { theme: ThemeDefinition }) {
                 minWidth={160}
               >
                 <div className="flex flex-col gap-1">
-                  <TooltipRow color={SPORT_COLORS.running} label="Running" value="6h" />
-                  <TooltipRow color={SPORT_COLORS.cycling} label="Cycling" value="25h" />
+                  <ChartTooltipRow
+                    mark={{ kind: "sport", color: SPORT_COLORS.running }}
+                    label="Running"
+                    value="6h"
+                  />
+                  <ChartTooltipRow
+                    mark={{ kind: "sport", color: SPORT_COLORS.cycling }}
+                    label="Cycling"
+                    value="25h"
+                  />
                 </div>
               </ChartTooltipFrame>
               <ChartTooltipFrame title="Sep 12" tone="caption" minWidth={140}>
-                <TooltipRow color={SPORT_COLORS.cycling} label="Cycling" value="31.4 mi" />
+                <ChartTooltipRow
+                  mark={{ kind: "sport", color: SPORT_COLORS.cycling }}
+                  label="Cycling"
+                  value="31.4 mi"
+                />
               </ChartTooltipFrame>
             </div>
           </Panel>
