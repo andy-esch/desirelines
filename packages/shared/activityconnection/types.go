@@ -19,9 +19,11 @@ const (
 	MigrationDocument     = "legacy_admissions"
 	// PendingCleanupCollection holds disconnects whose cleanup hasn't finished.
 	PendingCleanupCollection = "deauthorization_cleanup_pending"
-	Provider                 = "strava"
-	Active                   = "active"
-	LegacyUID                = "legacy_uid"
+	// UIDMigrationsCollection records an unfinished owner move, keyed by the new UID.
+	UIDMigrationsCollection = "uid_migrations"
+	Provider                = "strava"
+	Active                  = "active"
+	LegacyUID               = "legacy_uid"
 	// OwnerMove marks an account the owner moved off its athlete ID. BootstrapID
 	// names that migration.
 	OwnerMove = "owner_move"

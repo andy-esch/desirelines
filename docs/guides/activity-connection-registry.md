@@ -226,6 +226,7 @@ problem and exits with an error until there are none. It checks that:
 - the Strava token lasts at least another hour, so that routine renewal doesn't change it part-way
 - the writer and both deletion subscriptions are held
 - those queues, the guarded analytics queue and their dead-letter queues have been empty for ten minutes
+- no other move is unfinished
 - no service or job is being deployed in `--region`, no job is running, the guarded analytics schedule is
   paused, and the readiness canary doesn't read this account
 

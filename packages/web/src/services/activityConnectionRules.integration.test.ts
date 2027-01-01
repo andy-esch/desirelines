@@ -46,13 +46,15 @@ afterAll(async () => {
 });
 
 describe("direct Firestore admission", () => {
-  it("keeps invitations and feature gates server-only, even for an admitted owner", async () => {
+  it("keeps invitations, feature gates and move records server-only, even for an admitted owner", async () => {
     await seedFirestoreFixture("invitations/test-invitation");
     await seedFirestoreFixture("identity_migration/independent_accounts");
+    await seedFirestoreFixture(`uid_migrations/${uid}`);
     try {
       for (const path of [
         "invitations/test-invitation",
         "identity_migration/independent_accounts",
+        `uid_migrations/${uid}`,
       ]) {
         await expect(getDocFromServer(doc(db, path))).rejects.toMatchObject({
           code: "permission-denied",
@@ -64,6 +66,7 @@ describe("direct Firestore admission", () => {
     } finally {
       await deleteFirestoreFixture("invitations/test-invitation");
       await deleteFirestoreFixture("identity_migration/independent_accounts");
+      await deleteFirestoreFixture(`uid_migrations/${uid}`);
     }
   });
 

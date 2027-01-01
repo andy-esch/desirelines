@@ -1,5 +1,5 @@
 // Package accountmove moves one account from its Strava athlete ID to a random UID.
-// So far it only checks whether an account is ready to move, and changes nothing.
+// The move is unfinished: it doesn't change PostgreSQL yet, so no command offers it.
 package accountmove
 
 import (
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,8 +18,12 @@ import (
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+)
+
+// The web app stores an account's settings here.
+const (
+	configCollection = "config"
+	configDocument   = "v1"
 )
 
 // The Strava token must outlast the move, so that no service refreshes it part-way.
@@ -60,6 +65,8 @@ type Report struct {
 	Problems []string `json:"problems"`
 	// ConfirmByHand lists what this command can't see.
 	ConfirmByHand []string `json:"confirm_by_hand"`
+
+	connection activityconnection.Record
 }
 
 func (r *Report) problem(format string, args ...any) {
@@ -69,6 +76,14 @@ func (r *Report) problem(format string, args ...any) {
 // Operations reports deliveries, jobs and deploys that could write during a move.
 type Operations interface {
 	Problems(ctx context.Context, oldUID string) ([]string, error)
+}
+
+// reader reads Firestore directly or inside a transaction, so that a move can repeat
+// these checks in the transaction that switches the account.
+type reader struct {
+	getAll  func([]*firestore.DocumentRef) ([]*firestore.DocumentSnapshot, error)
+	query   func(firestore.Query) ([]*firestore.DocumentSnapshot, error)
+	resolve func(subject string) (activityconnection.ResolvedConnection, error)
 }
 
 // Checker reads every store the move touches. It writes nothing.
@@ -85,6 +100,18 @@ type Checker struct {
 	AllowMissingGrant bool
 }
 
+func (c *Checker) direct(ctx context.Context) reader {
+	return reader{
+		getAll: func(refs []*firestore.DocumentRef) ([]*firestore.DocumentSnapshot, error) {
+			return c.Firestore.GetAll(ctx, refs)
+		},
+		query: func(q firestore.Query) ([]*firestore.DocumentSnapshot, error) { return q.Documents(ctx).GetAll() },
+		resolve: func(subject string) (activityconnection.ResolvedConnection, error) {
+			return activityconnection.Store{Client: c.Firestore}.ResolveConnection(ctx, subject)
+		},
+	}
+}
+
 // Check returns every problem it finds. An error means that a check couldn't run.
 // The answer can go stale at once, because the dispatcher keeps running. A move must
 // check again inside its own transactions.
@@ -98,13 +125,13 @@ func (c *Checker) Check(ctx context.Context, pair Pair) (Report, error) {
 	if err := pair.Validate(); err != nil {
 		return report, err
 	}
-	if c.AllowMissingGrant {
-		if environment, err := environmentOf(c.Project); err != nil || environment != "dev" {
-			return report, errors.New("a missing Strava grant is accepted only in a dev project")
-		}
+	if err := c.validateException(); err != nil {
+		return report, err
 	}
 	for _, check := range []func(context.Context, *Report) error{
-		c.checkInventory, c.checkNewLogin, c.checkInvitation, c.checkFirestore, c.checkOldDocuments, c.checkConnection, c.checkToken, c.checkPostgres,
+		c.checkInventory, c.checkNewLogin, c.checkCollections,
+		func(ctx context.Context, report *Report) error { return c.checkRecords(c.direct(ctx), report) },
+		c.checkPostgres,
 	} {
 		if err := check(ctx, &report); err != nil {
 			return report, err
@@ -117,6 +144,16 @@ func (c *Checker) Check(ctx context.Context, pair Pair) (Report, error) {
 	report.Problems = append(report.Problems, problems...)
 	report.Ready = len(report.Problems) == 0
 	return report, nil
+}
+
+func (c *Checker) validateException() error {
+	if !c.AllowMissingGrant {
+		return nil
+	}
+	if environment, err := environmentOf(c.Project); err != nil || environment != "dev" {
+		return errors.New("a missing Strava grant is accepted only in a dev project")
+	}
+	return nil
 }
 
 // checkInventory reuses the registry's own review, so that a move starts from an
@@ -161,31 +198,38 @@ func (c *Checker) checkNewLogin(ctx context.Context, report *Report) error {
 	return nil
 }
 
-// checkFirestore requires an empty destination, an old account that the move can carry
-// over whole, and no unfinished cleanup.
-func (c *Checker) checkFirestore(ctx context.Context, report *Report) error {
+// checkRecords covers every Firestore record that can change during a move.
+func (c *Checker) checkRecords(read reader, report *Report) error {
+	for _, check := range []func(reader, *Report) error{
+		c.checkAccounts, c.checkDocuments, c.checkMigrations, c.checkInvitation, c.checkConnection, c.checkToken,
+	} {
+		if err := check(read, report); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkAccounts requires an empty destination, an active old account and no unfinished
+// cleanup.
+func (c *Checker) checkAccounts(read reader, report *Report) error {
 	allowed := c.Firestore.Collection(stravatoken.AllowlistCollection)
 	users := c.Firestore.Collection(stravatoken.UsersCollection)
 	pending := c.Firestore.Collection(activityconnection.PendingCleanupCollection)
 	migration := c.Firestore.Collection(activityconnection.MigrationCollection)
-	docs, err := c.Firestore.GetAll(ctx, []*firestore.DocumentRef{
+	docs, err := read.getAll([]*firestore.DocumentRef{
 		allowed.Doc(report.NewUID), users.Doc(report.NewUID), pending.Doc(report.OldUID), pending.Doc(report.NewUID),
 		users.Doc(report.OldUID), migration.Doc(invitation.GateDocument), migration.Doc(activityconnection.MigrationDocument),
 	})
 	if err != nil {
 		return fmt.Errorf("read account records: %w", err)
 	}
-	collections, err := users.Doc(report.NewUID).Collections(ctx).GetAll()
-	if err != nil {
-		return fmt.Errorf("list new account's collections: %w", err)
-	}
-	claims, err := c.Firestore.Collection(invitation.InvitationsCollection).
-		Where("claimed_uid", "==", report.NewUID).Limit(1).Documents(ctx).GetAll()
+	claims, err := read.query(c.Firestore.Collection(invitation.InvitationsCollection).
+		Where("claimed_uid", "==", report.NewUID).Limit(1))
 	if err != nil {
 		return fmt.Errorf("find claimed invitation: %w", err)
 	}
-	occupied := docs[0].Exists() || docs[1].Exists() || len(collections) > 0 || len(claims) > 0
-	if occupied {
+	if docs[0].Exists() || docs[1].Exists() || len(claims) > 0 {
 		report.problem("the new account must be empty, without admission or a claimed invitation")
 	}
 	if docs[2].Exists() || docs[3].Exists() {
@@ -204,8 +248,23 @@ func (c *Checker) checkFirestore(ctx context.Context, report *Report) error {
 	return nil
 }
 
+// checkMigrations allows one unfinished move at a time. A move that has only been
+// recorded can start again.
+func (c *Checker) checkMigrations(read reader, report *Report) error {
+	docs, err := read.query(c.Firestore.Collection(activityconnection.UIDMigrationsCollection).Query)
+	if err != nil {
+		return fmt.Errorf("list unfinished moves: %w", err)
+	}
+	for _, doc := range docs {
+		if data := doc.Data(); doc.Ref.ID != report.NewUID || data["old_uid"] != report.OldUID || data["step"] != string(StepRecorded) {
+			report.problem("another move is unfinished")
+		}
+	}
+	return nil
+}
+
 // checkInvitation finds an invitation that could admit the new login during a move.
-func (c *Checker) checkInvitation(ctx context.Context, report *Report) error {
+func (c *Checker) checkInvitation(read reader, report *Report) error {
 	if report.NewLoginEmail == "" {
 		return nil // checkNewLogin reports this.
 	}
@@ -213,47 +272,100 @@ func (c *Checker) checkInvitation(ctx context.Context, report *Report) error {
 	if err != nil {
 		return fmt.Errorf("new login's email: %w", err)
 	}
-	found, err := c.Firestore.Collection(invitation.InvitationsCollection).Doc(invitation.DocumentID(email)).Get(ctx)
-	if status.Code(err) == codes.NotFound {
-		return nil
-	}
+	found, err := read.getAll([]*firestore.DocumentRef{c.Firestore.Collection(invitation.InvitationsCollection).Doc(invitation.DocumentID(email))})
 	if err != nil {
 		return fmt.Errorf("read invitation: %w", err)
 	}
-	if found.Data()["status"] != invitation.Revoked {
+	if found[0].Exists() && found[0].Data()["status"] != invitation.Revoked {
 		report.problem("the new login's email has an invitation; revoke it first")
 	}
 	return nil
 }
 
-// checkOldDocuments refuses a document that a move wouldn't know to carry over.
-func (c *Checker) checkOldDocuments(ctx context.Context, report *Report) error {
-	known := []string{
+// A move knows these collections and documents under a user.
+var (
+	userCollections = []string{stravatoken.PrivateCollection, configCollection, activityconnection.ConnectionsCollection}
+	userDocuments   = []string{
 		stravatoken.PrivateCollection + "/" + stravatoken.ProfileDocument,
 		stravatoken.PrivateCollection + "/" + stravatoken.TokensDocument,
+		configCollection + "/" + configDocument,
 		activityconnection.ConnectionsCollection + "/" + activityconnection.Provider,
-		"config/v1",
 	}
-	collections, err := c.Firestore.Collection(stravatoken.UsersCollection).Doc(report.OldUID).Collections(ctx).GetAll()
-	if err != nil {
-		return fmt.Errorf("list old account's collections: %w", err)
-	}
-	for _, collection := range collections {
-		refs, listErr := collection.DocumentRefs(ctx).GetAll()
-		if listErr != nil {
-			return fmt.Errorf("list old account's %s: %w", collection.ID, listErr)
+)
+
+// checkCollections refuses a collection that a move doesn't know. A transaction can't
+// list collections, and the security rules let no client create another one.
+func (c *Checker) checkCollections(ctx context.Context, report *Report) error {
+	for _, uid := range []string{report.OldUID, report.NewUID} {
+		collections, err := c.Firestore.Collection(stravatoken.UsersCollection).Doc(uid).Collections(ctx).GetAll()
+		if err != nil {
+			return fmt.Errorf("list collections: %w", err)
 		}
-		for _, ref := range refs {
-			if name := collection.ID + "/" + ref.ID; !slices.Contains(known, name) {
-				report.problem("the old account has an unexpected document, %s", name)
+		for _, collection := range collections {
+			if !slices.Contains(userCollections, collection.ID) {
+				report.problem("an account has an unexpected collection, %s", collection.ID)
 			}
 		}
 	}
 	return nil
 }
 
-func (c *Checker) checkConnection(ctx context.Context, report *Report) error {
-	resolved, err := (activityconnection.Store{Client: c.Firestore}).ResolveConnection(ctx, report.OldUID)
+// storedDocuments names a user's documents without reading their contents.
+func (c *Checker) storedDocuments(read reader, uid string) ([]string, error) {
+	names := []string{}
+	for _, collection := range userCollections {
+		docs, err := read.query(c.Firestore.Collection(stravatoken.UsersCollection).Doc(uid).Collection(collection).Select())
+		if err != nil {
+			return nil, fmt.Errorf("list %s: %w", collection, err)
+		}
+		for _, doc := range docs {
+			names = append(names, collection+"/"+doc.Ref.ID)
+		}
+	}
+	return names, nil
+}
+
+// checkDocuments requires that the old account holds only what a move carries over,
+// and that the new one holds nothing.
+func (c *Checker) checkDocuments(read reader, report *Report) error {
+	occupied, err := c.storedDocuments(read, report.NewUID)
+	if err != nil {
+		return err
+	}
+	if len(occupied) > 0 {
+		report.problem("the new account must be empty, but it has documents")
+	}
+	stored, err := c.storedDocuments(read, report.OldUID)
+	if err != nil {
+		return err
+	}
+	for _, name := range stored {
+		if !slices.Contains(userDocuments, name) {
+			report.problem("the old account has an unexpected document, %s", name)
+		}
+	}
+	hasProfile, hasTokens := slices.Contains(stored, userDocuments[0]), slices.Contains(stored, userDocuments[1])
+	if !hasProfile {
+		if !c.AllowMissingGrant || hasTokens {
+			report.problem("the old account has no Strava profile")
+		}
+		return nil
+	}
+	if !hasTokens && c.AllowMissingGrant { // checkToken covers every other account.
+		report.problem("the old account has a Strava profile but no tokens")
+	}
+	profile, err := read.getAll([]*firestore.DocumentRef{c.Firestore.Doc(stravatoken.UsersCollection + "/" + report.OldUID + "/" + userDocuments[0])})
+	if err != nil {
+		return fmt.Errorf("read Strava profile: %w", err)
+	}
+	if athlete, ok := profile[0].Data()["strava_athlete_id"].(int64); !ok || strconv.FormatInt(athlete, 10) != report.OldUID {
+		report.problem("the Strava profile belongs to another athlete")
+	}
+	return nil
+}
+
+func (c *Checker) checkConnection(read reader, report *Report) error {
+	resolved, err := read.resolve(report.OldUID)
 	if errors.Is(err, activityconnection.ErrNotFound) || errors.Is(err, activityconnection.ErrConflict) {
 		report.problem("the old account has no matching active Strava connection")
 		return nil
@@ -269,16 +381,15 @@ func (c *Checker) checkConnection(ctx context.Context, report *Report) error {
 		report.problem("the Strava connection does not belong to the old account")
 		return nil
 	}
-	report.Generation = resolved.Generation
+	report.Generation, report.connection = resolved.Generation, resolved.Record
 	return nil
 }
 
 // checkToken reads only the expiry, never the credentials.
-func (c *Checker) checkToken(ctx context.Context, report *Report) error {
+func (c *Checker) checkToken(read reader, report *Report) error {
 	ref := c.Firestore.Collection(stravatoken.UsersCollection).Doc(report.OldUID).
 		Collection(stravatoken.PrivateCollection)
-	docs, err := ref.Where(firestore.DocumentID, "==", ref.Doc(stravatoken.TokensDocument)).
-		Select("expires_at").Documents(ctx).GetAll()
+	docs, err := read.query(ref.Where(firestore.DocumentID, "==", ref.Doc(stravatoken.TokensDocument)).Select("expires_at"))
 	if err != nil {
 		return fmt.Errorf("read token expiry: %w", err)
 	}
