@@ -8,6 +8,11 @@
 # `docs/slo.md`'s Decisions log: fast-burn → email + Slack, slow-burn →
 # Slack only (lower urgency).
 #
+# Each alert also requires the same burn rate over a window 1/12 as long (5m for
+# fast, 30m for slow), so it pages only while the problem is still happening and
+# clears once good traffic follows. `alignment_period` is how often the burn rate is
+# sampled, not a second window.
+#
 # GCP-native SLOs (this file): SLO 1 (dispatcher availability),
 # SLO 4 (apigateway availability), SLO 5 (apigateway latency). All three
 # attach to Cloud Run services via `google_monitoring_service` with
@@ -26,6 +31,14 @@
 # `local.notification_channels` (email + Slack); slow-burn alerts use
 # `local.slack_only_notification_channels`. Both locals live in monitoring.tf
 # alongside the channel resource definitions.
+
+locals {
+  # Close a burn incident after 30 minutes without data, the shortest Cloud
+  # Monitoring allows. At this traffic the data often just stops after a failure,
+  # and the default of 7 days would leave the incident open, so a new failure
+  # would join it instead of notifying again.
+  slo_burn_auto_close = "1800s"
+}
 
 # ============================================================================
 # Service definitions — required parent for google_monitoring_slo resources.
@@ -115,7 +128,7 @@ locals {
   # ALIGN_DELTA over these prometheus counters misses some requests right
   # after a cold start (about 15% of prod /v1 traffic), so the guard reads
   # low and errs toward silence. With application metrics off there is no
-  # /v1 counter and the burn alerts fire on burn rate alone.
+  # /v1 counter and the burn alerts fire on their two burn windows alone.
   apigateway_burn_guard = {
     fast = { window = "3600s", min_requests = 5 }
     slow = { window = "21600s", min_requests = 10 }
@@ -156,14 +169,28 @@ resource "google_monitoring_slo" "apigateway_availability" {
 
 resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_fast_burn" {
   display_name = "SLO 4 (apigateway availability) — fast burn (1h)"
-  # AND with the volume condition (apigateway_burn_guard) when application
-  # metrics are on; OR leaves the burn condition alone.
-  combiner = var.enable_application_metric_alerts ? "AND" : "OR"
+  # Both burn windows, and the volume condition (apigateway_burn_guard) when
+  # application metrics are on.
+  combiner = "AND"
 
   conditions {
     display_name = "Fast burn: 14.4× rate over 1 hour"
     condition_threshold {
       filter          = "select_slo_burn_rate(\"${google_monitoring_slo.apigateway_availability.name}\", \"3600s\")"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 14.4
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
+  conditions {
+    display_name = "Fast burn: 14.4× rate over 5 minutes"
+    condition_threshold {
+      filter          = "select_slo_burn_rate(\"${google_monitoring_slo.apigateway_availability.name}\", \"300s\")"
       comparison      = "COMPARISON_GT"
       threshold_value = 14.4
       duration        = "0s"
@@ -194,6 +221,10 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_fast_bu
 
   notification_channels = local.notification_channels
 
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
+
   documentation {
     content   = <<-EOT
       **Runbook**: docs/runbooks/slo-4-apigateway-availability.md
@@ -223,14 +254,28 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_fast_bu
 
 resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_slow_burn" {
   display_name = "SLO 4 (apigateway availability) — slow burn (6h)"
-  # AND with the volume condition (apigateway_burn_guard) when application
-  # metrics are on; OR leaves the burn condition alone.
-  combiner = var.enable_application_metric_alerts ? "AND" : "OR"
+  # Both burn windows, and the volume condition (apigateway_burn_guard) when
+  # application metrics are on.
+  combiner = "AND"
 
   conditions {
     display_name = "Slow burn: 6× rate over 6 hours"
     condition_threshold {
       filter          = "select_slo_burn_rate(\"${google_monitoring_slo.apigateway_availability.name}\", \"21600s\")"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 6.0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
+  conditions {
+    display_name = "Slow burn: 6× rate over 30 minutes"
+    condition_threshold {
+      filter          = "select_slo_burn_rate(\"${google_monitoring_slo.apigateway_availability.name}\", \"1800s\")"
       comparison      = "COMPARISON_GT"
       threshold_value = 6.0
       duration        = "0s"
@@ -260,6 +305,10 @@ resource "google_monitoring_alert_policy" "slo_4_apigateway_availability_slow_bu
   }
 
   notification_channels = local.slack_only_notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT
@@ -314,7 +363,7 @@ resource "google_monitoring_slo" "dispatcher_availability" {
 
 resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_fast_burn" {
   display_name = "SLO 1 (dispatcher availability) — fast burn (1h)"
-  combiner     = "OR"
+  combiner     = "AND"
 
   conditions {
     display_name = "Fast burn: 14.4× rate over 1 hour"
@@ -330,7 +379,25 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_fast_bu
     }
   }
 
+  conditions {
+    display_name = "Fast burn: 14.4× rate over 5 minutes"
+    condition_threshold {
+      filter          = "select_slo_burn_rate(\"${google_monitoring_slo.dispatcher_availability.name}\", \"300s\")"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 14.4
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
   notification_channels = local.notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT
@@ -359,7 +426,7 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_fast_bu
 
 resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_burn" {
   display_name = "SLO 1 (dispatcher availability) — slow burn (6h)"
-  combiner     = "OR"
+  combiner     = "AND"
 
   conditions {
     display_name = "Slow burn: 6× rate over 6 hours"
@@ -375,7 +442,25 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_bu
     }
   }
 
+  conditions {
+    display_name = "Slow burn: 6× rate over 30 minutes"
+    condition_threshold {
+      filter          = "select_slo_burn_rate(\"${google_monitoring_slo.dispatcher_availability.name}\", \"1800s\")"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 6.0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
   notification_channels = local.slack_only_notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT
@@ -462,14 +547,28 @@ resource "google_monitoring_slo" "apigateway_latency" {
 
 resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_fast_burn" {
   display_name = "SLO 5 (apigateway latency) — fast burn (1h)"
-  # AND with the volume condition (apigateway_burn_guard) when application
-  # metrics are on; OR leaves the burn condition alone.
-  combiner = var.enable_application_metric_alerts ? "AND" : "OR"
+  # Both burn windows, and the volume condition (apigateway_burn_guard) when
+  # application metrics are on.
+  combiner = "AND"
 
   conditions {
     display_name = "Fast burn: 14.4× rate over 1 hour"
     condition_threshold {
       filter          = "select_slo_burn_rate(\"${google_monitoring_slo.apigateway_latency.name}\", \"3600s\")"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 14.4
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
+  conditions {
+    display_name = "Fast burn: 14.4× rate over 5 minutes"
+    condition_threshold {
+      filter          = "select_slo_burn_rate(\"${google_monitoring_slo.apigateway_latency.name}\", \"300s\")"
       comparison      = "COMPARISON_GT"
       threshold_value = 14.4
       duration        = "0s"
@@ -500,6 +599,10 @@ resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_fast_burn" {
 
   notification_channels = local.notification_channels
 
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
+
   documentation {
     content   = <<-EOT
       **Runbook**: docs/runbooks/slo-5-apigateway-latency.md
@@ -529,14 +632,28 @@ resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_fast_burn" {
 
 resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_slow_burn" {
   display_name = "SLO 5 (apigateway latency) — slow burn (6h)"
-  # AND with the volume condition (apigateway_burn_guard) when application
-  # metrics are on; OR leaves the burn condition alone.
-  combiner = var.enable_application_metric_alerts ? "AND" : "OR"
+  # Both burn windows, and the volume condition (apigateway_burn_guard) when
+  # application metrics are on.
+  combiner = "AND"
 
   conditions {
     display_name = "Slow burn: 6× rate over 6 hours"
     condition_threshold {
       filter          = "select_slo_burn_rate(\"${google_monitoring_slo.apigateway_latency.name}\", \"21600s\")"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 6.0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
+  conditions {
+    display_name = "Slow burn: 6× rate over 30 minutes"
+    condition_threshold {
+      filter          = "select_slo_burn_rate(\"${google_monitoring_slo.apigateway_latency.name}\", \"1800s\")"
       comparison      = "COMPARISON_GT"
       threshold_value = 6.0
       duration        = "0s"
@@ -566,6 +683,10 @@ resource "google_monitoring_alert_policy" "slo_5_apigateway_latency_slow_burn" {
   }
 
   notification_channels = local.slack_only_notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT
@@ -653,7 +774,7 @@ resource "google_monitoring_slo" "webhook_ingest_success" {
 
 resource "google_monitoring_alert_policy" "slo_2_webhook_ingest_success_fast_burn" {
   display_name = "SLO 2 (webhook ingest success) — fast burn (1h)"
-  combiner     = "OR"
+  combiner     = "AND"
 
   conditions {
     display_name = "Fast burn: 14.4× rate over 1 hour"
@@ -669,7 +790,25 @@ resource "google_monitoring_alert_policy" "slo_2_webhook_ingest_success_fast_bur
     }
   }
 
+  conditions {
+    display_name = "Fast burn: 14.4× rate over 5 minutes"
+    condition_threshold {
+      filter          = "select_slo_burn_rate(\"${google_monitoring_slo.webhook_ingest_success.name}\", \"300s\")"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 14.4
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
   notification_channels = local.notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT
@@ -702,7 +841,7 @@ resource "google_monitoring_alert_policy" "slo_2_webhook_ingest_success_fast_bur
 
 resource "google_monitoring_alert_policy" "slo_2_webhook_ingest_success_slow_burn" {
   display_name = "SLO 2 (webhook ingest success) — slow burn (6h)"
-  combiner     = "OR"
+  combiner     = "AND"
 
   conditions {
     display_name = "Slow burn: 6× rate over 6 hours"
@@ -718,7 +857,25 @@ resource "google_monitoring_alert_policy" "slo_2_webhook_ingest_success_slow_bur
     }
   }
 
+  conditions {
+    display_name = "Slow burn: 6× rate over 30 minutes"
+    condition_threshold {
+      filter          = "select_slo_burn_rate(\"${google_monitoring_slo.webhook_ingest_success.name}\", \"1800s\")"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 6.0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
   notification_channels = local.slack_only_notification_channels
+
+  alert_strategy {
+    auto_close = local.slo_burn_auto_close
+  }
 
   documentation {
     content   = <<-EOT

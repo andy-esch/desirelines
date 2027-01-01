@@ -107,7 +107,7 @@ run "dev_application_alerts" {
         google_monitoring_alert_policy.slo_4_apigateway_availability_slow_burn,
         google_monitoring_alert_policy.slo_5_apigateway_latency_fast_burn,
         google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn,
-      ] : policy.combiner == "AND" && length(policy.conditions) == 2
+      ] : policy.combiner == "AND" && length(policy.conditions) == 3
     ])
     error_message = "With application metrics on, each apigateway burn alert also requires a minimum request volume (AND)."
   }
@@ -120,12 +120,12 @@ run "dev_application_alerts" {
         { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_fast_burn, window = "3600s", more_than = 4, status = " metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")" },
         { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn, window = "21600s", more_than = 9, status = " metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")" },
         ] : (
-        one(g.policy.conditions[1].condition_threshold).filter == "${one(one(google_monitoring_slo.apigateway_availability.request_based_sli).good_total_ratio).total_service_filter}${g.status}" &&
-        one(g.policy.conditions[1].condition_threshold).comparison == "COMPARISON_GT" &&
-        one(g.policy.conditions[1].condition_threshold).threshold_value == g.more_than &&
-        one(one(g.policy.conditions[1].condition_threshold).aggregations).alignment_period == g.window &&
-        one(one(g.policy.conditions[1].condition_threshold).aggregations).per_series_aligner == "ALIGN_DELTA" &&
-        one(one(g.policy.conditions[1].condition_threshold).aggregations).cross_series_reducer == "REDUCE_SUM"
+        one(g.policy.conditions[2].condition_threshold).filter == "${one(one(google_monitoring_slo.apigateway_availability.request_based_sli).good_total_ratio).total_service_filter}${g.status}" &&
+        one(g.policy.conditions[2].condition_threshold).comparison == "COMPARISON_GT" &&
+        one(g.policy.conditions[2].condition_threshold).threshold_value == g.more_than &&
+        one(one(g.policy.conditions[2].condition_threshold).aggregations).alignment_period == g.window &&
+        one(one(g.policy.conditions[2].condition_threshold).aggregations).per_series_aligner == "ALIGN_DELTA" &&
+        one(one(g.policy.conditions[2].condition_threshold).aggregations).cross_series_reducer == "REDUCE_SUM"
       )
     ])
     error_message = "Each burn alert's volume guard counts its SLI's denominator over the burn window: more than 4 in 1h, more than 9 in 6h."
@@ -330,9 +330,9 @@ run "slos_without_application_metrics" {
         google_monitoring_alert_policy.slo_4_apigateway_availability_slow_burn,
         google_monitoring_alert_policy.slo_5_apigateway_latency_fast_burn,
         google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn,
-      ] : policy.combiner == "OR" && length(policy.conditions) == 1
+      ] : policy.combiner == "AND" && length(policy.conditions) == 2
     ])
-    error_message = "Without application metrics there is no /v1 counter to guard on, so the burn alerts keep only their burn condition."
+    error_message = "Without application metrics there is no /v1 counter to guard on, so the burn alerts keep only their two burn windows."
   }
 
   assert {
@@ -426,5 +426,33 @@ run "prod_application_alerts" {
       ] : !one(one(alert.conditions).condition_prometheus_query_language).disable_metric_validation
     ])
     error_message = "Only dev may install sparse latency alerts before their metrics are emitted."
+  }
+}
+
+# Applied, because the burn-rate filters name SLOs that a plan doesn't know yet.
+run "burn_alerts_require_a_long_and_a_short_window" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for a in [
+        { policy = google_monitoring_alert_policy.slo_1_dispatcher_availability_fast_burn, slo = google_monitoring_slo.dispatcher_availability.name, long = "3600s", short = "300s", rate = 14.4 },
+        { policy = google_monitoring_alert_policy.slo_1_dispatcher_availability_slow_burn, slo = google_monitoring_slo.dispatcher_availability.name, long = "21600s", short = "1800s", rate = 6 },
+        { policy = google_monitoring_alert_policy.slo_2_webhook_ingest_success_fast_burn, slo = google_monitoring_slo.webhook_ingest_success.name, long = "3600s", short = "300s", rate = 14.4 },
+        { policy = google_monitoring_alert_policy.slo_2_webhook_ingest_success_slow_burn, slo = google_monitoring_slo.webhook_ingest_success.name, long = "21600s", short = "1800s", rate = 6 },
+        { policy = google_monitoring_alert_policy.slo_4_apigateway_availability_fast_burn, slo = google_monitoring_slo.apigateway_availability.name, long = "3600s", short = "300s", rate = 14.4 },
+        { policy = google_monitoring_alert_policy.slo_4_apigateway_availability_slow_burn, slo = google_monitoring_slo.apigateway_availability.name, long = "21600s", short = "1800s", rate = 6 },
+        { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_fast_burn, slo = google_monitoring_slo.apigateway_latency.name, long = "3600s", short = "300s", rate = 14.4 },
+        { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn, slo = google_monitoring_slo.apigateway_latency.name, long = "21600s", short = "1800s", rate = 6 },
+        ] : (
+        a.policy.combiner == "AND" &&
+        one(a.policy.alert_strategy).auto_close == "1800s" &&
+        one(a.policy.conditions[0].condition_threshold).filter == "select_slo_burn_rate(\"${a.slo}\", \"${a.long}\")" &&
+        one(a.policy.conditions[1].condition_threshold).filter == "select_slo_burn_rate(\"${a.slo}\", \"${a.short}\")" &&
+        one(a.policy.conditions[0].condition_threshold).threshold_value == a.rate &&
+        one(a.policy.conditions[1].condition_threshold).threshold_value == a.rate
+      )
+    ])
+    error_message = "Every burn alert must exceed its burn rate over both its long window and one 1/12 as long, and close after 30 minutes without data."
   }
 }

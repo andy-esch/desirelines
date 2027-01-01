@@ -86,10 +86,12 @@ func NewHandler(logger *slog.Logger) *Handler {
 //
 // Usage in dev:
 //
-//	# Validate SLO 4 burn-rate (default 500):
-//	for i in {1..50}; do
+//	# Validate SLO 4 burn-rate (default 500). Spread over ~10 minutes: the
+//	# alert also needs the last 5 minutes to be burning when it evaluates.
+//	for i in {1..60}; do
 //	  curl -H "Authorization: Bearer <token>" \
 //	    https://<apigateway-dev-url>/api/v1/__synthetic_fault__ > /dev/null
+//	  sleep 10
 //	done
 //
 //	# Validate apigateway_not_found_surge:
@@ -99,7 +101,8 @@ func NewHandler(logger *slog.Logger) *Handler {
 //	done
 //
 // Each alert should fire within ~10-15 minutes of a sustained burst
-// crossing the threshold. Auto-resolves after the burst decays.
+// crossing the threshold. Auto-resolves after the burst decays; a burn-rate
+// alert clears on good traffic or after 30 minutes without data.
 func (h *Handler) Fault(w http.ResponseWriter, r *http.Request) {
 	code := http.StatusInternalServerError
 	if param := r.URL.Query().Get("code"); param != "" {

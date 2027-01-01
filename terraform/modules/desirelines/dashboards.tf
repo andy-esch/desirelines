@@ -1276,11 +1276,11 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
         },
 
         # SLO burn rate (1h window) - Row 88, Full Width
-        # Visualizes the same `select_slo_burn_rate(..., "3600s")` signal
-        # the fast-burn alerts fire on. Threshold line at 14.4× marks the
-        # alert sensitivity — sustained values above the line for ~14 min
-        # of the 1h window would burn 2% of the 30-day budget and trigger
-        # the fast-burn alert. Slow-burn (6× over 6h) isn't shown here;
+        # Visualizes the long-window `select_slo_burn_rate(..., "3600s")`
+        # signal of the fast-burn alerts. Staying at the 14.4× line for an
+        # hour burns 2% of the 30-day budget. Crossing it isn't enough to
+        # page: the 5m burn rate must be over it too, and SLOs 4 and 5 also
+        # need a minimum request volume (slos.tf). Slow-burn (6× over 6h) isn't shown here;
         # it's a separate, less time-sensitive signal best inspected via
         # GCP Monitoring → Services.
         {
@@ -1288,7 +1288,7 @@ resource "google_monitoring_dashboard" "desirelines_observability" {
           width  = 12
           height = 4
           widget = {
-            title = "SLO burn rate (1h window) — fast-burn alerts fire above 14.4×"
+            title = "SLO burn rate (1h window) — fast-burn alerts also need 14.4× over 5m"
             xyChart = {
               dataSets = [
                 {
