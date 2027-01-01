@@ -191,8 +191,8 @@ func (b *poolBackend) queryTenant(
 	if err != nil {
 		return fmt.Errorf("execute tenant query: %w", err)
 	}
-	if err = scanTenantRows(rows, scan); err != nil {
-		return err
+	if scanErr := scanTenantRows(rows, scan); scanErr != nil {
+		return scanErr
 	}
 
 	// If the caller canceled right after scanning finished, let the defer
@@ -272,8 +272,8 @@ func (b *pgxTxBackend) queryTenant(
 	if err != nil {
 		return fmt.Errorf("execute tenant query: %w", err)
 	}
-	if err = scanTenantRows(rows, scan); err != nil {
-		return err
+	if scanErr := scanTenantRows(rows, scan); scanErr != nil {
+		return scanErr
 	}
 
 	// Explicitly roll back the read-only savepoint so SET LOCAL app.current_user_id
