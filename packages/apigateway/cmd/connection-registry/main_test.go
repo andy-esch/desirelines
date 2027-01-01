@@ -74,11 +74,17 @@ func TestMoveCheckOptions(t *testing.T) {
 	if _, err := parseOptions(slices.Concat(target, pair, []string{"--mode=move-check"})); err != nil {
 		t.Fatalf("a read-only check needed confirmation: %v", err)
 	}
-	if _, err := parseOptions(slices.Concat(target, []string{"--mode=move-check"})); err == nil {
-		t.Fatal("move-check accepted without a pair")
-	}
-	if _, err := parseOptions(slices.Concat(target, pair)); err == nil {
-		t.Fatal("inventory accepted a pair")
+	for _, args := range [][]string{
+		{"--mode=move-check"},
+		{"--mode=move-check", "--old-uid=123"},
+		{"--mode=move-check", "--new-uid=abc"},
+		pair, // Inventory is the default mode.
+		{"--old-uid=123"},
+		{"--allow-missing-grant"},
+	} {
+		if _, err := parseOptions(slices.Concat(target, args)); err == nil {
+			t.Errorf("accepted %q", args)
+		}
 	}
 }
 

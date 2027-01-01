@@ -12,6 +12,7 @@ import (
 
 	"cloud.google.com/go/firestore"
 	firebaseauth "firebase.google.com/go/v4/auth"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/auth"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/connectionbootstrap"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
@@ -22,8 +23,6 @@ import (
 
 // The Strava token must outlast the move, so that no service refreshes it part-way.
 const minTokenLife = time.Hour
-
-const pendingDeauthCollection = "deauthorization_cleanup_pending"
 
 // Pair names the two logins. The operator supplies both: a matching email never
 // authorizes a move.
@@ -69,7 +68,7 @@ func (r *Report) problem(format string, args ...any) {
 
 // Operations reports deliveries, jobs and deploys that could write during a move.
 type Operations interface {
-	Problems(ctx context.Context) ([]string, error)
+	Problems(ctx context.Context, oldUID string) ([]string, error)
 }
 
 // Checker reads every store the move touches. It writes nothing.
@@ -81,32 +80,37 @@ type Checker struct {
 	Operations  Operations
 	Project     string
 	Database    string
-	// AllowMissingGrant accepts an account without Strava documents. Only a dev
-	// project may use it.
+	// AllowMissingGrant accepts an account with neither a Strava profile nor tokens.
+	// Only a dev project may use it.
 	AllowMissingGrant bool
 }
 
 // Check returns every problem it finds. An error means that a check couldn't run.
+// The answer can go stale at once, because the dispatcher keeps running. A move must
+// check again inside its own transactions.
 func (c *Checker) Check(ctx context.Context, pair Pair) (Report, error) {
 	report := Report{Pair: pair, Project: c.Project, Database: c.Database, Problems: []string{}, ConfirmByHand: []string{
 		"The owner has confirmed this exact pair of UIDs.",
 		"Deploys are paused. A deploy would also resume held deliveries.",
+		"Deliveries have been held for at least ten minutes. Queue sizes arrive late.",
 		"A PostgreSQL backup branch exists, and Firestore's recovery window covers the move.",
 	}}
 	if err := pair.Validate(); err != nil {
 		return report, err
 	}
-	if c.AllowMissingGrant && !strings.HasSuffix(c.Project, "-dev") {
-		return report, errors.New("a missing Strava grant is accepted only in a dev project")
+	if c.AllowMissingGrant {
+		if environment, err := environmentOf(c.Project); err != nil || environment != "dev" {
+			return report, errors.New("a missing Strava grant is accepted only in a dev project")
+		}
 	}
 	for _, check := range []func(context.Context, *Report) error{
-		c.checkInventory, c.checkNewLogin, c.checkFirestore, c.checkConnection, c.checkToken, c.checkPostgres,
+		c.checkInventory, c.checkNewLogin, c.checkInvitation, c.checkFirestore, c.checkOldDocuments, c.checkConnection, c.checkToken, c.checkPostgres,
 	} {
 		if err := check(ctx, &report); err != nil {
 			return report, err
 		}
 	}
-	problems, err := c.Operations.Problems(ctx)
+	problems, err := c.Operations.Problems(ctx, pair.OldUID)
 	if err != nil {
 		return report, fmt.Errorf("check operations: %w", err)
 	}
@@ -131,7 +135,7 @@ func (c *Checker) checkInventory(ctx context.Context, report *Report) error {
 	if !slices.Contains(inventory.Candidates, report.OldUID) {
 		report.problem("the old login is not an active, admitted Strava login")
 	}
-	if missing := inventory.MissingLegacyDocuments[report.OldUID]; len(missing) > 0 && !c.AllowMissingGrant {
+	if missing := inventory.MissingLegacyDocuments[report.OldUID]; len(missing) > 0 && (!c.AllowMissingGrant || len(missing) != 2) {
 		report.problem("the old account has no %s", strings.Join(missing, " or "))
 	}
 	return nil
@@ -150,22 +154,23 @@ func (c *Checker) checkNewLogin(ctx context.Context, report *Report) error {
 	if login.EverHadPassword {
 		report.problem("the new login has had a password")
 	}
-	for _, provider := range login.Providers {
-		if provider != "password" { // Firebase's ID for email links too.
-			report.problem("the new login also uses %s", provider)
-		}
+	// Firebase lists an email link as "password".
+	if !slices.Equal(login.Providers, []string{"password"}) {
+		report.problem("the new login must use only email, not %q", login.Providers)
 	}
 	return nil
 }
 
-// checkFirestore requires an empty destination and no unfinished cleanup.
+// checkFirestore requires an empty destination, an old account that the move can carry
+// over whole, and no unfinished cleanup.
 func (c *Checker) checkFirestore(ctx context.Context, report *Report) error {
 	allowed := c.Firestore.Collection(stravatoken.AllowlistCollection)
 	users := c.Firestore.Collection(stravatoken.UsersCollection)
-	pending := c.Firestore.Collection(pendingDeauthCollection)
+	pending := c.Firestore.Collection(activityconnection.PendingCleanupCollection)
+	migration := c.Firestore.Collection(activityconnection.MigrationCollection)
 	docs, err := c.Firestore.GetAll(ctx, []*firestore.DocumentRef{
 		allowed.Doc(report.NewUID), users.Doc(report.NewUID), pending.Doc(report.OldUID), pending.Doc(report.NewUID),
-		users.Doc(report.OldUID), c.Firestore.Collection(activityconnection.MigrationCollection).Doc(invitation.GateDocument),
+		users.Doc(report.OldUID), migration.Doc(invitation.GateDocument), migration.Doc(activityconnection.MigrationDocument),
 	})
 	if err != nil {
 		return fmt.Errorf("read account records: %w", err)
@@ -179,18 +184,70 @@ func (c *Checker) checkFirestore(ctx context.Context, report *Report) error {
 	if err != nil {
 		return fmt.Errorf("find claimed invitation: %w", err)
 	}
-	if docs[0].Exists() || docs[1].Exists() || len(collections) > 0 || len(claims) > 0 {
+	occupied := docs[0].Exists() || docs[1].Exists() || len(collections) > 0 || len(claims) > 0
+	if occupied {
 		report.problem("the new account must be empty, without admission or a claimed invitation")
 	}
 	if docs[2].Exists() || docs[3].Exists() {
 		report.problem("a disconnect cleanup is unfinished")
 	}
-	// A legacy account may have no account document yet.
-	if old := docs[4].Data(); docs[4].Exists() && (old["bridge_retired_at"] != nil || (old["state"] != nil && old["state"] != "active")) {
-		report.problem("the old account is not active, or its Strava sign-in is already retired")
+	// A legacy account may have no account document, which reads as nil here.
+	if admitted, checkErr := (auth.Session{Provider: "custom"}).Check(docs[4].Data(), true); checkErr != nil || !admitted {
+		report.problem("the old account can't sign in with Strava: it is inactive, malformed or already moved")
 	}
 	if docs[5].Data()["enrollment"] != true {
 		report.problem("the enrollment gate is off")
+	}
+	if sealed := docs[6].Data(); sealed["frozen"] != true || sealed["rollback_allowed"] != false {
+		report.problem("the registry isn't frozen and sealed")
+	}
+	return nil
+}
+
+// checkInvitation finds an invitation that could admit the new login during a move.
+func (c *Checker) checkInvitation(ctx context.Context, report *Report) error {
+	if report.NewLoginEmail == "" {
+		return nil // checkNewLogin reports this.
+	}
+	email, err := invitation.NormalizeEmail(report.NewLoginEmail)
+	if err != nil {
+		return fmt.Errorf("new login's email: %w", err)
+	}
+	found, err := c.Firestore.Collection(invitation.InvitationsCollection).Doc(invitation.DocumentID(email)).Get(ctx)
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read invitation: %w", err)
+	}
+	if found.Data()["status"] != invitation.Revoked {
+		report.problem("the new login's email has an invitation; revoke it first")
+	}
+	return nil
+}
+
+// checkOldDocuments refuses a document that a move wouldn't know to carry over.
+func (c *Checker) checkOldDocuments(ctx context.Context, report *Report) error {
+	known := []string{
+		stravatoken.PrivateCollection + "/" + stravatoken.ProfileDocument,
+		stravatoken.PrivateCollection + "/" + stravatoken.TokensDocument,
+		activityconnection.ConnectionsCollection + "/" + activityconnection.Provider,
+		"config/v1",
+	}
+	collections, err := c.Firestore.Collection(stravatoken.UsersCollection).Doc(report.OldUID).Collections(ctx).GetAll()
+	if err != nil {
+		return fmt.Errorf("list old account's collections: %w", err)
+	}
+	for _, collection := range collections {
+		refs, listErr := collection.DocumentRefs(ctx).GetAll()
+		if listErr != nil {
+			return fmt.Errorf("list old account's %s: %w", collection.ID, listErr)
+		}
+		for _, ref := range refs {
+			if name := collection.ID + "/" + ref.ID; !slices.Contains(known, name) {
+				report.problem("the old account has an unexpected document, %s", name)
+			}
+		}
 	}
 	return nil
 }
@@ -222,11 +279,16 @@ func (c *Checker) checkToken(ctx context.Context, report *Report) error {
 		Collection(stravatoken.PrivateCollection)
 	docs, err := ref.Where(firestore.DocumentID, "==", ref.Doc(stravatoken.TokensDocument)).
 		Select("expires_at").Documents(ctx).GetAll()
-	if status.Code(err) == codes.NotFound || (err == nil && len(docs) == 0) {
-		return nil // checkInventory reports a missing document.
-	}
 	if err != nil {
 		return fmt.Errorf("read token expiry: %w", err)
+	}
+	if len(docs) == 0 {
+		// The dispatcher deletes the token as soon as the athlete disconnects, even while
+		// deliveries are held. checkInventory may have run before that.
+		if !c.AllowMissingGrant {
+			report.problem("the old account has no Strava token; it may have just disconnected")
+		}
+		return nil
 	}
 	expires, ok := docs[0].Data()["expires_at"].(int64)
 	if !ok || time.Until(time.Unix(expires, 0)) < minTokenLife {

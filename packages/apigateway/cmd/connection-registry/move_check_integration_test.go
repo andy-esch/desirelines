@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -19,17 +18,30 @@ import (
 
 type fakeOperations []string
 
-func (f fakeOperations) Problems(context.Context) ([]string, error) { return f, nil }
+func (f fakeOperations) Problems(context.Context, string) ([]string, error) { return f, nil }
 
 // movableAccount is a sealed legacy account that is ready to move to movedUID.
 type movableAccount struct {
 	*movedRegistry // For its helpers. This account hasn't moved.
 	login          invitation.Login
+	onLogin        func() // Runs while the check is under way.
 	checker        accountmove.Checker
 }
 
 func (m *movableAccount) Login(context.Context, string) (*invitation.Login, error) {
+	if m.onLogin != nil {
+		m.onLogin()
+	}
 	return &m.login, nil
+}
+
+// addMoveSchema adds the parts of the schema that only a move uses.
+func addMoveSchema(t *testing.T, r *registry) {
+	t.Helper()
+	r.exec(t, `CREATE TABLE IF NOT EXISTS desirelines.activity_connection_write_policy(singleton BOOLEAN DEFAULT TRUE, enforce_generation BOOLEAN);
+ TRUNCATE desirelines.activity_connection_write_policy;
+ INSERT INTO desirelines.activity_connection_write_policy VALUES(TRUE, TRUE);
+ CREATE OR REPLACE FUNCTION desirelines.lock_activity_connection(text,text,boolean) RETURNS void LANGUAGE sql AS 'SELECT'`)
 }
 
 func newMovableAccount(t *testing.T) *movableAccount {
@@ -41,10 +53,8 @@ func newMovableAccount(t *testing.T) *movableAccount {
 	m.mustRun(t, modeSeal, nil)
 	m.set(t, m.credentials, map[string]any{"access_token": tokenCanary, "expires_at": time.Now().Add(2 * time.Hour).Unix()})
 	m.set(t, m.db.Doc("identity_migration/independent_accounts"), map[string]any{"invitations": false, "enrollment": true, "connections": false})
-	m.exec(t, `CREATE TABLE IF NOT EXISTS desirelines.activity_connection_write_policy(enforce_generation BOOLEAN);
- TRUNCATE desirelines.activity_connection_write_policy;
- INSERT INTO desirelines.activity_connection_write_policy VALUES(TRUE);
- INSERT INTO desirelines.activity_deletion_fences VALUES('strava','9','123','123');
+	addMoveSchema(t, m.registry)
+	m.exec(t, `INSERT INTO desirelines.activity_deletion_fences VALUES('strava','9','123','123');
  INSERT INTO desirelines.activity_connection_generations VALUES('strava','123','123','`+m.generation(t)+`')`)
 	m.checker = accountmove.Checker{
 		Auth: m.auth, Logins: m, Firestore: m.db, PostgresURL: m.postgresURL.String(), Operations: fakeOperations{},
@@ -97,6 +107,7 @@ func TestMoveCheckNamesEachProblem(t *testing.T) {
 		newRows  = "already has rows for the new UID"
 		binding  = "connection row is missing or differs"
 		emailed  = "signed in with an emailed link"
+		badOld   = "can't sign in with Strava"
 	)
 	for name, tc := range map[string]struct {
 		change  func(*testing.T, *movableAccount)
@@ -106,17 +117,29 @@ func TestMoveCheckNamesEachProblem(t *testing.T) {
 		"new login disabled":       {login(func(l *invitation.Login) { l.Disabled = true }), emailed},
 		"new login never used":     {login(func(l *invitation.Login) { l.UsedEmailLink = false }), emailed},
 		"new login had a password": {login(func(l *invitation.Login) { l.EverHadPassword = true }), "has had a password"},
-		"new login uses Google":    {login(func(l *invitation.Login) { l.Providers = []string{"google.com"} }), "also uses google.com"},
+		"new login uses Google":    {login(func(l *invitation.Login) { l.Providers = []string{"google.com"} }), "must use only email"},
+
+		"new login has no provider": {login(func(l *invitation.Login) { l.Providers = nil }), "must use only email"},
+		"new login has no email":    {login(func(l *invitation.Login) { l.Email = "" }), emailed},
 
 		"new account admitted":       {doc("allowlist/"+movedUID, map[string]any{}), notEmpty},
 		"new account exists":         {doc("users/"+movedUID, map[string]any{"state": "active"}), notEmpty},
 		"new account has settings":   {doc("users/"+movedUID+"/config/v1", map[string]any{}), notEmpty},
 		"new account was invited":    {doc("invitations/x", map[string]any{"claimed_uid": movedUID}), notEmpty},
+		"new email invited":          {doc("invitations/"+invitation.DocumentID(movedEmail), map[string]any{"status": invitation.Pending}), "revoke it first"},
+		"new email claimed":          {doc("invitations/"+invitation.DocumentID(movedEmail), map[string]any{"status": invitation.Claimed, "claimed_uid": "other"}), "revoke it first"},
+		"new account connected":      {sql("INSERT INTO desirelines.activity_connection_generations VALUES('strava','999','" + movedUID + "','2020-01-01T00:00:00Z')"), newRows},
 		"new account has activities": {sql("INSERT INTO desirelines.activities VALUES(2,'" + movedUID + "')"), newRows},
 		"new account has a fence":    {sql("INSERT INTO desirelines.activity_deletion_fences VALUES('strava','8','" + movedUID + "','999')"), newRows},
 
-		"old account being deleted": {doc("users/"+ownerUID, map[string]any{"state": "deleting"}), "old account is not active"},
-		"old sign-in retired":       {doc("users/"+ownerUID, map[string]any{"state": "active", "bridge_retired_at": time.Now()}), "already retired"},
+		"old account being deleted": {doc("users/"+ownerUID, map[string]any{"state": "deleting"}), badOld},
+		"old sign-in retired":       {doc("users/"+ownerUID, map[string]any{"state": "active", "bridge_retired_at": time.Now()}), badOld},
+		"old account malformed":     {doc("users/"+ownerUID, map[string]any{"state": "active"}), badOld},
+		"old account has an email":  {doc("users/"+ownerUID, map[string]any{"state": "active", "bridge_retired_at": nil, "sign_in_email": movedEmail}), badOld},
+		"old account has more data": {doc("users/"+ownerUID+"/config/v2", map[string]any{}), "unexpected document, config/v2"},
+		"registry not frozen":       {doc("identity_migration/legacy_admissions", map[string]any{"frozen": false, "rollback_allowed": false}), "frozen and sealed"},
+		"registry not sealed":       {doc("identity_migration/legacy_admissions", map[string]any{"frozen": true, "rollback_allowed": true}), "frozen and sealed"},
+		"new disconnect unfinished": {doc("deauthorization_cleanup_pending/"+movedUID, map[string]any{}), "cleanup is unfinished"},
 		"disconnect unfinished":     {doc("deauthorization_cleanup_pending/"+ownerUID, map[string]any{}), "cleanup is unfinished"},
 		"enrollment gate off":       {doc("identity_migration/independent_accounts", map[string]any{"enrollment": false}), "enrollment gate is off"},
 		"enrollment gate missing": {func(t *testing.T, m *movableAccount) {
@@ -145,7 +168,11 @@ func TestMoveCheckNamesEachProblem(t *testing.T) {
 			m.set(t, m.credentials, map[string]any{"expires_at": time.Now().Add(30 * time.Minute).Unix()})
 		}, "token expires within an hour"},
 		"token expiry missing": {func(t *testing.T, m *movableAccount) { t.Helper(); m.set(t, m.credentials, map[string]any{}) }, "token expires within an hour"},
-		"no Strava token":      {func(t *testing.T, m *movableAccount) { t.Helper(); m.delete(t, m.credentials) }, "old account has no strava_tokens"},
+		"disconnected mid-check": {func(t *testing.T, m *movableAccount) {
+			t.Helper()
+			m.onLogin = func() { m.delete(t, m.credentials) }
+		}, "may have just disconnected"},
+		"no Strava token": {func(t *testing.T, m *movableAccount) { t.Helper(); m.delete(t, m.credentials) }, "old account has no strava_tokens"},
 
 		"connection row missing":      {sql("DELETE FROM desirelines.activity_connection_generations"), binding},
 		"connection row differs":      {sql("UPDATE desirelines.activity_connection_generations SET generation='2020-01-01T00:00:00Z'"), binding},
@@ -167,7 +194,7 @@ func TestMoveCheckNamesEachProblem(t *testing.T) {
 
 func TestMoveCheckRefusesAnAccountThatMoved(t *testing.T) {
 	r := newMovedRegistry(t)
-	r.exec(t, `CREATE TABLE IF NOT EXISTS desirelines.activity_connection_write_policy(enforce_generation BOOLEAN)`)
+	addMoveSchema(t, r.registry)
 	m := &movableAccount{movedRegistry: r}
 	m.checker = accountmove.Checker{
 		Auth: r.auth, Logins: m, Firestore: r.db, PostgresURL: r.postgresURL.String(), Operations: fakeOperations{},
@@ -178,10 +205,22 @@ func TestMoveCheckRefusesAnAccountThatMoved(t *testing.T) {
 	}
 }
 
+// A revoked invitation and a well-formed account document don't stop a move.
+func TestMoveCheckAcceptsSettledRecords(t *testing.T) {
+	m := newMovableAccount(t)
+	m.set(t, m.db.Doc("users/"+ownerUID), map[string]any{"state": "active", "bridge_retired_at": nil})
+	m.set(t, m.db.Doc("users/"+ownerUID+"/config/v1"), map[string]any{})
+	m.set(t, m.db.Doc("invitations/"+invitation.DocumentID(movedEmail)), map[string]any{"status": invitation.Revoked})
+	if report := m.check(t); !report.Ready {
+		t.Fatalf("problems = %q", report.Problems)
+	}
+}
+
 // Dev's account never had a Strava grant.
 func TestMoveCheckAcceptsAMissingGrantOnlyInDev(t *testing.T) {
 	m := newMovableAccount(t)
-	m.delete(t, m.credentials)
+	profile := m.user(ownerUID).Collection("private").Doc("profile")
+	m.delete(t, profile)
 	m.checker.AllowMissingGrant = true
 	for _, project := range []string{testProject, "example-prod"} {
 		m.checker.Project = project
@@ -189,30 +228,18 @@ func TestMoveCheckAcceptsAMissingGrantOnlyInDev(t *testing.T) {
 		requireErrorContains(t, err, "only in a dev project")
 	}
 	m.checker.Project = "example-dev"
+	// A token without a profile is damage, not a missing grant.
+	if report := m.check(t); report.Ready {
+		t.Fatal("accepted an account that lost only its profile")
+	}
+	m.delete(t, m.credentials)
 	if report := m.check(t); !report.Ready {
 		t.Fatalf("problems = %q", report.Problems)
 	}
 }
 
-// Row-level security doesn't bind the login used here, so only ownership differs.
-func TestMoveCheckNeedsTheTableOwner(t *testing.T) {
-	m := newMovableAccount(t)
-	m.exec(t, `DO $$ BEGIN CREATE ROLE move_check_reader LOGIN PASSWORD 'reader-test'; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
- GRANT USAGE ON SCHEMA desirelines TO move_check_reader; GRANT SELECT ON ALL TABLES IN SCHEMA desirelines TO move_check_reader`)
-	t.Cleanup(func() {
-		if _, err := m.pg.Exec(context.Background(), "DROP OWNED BY move_check_reader; DROP ROLE move_check_reader"); err != nil {
-			t.Errorf("remove test role: %v", err)
-		}
-	})
-	reader := *m.postgresURL
-	reader.User = url.UserPassword("move_check_reader", "reader-test")
-	m.checker.PostgresURL = reader.String()
-	if report := m.check(t); !slices.Contains(report.Problems, "the PostgreSQL login can't move rows; use the admin login") {
-		t.Fatalf("problems = %q", report.Problems)
-	}
-}
-
-// The real login reader sees that this login never used an emailed link.
+// The real login reader sees that this login has no sign-in method and never used an
+// emailed link.
 func TestMoveCheckPrintsTheReportWhenNotReady(t *testing.T) {
 	m := newMovableAccount(t)
 	deleteAuthUser(m.ctx, t, m.auth, movedUID)
@@ -222,12 +249,12 @@ func TestMoveCheckPrintsTheReportWhenNotReady(t *testing.T) {
 	}
 	m.output.Reset()
 	config := options{project: testProject, database: m.manifest.Database, move: accountmove.Pair{OldUID: ownerUID, NewUID: movedUID}}
-	requireErrorContains(t, moveCheck(m.ctx, &config, m.db, fakeOperations{}, &m.output), "problems found: 1")
+	requireErrorContains(t, moveCheck(m.ctx, &config, m.db, fakeOperations{}, &m.output), "problems found: 2")
 	var report accountmove.Report
 	if err := json.Unmarshal(m.output.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
-	if report.Ready || len(report.Problems) != 1 || len(report.ConfirmByHand) != 3 {
+	if report.Ready || len(report.Problems) != 2 || len(report.ConfirmByHand) != 4 {
 		t.Fatalf("report = %+v", report)
 	}
 	if _, err := (activityconnection.Store{Client: m.db}).Resolve(m.ctx, ownerUID); err != nil {

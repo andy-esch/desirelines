@@ -84,8 +84,12 @@ func parseOptions(args []string) (options, error) {
 	default:
 		return result, errors.New("unknown registry mode")
 	}
-	if (result.mode == modeMoveCheck) == (result.move == accountmove.Pair{}) {
-		return result, errors.New("--old-uid and --new-uid are required for move-check and refused otherwise")
+	if result.mode == modeMoveCheck {
+		if pairErr := result.move.Validate(); pairErr != nil {
+			return result, commandError("--old-uid and --new-uid", pairErr)
+		}
+	} else if result.move != (accountmove.Pair{}) || result.allowMissingGrant {
+		return result, errors.New("--old-uid, --new-uid and --allow-missing-grant are only for move-check")
 	}
 	if result.mode != modeInventory && result.mode != modeVerify && result.mode != modeMoveCheck && result.confirm != result.project {
 		return result, errors.New("mutation requires --confirm-project matching --project")

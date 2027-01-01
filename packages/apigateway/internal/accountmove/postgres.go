@@ -36,15 +36,17 @@ func (c *Checker) checkPostgres(ctx context.Context, report *Report) error {
 }
 
 func readPostgres(ctx context.Context, tx pgx.Tx, report *Report) error {
-	// Only the table owner may change connection rows, and row-level security
-	// doesn't hide other owners' rows from it.
+	// Only the table owner may change connection rows. The inventory has already
+	// checked that row-level security hides nothing from this login.
 	var owner, newHasRows bool
-	if err := tx.QueryRow(ctx, `SELECT bool_and(pg_has_role(relowner, 'USAGE')) FROM pg_class WHERE oid IN (
+	if err := tx.QueryRow(ctx, `SELECT bool_and(pg_has_role(relowner, 'USAGE'))
+ AND has_function_privilege('desirelines.lock_activity_connection(text,text,boolean)', 'EXECUTE') FROM pg_class WHERE oid IN (
  'desirelines.activities'::regclass, 'desirelines.activity_deletion_fences'::regclass, 'desirelines.activity_connection_generations'::regclass)`).Scan(&owner); err != nil {
 		return fmt.Errorf("read table owner: %w", err)
 	}
 	if !owner {
 		report.problem("the PostgreSQL login can't move rows; use the admin login")
+		return nil // It may not be able to read them either.
 	}
 	if err := tx.QueryRow(ctx, `SELECT
  (SELECT count(*) FROM desirelines.activities WHERE user_id=$1),
@@ -72,7 +74,7 @@ func readPostgres(ctx context.Context, tx pgx.Tx, report *Report) error {
 	// Without enforcement, a write that started before the move could still land
 	// under the old UID after it.
 	var enforced bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM desirelines.activity_connection_write_policy WHERE enforce_generation)`).Scan(&enforced); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM desirelines.activity_connection_write_policy WHERE singleton AND enforce_generation)`).Scan(&enforced); err != nil {
 		return fmt.Errorf("read write policy: %w", err)
 	}
 	if !enforced {
