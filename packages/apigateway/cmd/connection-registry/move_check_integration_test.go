@@ -19,6 +19,7 @@ import (
 type fakeOperations []string
 
 func (f fakeOperations) Problems(context.Context, string) ([]string, error) { return f, nil }
+func (f fakeOperations) Running(context.Context, string) ([]string, error)  { return f, nil }
 
 // movableAccount is a sealed legacy account that is ready to move to movedUID.
 type movableAccount struct {

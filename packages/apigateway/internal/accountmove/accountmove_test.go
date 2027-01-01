@@ -32,6 +32,8 @@ const (
 	schedules     = "/v1/" + location + "/jobs"
 	series        = "/v3/projects/example-dev/timeSeries"
 
+	analytics = "/projects/example-dev/datasets/desirelines/tables/activities_guarded_connections"
+
 	held        = `{"state":"ACTIVE"}`
 	allServices = `{"services":[{"name":"x/desirelines-dispatcher"},{"name":"x/desirelines-api-gateway"},{"name":"x/desirelines-postgres-writer"},{"name":"x/desirelines-deletion-service"}]}`
 )
@@ -53,7 +55,7 @@ func fakeCloud(t *testing.T, answers map[string]string) *Cloud {
 			body = held
 		case key == services:
 			body = allServices
-		case key != jobs && key != executions && key != schedules:
+		case key != jobs && key != executions && key != schedules && key != analytics:
 			t.Errorf("unexpected path %s", key)
 		}
 		if page := r.URL.Query().Get("pageToken"); page != "" {
@@ -144,7 +146,9 @@ func TestCloudProblems(t *testing.T) {
 		}, []string{"job run a hasn't finished", "job run b hasn't finished", "job run c hasn't finished"}},
 		"analytics scheduled": {map[string]string{schedules: `{"jobs":[{"name":"x/desirelines-guarded-analytics","state":"ENABLED"},{"name":"x/readiness","state":"ENABLED"}]}`},
 			[]string{"the desirelines-guarded-analytics schedule isn't paused"}},
-		"analytics paused": {map[string]string{schedules: `{"jobs":[{"name":"x/desirelines-guarded-analytics","state":"PAUSED"}]}`}, []string{}},
+		"analytics paused":  {map[string]string{schedules: `{"jobs":[{"name":"x/desirelines-guarded-analytics","state":"PAUSED"}]}`}, []string{}},
+		"analytics loaded":  {map[string]string{analytics: `{"numRows":"1"}`}, []string{"activities_guarded_connections isn't empty, and a move doesn't update it"}},
+		"analytics loading": {map[string]string{analytics: `{"numRows":"0","streamingBuffer":{}}`}, []string{"activities_guarded_connections isn't empty, and a move doesn't update it"}},
 	}
 	for _, name := range []string{"postgres-writer", "deletion-service", "account-deletion"} {
 		cases[name+" delivering"] = testCase{
@@ -173,10 +177,25 @@ func TestCloudProblems(t *testing.T) {
 }
 
 func TestCloudReportsAFailedRead(t *testing.T) {
-	for _, path := range []string{subscriptions + "deletion-service-dev", "desirelines-account-deletion-dev", services, jobs, executions, schedules} {
+	for _, path := range []string{subscriptions + "deletion-service-dev", "desirelines-account-deletion-dev", services, jobs, executions, schedules, analytics} {
 		if _, err := fakeCloud(t, map[string]string{path: "error"}).Problems(t.Context(), "123"); err == nil {
 			t.Errorf("a failed read of %s passed", path)
 		}
+	}
+}
+
+// Messages that arrive after the switch can wait, but nothing may run.
+func TestCloudRunningIgnoresQueues(t *testing.T) {
+	const writer = "desirelines-postgres-writer-dev"
+	answers := map[string]string{writer: queueSize(time.Minute, 1) + "}"}
+	if got, err := fakeCloud(t, answers).Running(t.Context(), "123"); err != nil || len(got) != 0 {
+		t.Fatalf("problems = %q, %v", got, err)
+	}
+	answers[subscriptions+"postgres-writer-dev"] = `{"state":"ACTIVE","pushConfig":{"pushEndpoint":"https://example.test"}}`
+	answers[schedules] = `{"jobs":[{"name":"x/desirelines-guarded-analytics","state":"ENABLED"}]}`
+	want := []string{writer + " is still delivering", "the desirelines-guarded-analytics schedule isn't paused"}
+	if got, err := fakeCloud(t, answers).Running(t.Context(), "123"); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("problems = %q, %v; want %q", got, err, want)
 	}
 }
 

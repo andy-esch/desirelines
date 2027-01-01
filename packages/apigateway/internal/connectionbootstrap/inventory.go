@@ -35,16 +35,11 @@ func (i *Inventory) issue(uid, reason string, blocking bool) {
 // ownership. Token payloads are never read. Profiles can report a mismatch only.
 func Scan(ctx context.Context, auth *firebaseauth.Client, db *firestore.Client, postgresURL, project, database string) (Inventory, error) {
 	out := Inventory{Project: project, Database: database, Candidates: []string{}, Issues: []Issue{}}
-	config, configErr := pgx.ParseConfig(postgresURL)
-	if configErr != nil {
-		return out, inventoryError("parse Postgres target", configErr)
+	target, targetErr := PostgresTarget(postgresURL)
+	if targetErr != nil {
+		return out, targetErr
 	}
-	for _, fallback := range config.Fallbacks {
-		if fallback.Host != config.Host || fallback.Port != config.Port {
-			return out, errors.New("inventory requires one Postgres host/port; multi-host failover is not supported")
-		}
-	}
-	out.PostgresTarget = fmt.Sprintf("%s:%d/%s", config.Host, config.Port, config.Database)
+	out.PostgresTarget = target
 	users, userErr := readUsers(ctx, auth)
 	if userErr != nil {
 		return out, userErr
@@ -323,4 +318,18 @@ func (i *Inventory) checkRegistry(ctx context.Context, db *firestore.Client, use
 			i.issue(resolved.UID, "PostgreSQL connection generation is missing or differs from the registry", true)
 		}
 	}
+}
+
+// PostgresTarget names the one database in an address, without its login.
+func PostgresTarget(postgresURL string) (string, error) {
+	config, err := pgx.ParseConfig(postgresURL)
+	if err != nil {
+		return "", inventoryError("parse Postgres target", err)
+	}
+	for _, fallback := range config.Fallbacks {
+		if fallback.Host != config.Host || fallback.Port != config.Port {
+			return "", errors.New("inventory requires one Postgres host/port; multi-host failover is not supported")
+		}
+	}
+	return fmt.Sprintf("%s:%d/%s", config.Host, config.Port, config.Database), nil
 }

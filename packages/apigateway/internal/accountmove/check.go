@@ -75,7 +75,10 @@ func (r *Report) problem(format string, args ...any) {
 
 // Operations reports deliveries, jobs and deploys that could write during a move.
 type Operations interface {
+	// Problems must be empty before the account switches.
 	Problems(ctx context.Context, oldUID string) ([]string, error)
+	// Running leaves out queue sizes. After the switch, held messages can wait.
+	Running(ctx context.Context, oldUID string) ([]string, error)
 }
 
 // reader reads Firestore directly or inside a transaction, so that a move can repeat

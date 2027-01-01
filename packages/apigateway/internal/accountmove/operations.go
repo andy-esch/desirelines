@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/api/bigquery/v2"
 	"google.golang.org/api/cloudscheduler/v1"
 	"google.golang.org/api/monitoring/v3"
 	"google.golang.org/api/option"
@@ -20,6 +21,7 @@ import (
 
 const (
 	resourcePrefix = "desirelines-"
+	dataset        = "desirelines"
 	// Pub/Sub reports queue sizes every minute, up to a few minutes late. An idle queue
 	// reports zero.
 	backlogWindow = 10 * time.Minute
@@ -34,6 +36,7 @@ type Cloud struct {
 	monitoring *monitoring.Service
 	run        *run.Service
 	scheduler  *cloudscheduler.Service
+	bigquery   *bigquery.Service
 }
 
 var _ Operations = (*Cloud)(nil)
@@ -68,31 +71,49 @@ func NewCloud(ctx context.Context, project, region string, opts ...option.Client
 	if c.scheduler, err = cloudscheduler.NewService(ctx, opts...); err != nil {
 		return nil, fmt.Errorf("cloud scheduler client: %w", err)
 	}
+	if c.bigquery, err = bigquery.NewService(ctx, opts...); err != nil {
+		return nil, fmt.Errorf("bigquery client: %w", err)
+	}
 	return c, nil
 }
 
-// Problems lists deliveries that aren't held, queues that aren't empty, unfinished jobs
-// or deploys, and scheduled work that would use the old UID. The BigQuery subscription
-// activities-live-writer isn't here: it stores the athlete ID, which a move keeps.
+// Services whose deliveries write or delete an account's rows.
+var heldServices = []string{"postgres-writer", "deletion-service", "account-deletion"}
+
+// Problems lists everything that Running does, and queues that aren't empty. The BigQuery
+// subscription activities-live-writer isn't here: it stores the athlete ID, which a move
+// keeps.
 func (c *Cloud) Problems(ctx context.Context, oldUID string) ([]string, error) {
-	problems := []string{}
+	problems, err := c.Running(ctx, oldUID)
+	if err != nil {
+		return nil, err
+	}
 	queues := []string{"activity-rows-guarded-writer", "activity-rows-guarded-dlq-monitoring"}
-	for _, service := range []string{"postgres-writer", "deletion-service", "account-deletion"} {
+	for _, service := range heldServices {
 		queues = append(queues, service, service+"-dlq-monitoring")
+	}
+	for _, queue := range queues {
+		problem, backlogErr := c.backlog(ctx, c.subscription(queue))
+		if backlogErr != nil {
+			return nil, backlogErr
+		}
+		problems = append(problems, problem...)
+	}
+	return problems, nil
+}
+
+// Running lists deliveries that aren't held, unfinished jobs or deploys, and work or
+// analytics that would use the old UID.
+func (c *Cloud) Running(ctx context.Context, oldUID string) ([]string, error) {
+	problems := []string{}
+	for _, service := range heldServices {
 		problem, err := c.held(ctx, c.subscription(service))
 		if err != nil {
 			return nil, err
 		}
 		problems = append(problems, problem...)
 	}
-	for _, queue := range queues {
-		problem, err := c.backlog(ctx, c.subscription(queue))
-		if err != nil {
-			return nil, err
-		}
-		problems = append(problems, problem...)
-	}
-	for _, check := range []func(context.Context, string) ([]string, error){c.services, c.jobs, c.schedule} {
+	for _, check := range []func(context.Context, string) ([]string, error){c.services, c.jobs, c.schedule, c.analytics} {
 		found, err := check(ctx, oldUID)
 		if err != nil {
 			return nil, err
@@ -243,4 +264,18 @@ func (c *Cloud) schedule(ctx context.Context, _ string) ([]string, error) {
 		return nil, fmt.Errorf("list schedules: %w", err)
 	}
 	return problems, nil
+}
+
+// analytics refuses a move once guarded analytics holds connections. They name UIDs,
+// and a move doesn't rewrite them.
+func (c *Cloud) analytics(ctx context.Context, _ string) ([]string, error) {
+	const name = "activities_guarded_connections"
+	table, err := c.bigquery.Tables.Get(c.project, dataset, name).Context(ctx).Do()
+	if err != nil {
+		return nil, fmt.Errorf("read table %s: %w", name, err)
+	}
+	if table.NumRows > 0 || table.StreamingBuffer != nil {
+		return []string{name + " isn't empty, and a move doesn't update it"}, nil
+	}
+	return nil, nil
 }

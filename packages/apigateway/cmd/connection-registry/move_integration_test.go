@@ -54,10 +54,25 @@ func (m *movingAccount) mustMove(t *testing.T) *accountmove.Record {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.Step != accountmove.StepLockedOut {
+	if record.Step != accountmove.StepRowsMoved {
 		t.Fatalf("step = %s", record.Step)
 	}
+	if old, moved := m.rows(t, ownerUID), m.rows(t, movedUID); old != 0 || moved != 3 {
+		t.Fatalf("rows = %d old, %d new", old, moved)
+	}
 	return record
+}
+
+// rows counts everything in PostgreSQL that belongs to one login.
+func (m *movingAccount) rows(t *testing.T, uid string) int {
+	t.Helper()
+	var count int
+	if err := m.pg.QueryRow(m.ctx, `SELECT (SELECT count(*) FROM desirelines.activities WHERE user_id=$1)
+ + (SELECT count(*) FROM desirelines.activity_deletion_fences WHERE user_id=$1)
+ + (SELECT count(*) FROM desirelines.activity_connection_generations WHERE user_id=$1)`, uid).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
 }
 
 // during runs f once, right after the move reaches a step.
@@ -192,23 +207,19 @@ func TestMoveSwitchesTheAccountAndLocksTheOldLogin(t *testing.T) {
 	if got := m.documents(t, movedUID); !reflect.DeepEqual(got, after) {
 		t.Errorf("second run changed documents: %v", got)
 	}
-	m.requirePersistedOwnerUnchanged(t) // A later step moves PostgreSQL.
 }
 
-// With the remaining steps done by hand, the registry's own verifier accepts the move.
+// Once the old login is deleted, the registry's own verifier accepts the move.
 func TestMoveSatisfiesTheVerifier(t *testing.T) {
 	m := newMovingAccount(t)
 	m.mustMove(t)
-	m.exec(t, `UPDATE desirelines.activities SET user_id='`+movedUID+`';
- UPDATE desirelines.activity_deletion_fences SET user_id='`+movedUID+`';
- UPDATE desirelines.activity_connection_generations SET user_id='`+movedUID+`'`)
 	deleteAuthUser(m.ctx, t, m.auth, ownerUID)
 	m.manifest.UIDs, m.manifest.Moved = nil, map[string]string{movedUID: ownerUID}
 	m.mustRun(t, modeVerify, &m.manifest)
 }
 
 func TestMoveContinuesAfterAnInterruption(t *testing.T) {
-	for _, step := range []accountmove.Step{accountmove.StepRecorded, accountmove.StepSwitched, accountmove.StepLockedOut} {
+	for _, step := range []accountmove.Step{accountmove.StepRecorded, accountmove.StepSwitched, accountmove.StepLockedOut, accountmove.StepRowsMoved} {
 		t.Run(string(step), func(t *testing.T) {
 			m := newMovingAccount(t)
 			before := m.documents(t, ownerUID)
@@ -231,6 +242,77 @@ func TestMoveContinuesAfterAnInterruption(t *testing.T) {
 		}
 		m.mustMove(t)
 	})
+}
+
+// Losing the connection right after a commit leaves the rows moved and the step unsaved.
+func TestMoveContinuesAfterAnUnrecordedCommit(t *testing.T) {
+	m := newMovingAccount(t)
+	m.stopAfter(t, accountmove.StepLockedOut)
+	m.exec(t, `UPDATE desirelines.activities SET user_id='`+movedUID+`';
+ UPDATE desirelines.activity_deletion_fences SET user_id='`+movedUID+`';
+ UPDATE desirelines.activity_connection_generations SET user_id='`+movedUID+`'`)
+	m.mustMove(t)
+}
+
+// Messages that arrive after the switch name the new UID and wait for delivery.
+func TestMoveContinuesWithMessagesWaiting(t *testing.T) {
+	m := newMovingAccount(t)
+	m.during(accountmove.StepSwitched, func() error { m.mover.Operations = queued{}; return nil })
+	m.mustMove(t)
+}
+
+type queued struct{}
+
+func (queued) Problems(context.Context, string) ([]string, error) {
+	return []string{"a full queue"}, nil
+}
+func (queued) Running(context.Context, string) ([]string, error) { return nil, nil }
+
+func TestMoveRefusesUnexpectedRows(t *testing.T) {
+	const badConnection = "connection row isn't the one"
+	sql := func(statement string) func(*testing.T, *movingAccount) {
+		return func(t *testing.T, m *movingAccount) { t.Helper(); m.exec(t, statement) }
+	}
+	for name, tc := range map[string]struct {
+		change  func(*testing.T, *movingAccount)
+		problem string
+	}{
+		"late activity":      {sql("INSERT INTO desirelines.activities VALUES(7,'123')"), "has 2 activities and 1 deletion fences"},
+		"new activity":       {sql("INSERT INTO desirelines.activities VALUES(7,'" + movedUID + "')"), "has 2 activities and 1 deletion fences"},
+		"activity gone":      {sql("DELETE FROM desirelines.activities"), "has 0 activities and 1 deletion fences"},
+		"late fence":         {sql("INSERT INTO desirelines.activity_deletion_fences VALUES('strava','7','123','123')"), "has 1 activities and 2 deletion fences"},
+		"no connection":      {sql("DELETE FROM desirelines.activity_connection_generations"), badConnection},
+		"other owner":        {sql("UPDATE desirelines.activity_connection_generations SET user_id='other'"), badConnection},
+		"other generation":   {sql("UPDATE desirelines.activity_connection_generations SET generation='other'"), badConnection},
+		"other athlete":      {sql("UPDATE desirelines.activity_connection_generations SET external_owner_id='999'"), badConnection},
+		"other provider":     {sql("UPDATE desirelines.activity_connection_generations SET source='other'"), badConnection},
+		"another connection": {sql("INSERT INTO desirelines.activity_connection_generations VALUES('other','5','123','x')"), badConnection},
+		"not enforced":       {sql("UPDATE desirelines.activity_connection_write_policy SET enforce_generation=FALSE"), "isn't enforcing"},
+		"delivering":         {func(_ *testing.T, m *movingAccount) { m.mover.Operations = fakeOperations{"still delivering"} }, "still delivering"},
+		"backup's address": {func(_ *testing.T, m *movingAccount) {
+			backup := *m.postgresURL
+			backup.Host = "127.0.0.1:" + backup.Port()
+			m.mover.PostgresURL = backup.String()
+		}, "isn't the one that this move started with"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMovingAccount(t)
+			var old, moved int
+			m.during(accountmove.StepLockedOut, func() error {
+				tc.change(t, m)
+				old, moved = m.rows(t, ownerUID), m.rows(t, movedUID)
+				return nil
+			})
+			_, err := m.move(t)
+			requireErrorContains(t, err, tc.problem)
+			if m.rows(t, ownerUID) != old || m.rows(t, movedUID) != moved {
+				t.Error("a refused step changed rows")
+			}
+			if step := m.read(t, m.db.Doc("uid_migrations/"+movedUID))["step"]; step != "locked_out" {
+				t.Errorf("step = %v", step)
+			}
+		})
+	}
 }
 
 // A move carries the settings as they are at the switch, not at the check.
@@ -483,6 +565,7 @@ func TestMoveRechecksBeforeRecording(t *testing.T) {
 type operationsFunc func()
 
 func (f operationsFunc) Problems(context.Context, string) ([]string, error) { f(); return nil, nil }
+func (f operationsFunc) Running(context.Context, string) ([]string, error)  { return nil, nil }
 
 // A finished step is checked again, because later steps build on it.
 func TestMoveChecksAFinishedLockOut(t *testing.T) {
@@ -505,10 +588,11 @@ func TestMoveChecksAFinishedLockOut(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMovingAccount(t)
-			m.mustMove(t)
+			m.stopAfter(t, accountmove.StepLockedOut)
 			tc.change(t, m)
 			_, err := m.move(t)
 			requireErrorContains(t, err, tc.problem)
+			m.requirePersistedOwnerUnchanged(t)
 		})
 	}
 }
