@@ -1,6 +1,0 @@
-{
-  "client_id": ${INFISICAL_STRAVA_CLIENT_ID},
-  "client_secret": "${INFISICAL_STRAVA_CLIENT_SECRET}",
-  "webhook_verify_token": "${INFISICAL_STRAVA_WEBHOOK_VERIFY_TOKEN}",
-  "webhook_subscription_id": ${INFISICAL_STRAVA_WEBHOOK_SUBSCRIPTION_ID}
-}

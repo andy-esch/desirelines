@@ -38,10 +38,9 @@ clean:
 # Run end-to-end webhook flow test
 test-flow:
     @echo "🧪 Testing full Strava webhook flow..."
-    @curl -s -X POST http://localhost:8081/webhook \
+    @curl -sS --fail-with-body -X POST "http://localhost:8081/webhook/${STRAVA_WEBHOOK_CALLBACK_CAPABILITY:?set it in .env.local}" \
         -H "Content-Type: application/json" \
-        -d '{"aspect_type":"create","event_time":1734200000,"object_id":12345678,"object_type":"activity","owner_id":98765,"subscription_id":123456}' \
-        | head -c 200
+        -d '{"aspect_type":"create","event_time":1734200000,"object_id":12345678,"object_type":"activity","owner_id":98765,"subscription_id":123456}'
     @echo ""
 
 # Explicit-target account registry inventory/bootstrap. No default project/database.

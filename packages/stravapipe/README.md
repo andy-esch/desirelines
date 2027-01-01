@@ -57,6 +57,9 @@ just py-typecheck
 just py-lint
 ```
 
+`just py-test` also runs the database tests, which fail without a local Postgres.
+For the unit tests alone, run `just py-test --ignore=tests/integration`.
+
 ### Local with docker-compose
 
 ```bash

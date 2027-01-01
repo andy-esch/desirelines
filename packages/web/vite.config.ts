@@ -273,6 +273,8 @@ export default defineConfig(({ mode }) => {
     ],
     server: {
       port: 3000,
+      // Fail if the port is taken. On another one, sign-in redirects back to 3000 and breaks.
+      strictPort: true,
       host: true, // Needed for Docker
       watch: {
         // `just web-test` writes an HTML coverage report here; watching it made an open

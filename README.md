@@ -20,8 +20,9 @@ A web app that transforms your Strava data into visual progress tracking. Set an
 ./scripts/ops/setup/setup-local.sh
 
 # Or manually:
-uv sync
-cd packages/dispatcher && go mod download
+(cd packages/stravapipe && uv sync --extra dev)
+(cd packages/dispatcher && go mod download)
+(cd packages/apigateway && go mod download)
 just setup-secrets
 ```
 

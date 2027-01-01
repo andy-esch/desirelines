@@ -153,7 +153,7 @@ are **not** plain config vars:
 
 ```bash
 # Start backend (includes PubSub emulator)
-docker compose --profile backend up
+just start-backend
 
 # Test the webhook through the capability route (plain /webhook is retired and
 # returns 404). Use a local capability; never paste a real one into shared output
@@ -167,15 +167,19 @@ curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY"
 ```bash
 cd packages/dispatcher
 
-# Start PubSub emulator
-docker compose up pubsub-emulator pubsub-bootstrap -d
+# Start the Pub/Sub and Firestore emulators
+(cd ../.. && docker compose --env-file .env.local --profile backend up pubsub-emulator pubsub-bootstrap firebase-emulators -d)
 
 # Run dispatcher
 PUBSUB_EMULATOR_HOST=localhost:8085 \
 GCP_PROJECT_ID=local-dev \
 GCP_PUBSUB_TOPIC=desirelines_activity_events \
 GCP_PUBSUB_DEAUTH_TOPIC=desirelines_deauth_events \
-FIRESTORE_DATABASE=local-dev \
+FIRESTORE_DATABASE="(default)" \
+FIRESTORE_EMULATOR_HOST=localhost:8089 \
+STRAVA_CLIENT_ID=local \
+STRAVA_CLIENT_SECRET=local \
+STRAVA_WEBHOOK_VERIFY_TOKEN=local \
 STRAVA_WEBHOOK_SUBSCRIPTION_ID=123456 \
 STRAVA_WEBHOOK_CALLBACK_CAPABILITY=$(openssl rand -hex 32) \
 go run ./cmd/dispatcher

@@ -28,6 +28,13 @@ curl -X PUT "http://pubsub-emulator:8085/v1/projects/$PROJECT_ID/topics/$TOPIC_N
   -H "Content-Type: application/json" \
   -d '{}'
 
+# The dispatcher publishes deauthorizations here. No local service subscribes.
+DEAUTH_TOPIC_NAME=${DEAUTH_TOPIC_NAME:-desirelines_deauth_events}
+echo "📢 Creating topic: $DEAUTH_TOPIC_NAME"
+curl -X PUT "http://pubsub-emulator:8085/v1/projects/$PROJECT_ID/topics/$DEAUTH_TOPIC_NAME" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+
 # Push subscriptions route through the CloudEvent adapter, which wraps
 # PubSub emulator messages with Eventarc-style CloudEvent headers (ce-type,
 # ce-id, ce-source, ce-time) before forwarding to the target services.
@@ -46,6 +53,7 @@ echo "✅ PubSub setup complete!"
 echo ""
 echo "📋 Summary:"
 echo "  Topic: $TOPIC_NAME"
+echo "  Deauthorization topic: $DEAUTH_TOPIC_NAME (no subscriber)"
 echo "  Topic Path: projects/$PROJECT_ID/topics/$TOPIC_NAME"
 echo "  Subscriptions (via CloudEvent adapter):"
 echo "    - desirelines_postgres_writer_subscription → cloudevent-adapter → postgres-writer"

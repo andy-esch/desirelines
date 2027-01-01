@@ -35,4 +35,4 @@ This directory contains infrastructure components and scripts specifically for t
 #### PubSub Emulator Setup
 
 * **Path**: `local-dev/bootstrap/pubsub-emulator.sh`
-* **Purpose**: Waits for the emulator to start, then creates the `desirelines_activity_events` topic and necessary push subscriptions.
+* **Purpose**: Waits for the emulator to start, then creates the `desirelines_activity_events` and `desirelines_deauth_events` topics and the push subscription for the writer.

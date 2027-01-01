@@ -4,7 +4,6 @@ repos:
   hooks:
   - id: check-yaml
   - id: check-json
-    exclude: ^local-dev/templates/.*\.tmpl\.json$
   - id: check-merge-conflict
   - id: end-of-file-fixer
   - id: trailing-whitespace

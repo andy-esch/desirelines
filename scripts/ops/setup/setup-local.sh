@@ -4,6 +4,8 @@
 
 set -euo pipefail
 
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
+
 # Colors for output
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
@@ -64,12 +66,7 @@ check_prerequisites() {
 setup_python() {
   echo -e "${BLUE}🐍 Setting up Python dependencies...${NC}"
 
-  if [ ! -f "pyproject.toml" ]; then
-    echo -e "${RED}❌ Not in project root directory${NC}"
-    exit 1
-  fi
-
-  uv sync
+  (cd packages/stravapipe && uv sync --extra dev)
   echo -e "${GREEN}✅ Python dependencies installed${NC}"
   echo ""
 }
@@ -111,13 +108,14 @@ setup_secrets() {
 show_development_modes() {
   echo -e "${BLUE}🔧 Available Development Modes:${NC}"
   echo ""
-  echo -e "${GREEN}1. Backend Mode (just start)${NC}"
-  echo "   - Uses PubSub emulator + local storage simulation"
+  echo -e "${GREEN}1. Backend Mode (just start-backend)${NC}"
+  echo "   - Runs the webhook pipeline with the PubSub emulator and Postgres"
   echo "   - Best for: Pipeline logic and data processing"
   echo ""
-  echo -e "${GREEN}2. Full Stack Mode (just start-frontend)${NC}"
-  echo "   - Adds React web app and API gateway"
-  echo "   - Best for: UI work and end-to-end features"
+  echo -e "${GREEN}2. Frontend Mode (just start-frontend)${NC}"
+  echo "   - Runs the API gateway, Firebase emulators and Postgres"
+  echo "   - Run the web app itself with: just web-dev"
+  echo "   - Best for: UI and API work"
   echo ""
 }
 
@@ -126,8 +124,8 @@ show_next_steps() {
   echo -e "${BLUE}🎯 Next Steps:${NC}"
   echo ""
   echo -e "${GREEN}Common Commands:${NC}"
-  echo "   just start                    # Start backend services"
-  echo "   just start-frontend           # Start backend + frontend"
+  echo "   just start-backend            # Start the backend pipeline"
+  echo "   just start-frontend           # Start the API gateway and emulators"
   echo "   just stop                     # Stop all services"
   echo "   just logs                     # View logs"
   echo "   just setup-secrets            # Refresh secrets from Infisical"
@@ -145,7 +143,7 @@ main() {
 
   echo -e "${GREEN}🎉 Local development environment setup complete!${NC}"
   echo ""
-  echo -e "${YELLOW}💡 Pro tip: Start with 'just start' for your first time${NC}"
+  echo -e "${YELLOW}💡 Pro tip: Start with 'just start-frontend' for your first time${NC}"
 }
 
 # Run main function

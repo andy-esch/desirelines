@@ -1,7 +1,7 @@
 services:
   # ==========================================
   # BACKEND PIPELINE SERVICES
-  # Start with: just start (or docker compose up)
+  # Start with: just start-backend
   # ==========================================
 
   dispatcher:
@@ -16,12 +16,16 @@ services:
       - PUBSUB_EMULATOR_HOST=pubsub-emulator:8085
       - GCP_PROJECT_ID=local-dev
       - GCP_PUBSUB_TOPIC=desirelines_activity_events
+      - GCP_PUBSUB_DEAUTH_TOPIC=desirelines_deauth_events
+      # The emulator also spares the container from needing Google credentials
+      - FIRESTORE_DATABASE=(default)
+      - FIRESTORE_EMULATOR_HOST=firebase-emulators:8080
       - PORT=8080
     env_file:
       - .env.local
-    volumes:
-      - ./strava-auth-local.json:/etc/secrets/strava_auth.json:ro
     depends_on:
+      firebase-emulators:
+        condition: service_healthy
       pubsub-bootstrap:
         condition: service_completed_successfully
     # No healthcheck - distroless has no wget/curl. Cloud Run uses native HTTP probes.
@@ -39,13 +43,15 @@ services:
       - GCP_PROJECT_ID=local-dev
       # PostgreSQL connection string for local development (application_name required for observability)
       - POSTGRES_CONNECTION_STRING=postgresql://writer:writer_local@postgres:5432/${POSTGRES_DB_LOCAL}?application_name=postgres-writer
+      - FIRESTORE_DATABASE=(default)
+      - FIRESTORE_EMULATOR_HOST=firebase-emulators:8080
       - LOG_LEVEL=INFO
       - ENABLE_CLOUD_LOGGING=true
     env_file:
       - .env.local
-    volumes:
-      - ./strava-auth-local.json:/etc/secrets/strava_auth.json:ro
     depends_on:
+      firebase-emulators:
+        condition: service_healthy
       pubsub-bootstrap:
         condition: service_completed_successfully
       flyway:
@@ -123,6 +129,7 @@ services:
       - PUBSUB_EMULATOR_HOST=pubsub-emulator:8085
       - PROJECT_ID=local-dev
       - TOPIC_NAME=desirelines_activity_events
+      - DEAUTH_TOPIC_NAME=desirelines_deauth_events
     volumes:
       - ./local-dev/bootstrap/pubsub-emulator.sh:/bootstrap_pubsub.sh:ro
     command: /bootstrap_pubsub.sh
@@ -141,9 +148,10 @@ services:
       - PUBSUB_EMULATOR_HOST=pubsub-emulator:8085
 
   # Firebase Emulator Suite (Auth + Firestore)
-  # Provides local authentication for development without hitting real Firebase
+  # Provides local authentication for development without hitting real Firebase.
+  # The backend profile uses only Firestore.
   firebase-emulators:
-    profiles: ["frontend"]
+    profiles: ["backend", "frontend"]
     build:
       context: ./local-dev/containers/firebase-emulators
       dockerfile: Dockerfile
@@ -171,6 +179,7 @@ services:
     command: >
       sh -c '
         curl -sf -X POST "http://firebase-emulators:9099/identitytoolkit.googleapis.com/v1/projects/desirelines-local/accounts:batchCreate?key=fake-api-key" \
+          -H "Authorization: Bearer owner" \
           -H "Content-Type: application/json" \
           -d "{\"users\":[{\"localId\":\"123456789\",\"email\":\"peach.olive.405@example.com\",\"displayName\":\"Peach Olive\"}]}" \
         && echo "✓ Pre-baked dev user: peach.olive.405@example.com (UID: 123456789)"
@@ -262,7 +271,7 @@ services:
     environment:
       - PORT=8080
       # Allow CORS from local web dev server
-      - ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
+      - ALLOWED_ORIGINS=http://localhost:3000,http://localhost:3001,http://localhost:5173
       # Firebase Auth Emulator for real JWT minting/verification in local dev
       - FIREBASE_AUTH_EMULATOR_HOST=firebase-emulators:9099
       - GCP_PROJECT_ID=desirelines-local

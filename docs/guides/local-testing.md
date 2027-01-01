@@ -11,8 +11,10 @@ just start-backend
 # In another terminal, start frontend stack
 just start-frontend
 
-# Send a test webhook
-curl -X POST http://localhost:8081/webhook \
+# Send a test webhook. The path ends in the callback capability from .env.local,
+# and subscription_id must match STRAVA_WEBHOOK_SUBSCRIPTION_ID there.
+source .env.local
+curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY" \
   -H "Content-Type: application/json" \
   -d '{"aspect_type":"create","event_time":1234567890,"object_id":12345,"object_type":"activity","owner_id":67890,"subscription_id":123456}'
 ```
@@ -35,12 +37,20 @@ just start-backend
 | PostgreSQL Writer | 8086 | PostgreSQL sync |
 | PubSub Emulator | 8085 | Google PubSub emulator |
 | CloudEvent Adapter | 8087 | Converts PubSub → CloudEvents |
+| PostgreSQL | 15430 | Local database |
+| Firebase Emulators | 8089 | Firestore: connections, allowlist and tokens |
 
 **Test webhook delivery:**
 
+The Firestore emulator starts empty. Until the event's `owner_id` has an active
+connection there, the dispatcher answers an activity event with a 500, "Ownership
+check failed". That response still shows that the route, capability and
+subscription ID are right. See
+[Activity connection registry](activity-connection-registry.md).
+
 ```bash
 # Create event
-curl -X POST http://localhost:8081/webhook \
+curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY" \
   -H "Content-Type: application/json" \
   -d '{"aspect_type":"create","object_id":12345,"object_type":"activity","owner_id":67890,"subscription_id":123456,"event_time":1704067200}'
 
@@ -100,27 +110,27 @@ This gives you the complete flow: webhook → processing → API → UI.
 
 ```bash
 # Test create event
-curl -X POST http://localhost:8081/webhook \
+curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY" \
   -H "Content-Type: application/json" \
   -d '{"aspect_type":"create","object_id":123,"object_type":"activity","owner_id":456,"subscription_id":123456,"event_time":1704067200}'
 
 # Test delete event
-curl -X POST http://localhost:8081/webhook \
+curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY" \
   -H "Content-Type: application/json" \
   -d '{"aspect_type":"delete","object_id":123,"object_type":"activity","owner_id":456,"subscription_id":123456,"event_time":1704067200}'
 
 # Test webhook verification (GET)
-curl "http://localhost:8081/webhook?hub.mode=subscribe&hub.challenge=test123&hub.verify_token=your_verify_token"
+curl "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY?hub.mode=subscribe&hub.challenge=test123&hub.verify_token=your_verify_token"
 ```
 
 ### Database Queries
 
 ```bash
 # Connect to local PostgreSQL
-docker compose exec postgres psql -U postgres -d desirelines
+just db-connect-local
 
 # Or use connection string
-psql "postgresql://postgres:postgres@localhost:15430/desirelines"
+psql "postgresql://desirelines:local_dev_password@localhost:15430/desirelines_local"
 ```
 
 ```sql
@@ -272,9 +282,9 @@ allowlist, plus the local Postgres trio `docker-compose.yml` interpolates (it
 has no defaults for these, so compose fails without them):
 
 ```bash
-POSTGRES_USER_LOCAL=postgres
-POSTGRES_PASSWORD_LOCAL=postgres
-POSTGRES_DB_LOCAL=desirelines
+POSTGRES_USER_LOCAL=desirelines
+POSTGRES_PASSWORD_LOCAL=local_dev_password
+POSTGRES_DB_LOCAL=desirelines_local
 ```
 
 The emulator wiring is not yours to set. `docker-compose.yml` hardcodes it per
@@ -285,6 +295,9 @@ service using *container* hostnames — inside the compose network there is no
 |----------|------------------|
 | `PUBSUB_EMULATOR_HOST` | `pubsub-emulator:8085` |
 | `GCP_PUBSUB_TOPIC` | `desirelines_activity_events` |
+| `GCP_PUBSUB_DEAUTH_TOPIC` | `desirelines_deauth_events` |
+| `FIRESTORE_DATABASE` | `(default)` |
+| `FIRESTORE_EMULATOR_HOST` | `firebase-emulators:8080` |
 | `POSTGRES_CONNECTION_STRING` | `postgresql://…@postgres:5432/…` |
 | `FIREBASE_AUTH_EMULATOR_HOST` | `firebase-emulators:9099` |
 
