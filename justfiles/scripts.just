@@ -8,7 +8,7 @@ setup-secrets:
     # The last "Fetching <path>..." line above shows which fetch failed.
     cleanup() {
         echo "❌ Secret sync failed (see the last 'Fetching ...' line above). Run 'infisical login' and retry." >&2
-        rm -f .env.local packages/web/.env.development.local strava-auth-local.json
+        rm -f .env.local packages/web/.env.development.local
     }
     trap cleanup ERR
 
@@ -33,11 +33,6 @@ setup-secrets:
     # 2. Export Frontend .env
     echo "   📦 Generating packages/web/.env.development.local..."
     infisical export --env=local --path=/frontend --format=dotenv > packages/web/.env.development.local
-
-    # 3. Generate Strava JSON from template
-    # Note: We need to feed variables from the /backend/secrets path into the template
-    echo "   📦 Generating strava-auth-local.json..."
-    infisical export --env=local --path=/backend/secrets --format=template --template=local-dev/templates/strava-auth.tmpl.json > strava-auth-local.json
 
     echo "✅ Secrets synced successfully"
 

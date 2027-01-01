@@ -1,7 +1,7 @@
 services:
   # ==========================================
   # BACKEND PIPELINE SERVICES
-  # Start with: just start (or docker compose up)
+  # Start with: just start-backend
   # ==========================================
 
   dispatcher:
@@ -19,8 +19,6 @@ services:
       - PORT=8080
     env_file:
       - .env.local
-    volumes:
-      - ./strava-auth-local.json:/etc/secrets/strava_auth.json:ro
     depends_on:
       pubsub-bootstrap:
         condition: service_completed_successfully
@@ -43,8 +41,6 @@ services:
       - ENABLE_CLOUD_LOGGING=true
     env_file:
       - .env.local
-    volumes:
-      - ./strava-auth-local.json:/etc/secrets/strava_auth.json:ro
     depends_on:
       pubsub-bootstrap:
         condition: service_completed_successfully
@@ -171,6 +167,7 @@ services:
     command: >
       sh -c '
         curl -sf -X POST "http://firebase-emulators:9099/identitytoolkit.googleapis.com/v1/projects/desirelines-local/accounts:batchCreate?key=fake-api-key" \
+          -H "Authorization: Bearer owner" \
           -H "Content-Type: application/json" \
           -d "{\"users\":[{\"localId\":\"123456789\",\"email\":\"peach.olive.405@example.com\",\"displayName\":\"Peach Olive\"}]}" \
         && echo "✓ Pre-baked dev user: peach.olive.405@example.com (UID: 123456789)"
@@ -262,7 +259,7 @@ services:
     environment:
       - PORT=8080
       # Allow CORS from local web dev server
-      - ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
+      - ALLOWED_ORIGINS=http://localhost:3000,http://localhost:3001,http://localhost:5173
       # Firebase Auth Emulator for real JWT minting/verification in local dev
       - FIREBASE_AUTH_EMULATOR_HOST=firebase-emulators:9099
       - GCP_PROJECT_ID=desirelines-local

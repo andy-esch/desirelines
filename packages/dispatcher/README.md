@@ -153,7 +153,7 @@ are **not** plain config vars:
 
 ```bash
 # Start backend (includes PubSub emulator)
-docker compose --profile backend up
+just start-backend
 
 # Test the webhook through the capability route (plain /webhook is retired and
 # returns 404). Use a local capability; never paste a real one into shared output
@@ -168,7 +168,7 @@ curl -X POST "http://localhost:8081/webhook/$STRAVA_WEBHOOK_CALLBACK_CAPABILITY"
 cd packages/dispatcher
 
 # Start PubSub emulator
-docker compose up pubsub-emulator pubsub-bootstrap -d
+(cd ../.. && docker compose --env-file .env.local --profile backend up pubsub-emulator pubsub-bootstrap -d)
 
 # Run dispatcher
 PUBSUB_EMULATOR_HOST=localhost:8085 \

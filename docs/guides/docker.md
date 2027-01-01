@@ -62,10 +62,10 @@ For local development, docker-compose builds images directly:
 
 ```bash
 # Start backend services
-docker compose --profile backend up
+just start-backend
 
 # Rebuild specific service
-docker compose build dispatcher
+docker compose --env-file .env.local build dispatcher
 ```
 
 ### Profiles

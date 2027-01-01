@@ -117,10 +117,10 @@ curl "http://localhost:8081/webhook?hub.mode=subscribe&hub.challenge=test123&hub
 
 ```bash
 # Connect to local PostgreSQL
-docker compose exec postgres psql -U postgres -d desirelines
+just db-connect-local
 
 # Or use connection string
-psql "postgresql://postgres:postgres@localhost:15430/desirelines"
+psql "postgresql://desirelines:local_dev_password@localhost:15430/desirelines_local"
 ```
 
 ```sql
@@ -272,9 +272,9 @@ allowlist, plus the local Postgres trio `docker-compose.yml` interpolates (it
 has no defaults for these, so compose fails without them):
 
 ```bash
-POSTGRES_USER_LOCAL=postgres
-POSTGRES_PASSWORD_LOCAL=postgres
-POSTGRES_DB_LOCAL=desirelines
+POSTGRES_USER_LOCAL=desirelines
+POSTGRES_PASSWORD_LOCAL=local_dev_password
+POSTGRES_DB_LOCAL=desirelines_local
 ```
 
 The emulator wiring is not yours to set. `docker-compose.yml` hardcodes it per
