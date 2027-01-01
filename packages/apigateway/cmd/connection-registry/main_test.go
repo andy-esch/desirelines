@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/accountmove"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/connectionbootstrap"
 	"github.com/andy-esch/desirelines/packages/shared/activityconnection"
 )
@@ -83,6 +84,26 @@ func TestMoveCheckOptions(t *testing.T) {
 		{"--allow-missing-grant"},
 	} {
 		if _, err := parseOptions(slices.Concat(target, args)); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+}
+
+func TestMoveOptions(t *testing.T) {
+	good := []string{"--mode=move", "--project=p", "--database=d", "--confirm-project=p", "--old-uid=123", "--new-uid=abc"}
+	approval := []string{"--new-email=new@example.test", "--backup=before", "--postgres-target=db:5432/app", "--deliveries-held"}
+	got, err := parseOptions(slices.Concat(good, approval))
+	want := accountmove.Approval{Email: "new@example.test", Backup: "before", PostgresTarget: "db:5432/app", Paused: true}
+	if err != nil || got.approval != want {
+		t.Fatalf("approval = %+v, %v", got.approval, err)
+	}
+	for _, args := range [][]string{
+		{"--mode=move", "--project=p", "--database=d", "--old-uid=123", "--new-uid=abc"}, // Unconfirmed.
+		{"--mode=move", "--project=p", "--database=d", "--confirm-project=p"},
+		{"--mode=move-check", "--project=p", "--database=d", "--old-uid=123", "--new-uid=abc", "--deliveries-held"},
+		{"--project=p", "--database=d", "--backup=before"},
+	} {
+		if _, err = parseOptions(args); err == nil {
 			t.Errorf("accepted %q", args)
 		}
 	}

@@ -55,13 +55,28 @@ func (m *movingAccount) mustMove(t *testing.T) *accountmove.Record {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.Step != accountmove.StepRowsMoved {
-		t.Fatalf("step = %s", record.Step)
-	}
 	if old, moved := m.rows(t, ownerUID), m.rows(t, movedUID); old != 0 || moved != 3 {
 		t.Fatalf("rows = %d old, %d new", old, moved)
 	}
+	m.requireFinished(t, record)
 	return record
+}
+
+func (m *movingAccount) requireFinished(t *testing.T, record *accountmove.Record) {
+	t.Helper()
+	if record.Step != accountmove.StepFinished {
+		t.Fatalf("step = %s", record.Step)
+	}
+	if _, err := m.auth.GetUser(m.ctx, ownerUID); !firebaseauth.IsUserNotFound(err) {
+		t.Fatalf("old login remains: %v", err)
+	}
+	if left := m.read(t, m.migration()); left != nil {
+		t.Fatalf("move record remains: %v", left)
+	}
+}
+
+func (m *movingAccount) migration() *firestore.DocumentRef {
+	return m.db.Doc("uid_migrations/" + movedUID)
 }
 
 // rows counts everything in PostgreSQL that belongs to one login.
@@ -151,7 +166,7 @@ func (m *movingAccount) requireNotMoved(t *testing.T, before map[string]map[stri
 	}
 }
 
-func TestMoveSwitchesTheAccountAndLocksTheOldLogin(t *testing.T) {
+func TestMoveCarriesTheAccountOver(t *testing.T) {
 	m := newMovingAccount(t)
 	m.set(t, m.db.Collection("allowlist").Doc(ownerUID), map[string]any{"added_by": "owner"})
 	m.set(t, m.user(ownerUID), map[string]any{"state": "active", "bridge_retired_at": nil, "kept": "yes"})
@@ -159,6 +174,15 @@ func TestMoveSwitchesTheAccountAndLocksTheOldLogin(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	before := m.documents(t, ownerUID)
 	generation := m.generation(t)
+	// The old login is closed before its rows move, and deleted at the end.
+	started := time.Now()
+	m.during(accountmove.StepLockedOut, func() error {
+		old, err := m.auth.GetUser(m.ctx, ownerUID)
+		if err != nil || !old.Disabled || old.TokensValidAfterMillis < started.Truncate(time.Second).UnixMilli() {
+			t.Errorf("old login = %+v, %v", old, err)
+		}
+		return nil
+	})
 	record := m.mustMove(t)
 
 	if left := m.documents(t, ownerUID); len(left) != 0 {
@@ -196,13 +220,9 @@ func TestMoveSwitchesTheAccountAndLocksTheOldLogin(t *testing.T) {
 	if _, err := (auth.Session{UID: movedUID, Provider: "custom"}).Check(account, true); !errors.Is(err, auth.ErrSignInRetired) {
 		t.Errorf("Strava session error = %v", err)
 	}
-	old, err := m.auth.GetUser(m.ctx, ownerUID)
-	if err != nil || !old.Disabled || old.TokensValidAfterMillis < record.StartedAt.Truncate(time.Second).UnixMilli() {
-		t.Errorf("old login = %+v, %v", old, err)
-	}
 
-	// Running it again changes nothing.
-	if again := m.mustMove(t); !reflect.DeepEqual(again, record) {
+	// Running it again recognizes the finished move and changes nothing.
+	if again := m.mustMove(t); again.MigrationID != record.MigrationID {
 		t.Errorf("second run = %+v, want %+v", again, record)
 	}
 	if got := m.documents(t, movedUID); !reflect.DeepEqual(got, after) {
@@ -210,17 +230,16 @@ func TestMoveSwitchesTheAccountAndLocksTheOldLogin(t *testing.T) {
 	}
 }
 
-// Once the old login is deleted, the registry's own verifier accepts the move.
+// The registry's own verifier accepts the move.
 func TestMoveSatisfiesTheVerifier(t *testing.T) {
 	m := newMovingAccount(t)
 	m.mustMove(t)
-	deleteAuthUser(m.ctx, t, m.auth, ownerUID)
 	m.manifest.UIDs, m.manifest.Moved = nil, map[string]string{movedUID: ownerUID}
 	m.mustRun(t, modeVerify, &m.manifest)
 }
 
 func TestMoveContinuesAfterAnInterruption(t *testing.T) {
-	for _, step := range []accountmove.Step{accountmove.StepRecorded, accountmove.StepSwitched, accountmove.StepLockedOut, accountmove.StepRowsMoved} {
+	for _, step := range []accountmove.Step{accountmove.StepRecorded, accountmove.StepSwitched, accountmove.StepLockedOut, accountmove.StepRowsMoved, accountmove.StepVerified} {
 		t.Run(string(step), func(t *testing.T) {
 			m := newMovingAccount(t)
 			before := m.documents(t, ownerUID)
@@ -250,14 +269,19 @@ func TestMoveContinuesAfterAnInterruption(t *testing.T) {
 func TestMoveContinuesAfterAnUnrecordedCommit(t *testing.T) {
 	m := newMovingAccount(t)
 	m.stopAfter(t, accountmove.StepLockedOut)
-	m.exec(t, moveByHand+`; INSERT INTO desirelines.activities VALUES(7,'`+movedUID+`')`)
-	if record, err := m.move(t); err != nil || record.Step != accountmove.StepRowsMoved {
-		t.Fatalf("move = %+v, %v", record, err)
+	m.exec(t, moveByHand+newActivity)
+	record, err := m.move(t)
+	if err != nil {
+		t.Fatal(err)
 	}
+	m.requireFinished(t, record)
 	if old, moved := m.rows(t, ownerUID), m.rows(t, movedUID); old != 0 || moved != 4 {
 		t.Fatalf("rows = %d old, %d new", old, moved)
 	}
 }
+
+const newActivity = `; INSERT INTO desirelines.activities VALUES(7,'` + movedUID + `');
+ INSERT INTO desirelines.activity_external_ids VALUES(7,'strava','123')`
 
 const moveByHand = `UPDATE desirelines.activities SET user_id='` + movedUID + `';
  UPDATE desirelines.activity_deletion_fences SET user_id='` + movedUID + `';
@@ -272,7 +296,7 @@ func TestMoveChecksMovedRows(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMovingAccount(t)
-			m.mustMove(t)
+			m.stopAfter(t, accountmove.StepRowsMoved)
 			m.exec(t, tc.change)
 			old := m.rows(t, ownerUID)
 			_, err := m.move(t)
@@ -282,14 +306,141 @@ func TestMoveChecksMovedRows(t *testing.T) {
 			}
 		})
 	}
-	t.Run("new activity", func(t *testing.T) { // Normal once deliveries resume.
+}
+
+// The last check covers every store. Until it passes, the old login and the record stay.
+func TestMoveKeepsTheOldLoginUntilEverythingIsClean(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change  func(*testing.T, *movingAccount)
+		problem string
+	}{
+		"delivering": {func(_ *testing.T, m *movingAccount) { m.mover.Operations = fakeOperations{"still delivering"} }, "still delivering"},
+		// Its parent document doesn't exist, so the switch can't see it.
+		"nested old document": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.set(t, m.user(ownerUID).Collection("config").Doc("v2").Collection("nested").Doc("x"), map[string]any{})
+		}, "orphan Firestore user paths"},
+		"old admission": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.set(t, m.db.Doc("allowlist/"+ownerUID), map[string]any{})
+		}, "admission left from before the move"},
+		"activity of another athlete": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.exec(t, "UPDATE desirelines.activity_external_ids SET external_owner_id='999'")
+		}, "persisted owner/source conflicts"},
+		"another migration": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			m.update(t, m.lookup(), "bootstrap_id", "other")
+			m.update(t, m.user(movedUID).Collection("connections").Doc("strava"), "bootstrap_id", "other")
+		}, "doesn't list this account as moved"},
+		"another account's old login": {func(t *testing.T, m *movingAccount) {
+			t.Helper()
+			connection := m.read(t, m.lookup())
+			connection["uid"], connection["subject"] = "anotherMovedUID", "999"
+			m.set(t, m.db.Doc("provider_accounts/strava:999"), connection)
+			m.set(t, m.user("anotherMovedUID").Collection("connections").Doc("strava"), connection)
+			deleteAuthUser(m.ctx, t, m.auth, "999")
+			t.Cleanup(func() { deleteAuthUser(context.Background(), t, m.auth, "999") })
+			if _, err := m.auth.CreateUser(m.ctx, (&firebaseauth.UserToCreate{}).UID("999")); err != nil {
+				t.Fatal(err)
+			}
+		}, "999: login left from before the move"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMovingAccount(t)
+			m.during(accountmove.StepRowsMoved, func() error { tc.change(t, m); return nil })
+			_, err := m.move(t)
+			requireErrorContains(t, err, tc.problem)
+			if user, err := m.auth.GetUser(m.ctx, ownerUID); err != nil || !user.Disabled {
+				t.Errorf("old login = %+v, %v", user, err)
+			}
+			if step := m.read(t, m.migration())["step"]; step != "rows_moved" {
+				t.Errorf("step = %v", step)
+			}
+		})
+	}
+}
+
+func TestMoveCleansUpAfterItsLastCheck(t *testing.T) {
+	t.Run("old login deleted but not recorded", func(t *testing.T) {
 		m := newMovingAccount(t)
+		m.stopAfter(t, accountmove.StepVerified)
+		deleteAuthUser(m.ctx, t, m.auth, ownerUID)
 		m.mustMove(t)
-		m.exec(t, "INSERT INTO desirelines.activities VALUES(7,'"+movedUID+"')")
-		if _, err := m.move(t); err != nil {
+	})
+	// Nothing else would ever remove the old login or the record.
+	t.Run("account deleted since", func(t *testing.T) {
+		m := newMovingAccount(t)
+		m.stopAfter(t, accountmove.StepVerified)
+		m.delete(t, m.user(movedUID))
+		m.delete(t, m.lookup())
+		deleteAuthUser(m.ctx, t, m.auth, movedUID)
+		record, err := m.move(t)
+		if err != nil {
 			t.Fatal(err)
 		}
+		m.requireFinished(t, record)
 	})
+	t.Run("old login enabled again", func(t *testing.T) {
+		m := newMovingAccount(t)
+		m.stopAfter(t, accountmove.StepVerified)
+		if _, err := m.auth.UpdateUser(m.ctx, ownerUID, (&firebaseauth.UserToUpdate{}).Disabled(false)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := m.move(t)
+		requireErrorContains(t, err, "enabled again")
+		if _, err = m.auth.GetUser(m.ctx, ownerUID); err != nil {
+			t.Errorf("deleted a login in use: %v", err)
+		}
+	})
+	t.Run("record replaced", func(t *testing.T) {
+		m := newMovingAccount(t)
+		m.during(accountmove.StepVerified, func() error { m.update(t, m.migration(), "migration_id", "other"); return nil })
+		_, err := m.move(t)
+		requireErrorContains(t, err, "another run changed this move's record")
+		if m.read(t, m.migration()) == nil {
+			t.Error("deleted another run's record")
+		}
+	})
+}
+
+// Without its record, a move is finished only if every check agrees.
+func TestMoveRecognizesOnlyAFinishedMove(t *testing.T) {
+	t.Run("after new activities", func(t *testing.T) {
+		m := newMovingAccount(t)
+		m.mustMove(t)
+		m.exec(t, newActivity[1:])
+		// Deliveries have resumed by now.
+		m.mover.Operations = fakeOperations{"still delivering"}
+		record, err := m.move(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.requireFinished(t, record)
+	})
+	t.Run("wrong email", func(t *testing.T) {
+		m := newMovingAccount(t)
+		m.mustMove(t)
+		m.approval.Email = "other@example.test"
+		_, err := m.move(t)
+		requireErrorContains(t, err, "another email address")
+	})
+	for step, problem := range map[accountmove.Step]string{
+		accountmove.StepLockedOut: "activities and 1 deletion fences to move",
+		accountmove.StepRowsMoved: "login left from before the move",
+	} {
+		t.Run("record lost after "+string(step), func(t *testing.T) {
+			m := newMovingAccount(t)
+			m.stopAfter(t, step)
+			m.delete(t, m.migration())
+			_, err := m.move(t)
+			requireErrorContains(t, err, "its move record is gone")
+			requireErrorContains(t, err, problem)
+			if _, err = m.auth.GetUser(m.ctx, ownerUID); err != nil {
+				t.Errorf("old login: %v", err)
+			}
+		})
+	}
 }
 
 // A backup branch has the same rows, so moving those would look like success.
@@ -600,8 +751,7 @@ func TestMoveRefusesAChangedPairOrBackup(t *testing.T) {
 	requireErrorContains(t, err, "another old login, backup or database")
 	_, err = m.mover.Move(m.ctx, accountmove.Pair{OldUID: ownerUID, NewUID: "anotherNewUID"}, m.approval)
 	requireErrorContains(t, err, "another move is unfinished")
-	m.mustMove(t)
-	m.update(t, m.db.Doc("uid_migrations/"+movedUID), "new_uid", "other")
+	m.update(t, m.migration(), "new_uid", "other")
 	_, err = m.move(t)
 	requireErrorContains(t, err, "another old login, backup or database")
 }

@@ -1,6 +1,5 @@
 // Package accountmove moves one account from its Strava athlete ID to a random UID.
-// The move is unfinished: nothing verifies it or removes the old login yet, so no
-// command offers it.
+// The move only goes forward, and can be run again after stopping anywhere.
 package accountmove
 
 import (
@@ -260,8 +259,12 @@ func (c *Checker) checkMigrations(read reader, report *Report) error {
 		return fmt.Errorf("list unfinished moves: %w", err)
 	}
 	for _, doc := range docs {
-		if data := doc.Data(); doc.Ref.ID != report.NewUID || data["old_uid"] != report.OldUID || data["step"] != string(StepRecorded) {
+		data := doc.Data()
+		switch {
+		case doc.Ref.ID != report.NewUID || data["old_uid"] != report.OldUID:
 			report.problem("another move is unfinished")
+		case data["step"] != string(StepRecorded):
+			report.problem("this move already reached step %v; run it again to continue", data["step"])
 		}
 	}
 	return nil
