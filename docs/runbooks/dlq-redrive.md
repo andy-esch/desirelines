@@ -47,7 +47,7 @@ metadata, delivery-attempt metadata, and `dispatcher_received_at_unix_ms`
 application attributes and ordering keys, and adds `replayed_from_dlq=true`.
 Replay preserves the original [captured activity connection](../guides/activity-connection-registry.md#activity-events-and-backfill).
 The PostgreSQL writer checks tagged activity events against the active
-generation. V2 deletion checks its binding or retry receipt. The direct BigQuery
+generation and drops events from a connection that has ended. V2 deletion checks its binding or retry receipt. The direct BigQuery
 CDC subscription relies on the row's change sequence for ordering.
 Pub/Sub validates each republish against the destination's current allowed
 schema revisions. Preserve compatible revisions; removing old validation

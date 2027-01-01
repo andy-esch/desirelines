@@ -33,6 +33,7 @@ class SkipReason(StrEnum):
     NOT_IMPLEMENTED = "not_implemented"
     STALE_EVENT = "stale_event"
     RESURRECTION_BLOCKED = "resurrection_blocked"
+    STALE_CONNECTION = "stale_connection"
 
 
 class WebhookField(StrEnum):
