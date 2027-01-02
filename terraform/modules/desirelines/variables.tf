@@ -154,6 +154,20 @@ variable "enable_account_deletion" {
   nullable    = false
 }
 
+variable "protect_sign_ups" {
+  description = "Stop people creating their own logins, log sign-in activity and alert on new logins. Import the project's Identity Platform configuration before turning this on. The log holds email and IP addresses."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "allow_new_sign_ups" {
+  description = "Let people create a login while protect_sign_ups is on, for example someone who was just invited. Logging and alerts stay on."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 # Deployment version tracking for code provenance and observability
 variable "deployment_version" {
   description = "Desired application version for observability and tag-based Cloud Run image fallback. Hosted releases use a full git commit SHA; image_digests select the deployed bytes. This value alone does not verify image provenance."

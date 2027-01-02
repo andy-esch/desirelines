@@ -79,6 +79,17 @@ doesn't support it.
 **App Check is a different feature** and the web app doesn't send its tokens. Don't enforce it
 for Authentication or Firestore, or sign-in and saved data will stop working.
 
+#### New sign-ups
+
+`protect_sign_ups` in [Terraform](../../terraform/modules/desirelines/identity_platform.tf) stops
+people creating their own logins and turns on Google's sign-in log. Existing logins still work. Two
+alerts use the log: one for each new login, and one for a burst of refused attempts. See
+[the runbook](../runbooks/unexpected-sign-ups.md).
+
+- To let someone new in, set `allow_new_sign_ups` to `true` and deploy. Set it back afterwards.
+- An administrator can still create a login in the Firebase console. That doesn't raise the alert.
+- The log holds email and IP addresses. Don't copy them elsewhere.
+
 ## Session admission
 
 [The API](../../packages/apigateway/internal/auth/session.go) and

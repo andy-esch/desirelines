@@ -48,3 +48,71 @@ run "bot_check_access" {
     error_message = "Only Google's Identity Platform account gets the Identity Platform agent role."
   }
 }
+
+run "sign_up_protection_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      length(google_identity_platform_config.sign_ups) == 0 &&
+      length(google_monitoring_alert_policy.login_created) == 0 &&
+      length(google_monitoring_alert_policy.sign_in_refused_surge) == 0
+    )
+    error_message = "A project that hasn't imported its configuration would fail the apply."
+  }
+}
+
+run "sign_up_protection" {
+  command = plan
+
+  variables {
+    protect_sign_ups              = true
+    slack_notification_channel_id = "projects/desirelines-dev-test/notificationChannels/1"
+  }
+
+  assert {
+    condition = (
+      google_identity_platform_config.sign_ups[0].client[0].permissions[0].disabled_user_signup == true &&
+      google_identity_platform_config.sign_ups[0].monitoring[0].request_logging[0].enabled == true
+    )
+    error_message = "Protection must close sign-ups and log sign-in activity."
+  }
+
+  # The entries are in jsonPayload. A filter on protoPayload matches nothing.
+  assert {
+    condition = alltrue([
+      for metric in [google_logging_metric.login_created[0], google_logging_metric.sign_in_refused[0]] :
+      strcontains(metric.filter, "identitytoolkit.googleapis.com%2Frequests") &&
+      strcontains(metric.filter, "jsonPayload.") && !strcontains(metric.filter, "protoPayload") &&
+      length(metric.metric_descriptor[0].labels) == 0 && metric.label_extractors == null
+    ])
+    error_message = "Count the real log entries, and keep addresses out of metric labels."
+  }
+
+  assert {
+    condition = (
+      one(google_monitoring_alert_policy.login_created[0].conditions[0].condition_threshold).threshold_value == 0 &&
+      one(google_monitoring_alert_policy.sign_in_refused_surge[0].conditions[0].condition_threshold).threshold_value == 9 &&
+      contains(google_monitoring_alert_policy.login_created[0].notification_channels, var.slack_notification_channel_id)
+    )
+    error_message = "Every new login alerts. Refused attempts alert only in a burst."
+  }
+}
+
+run "sign_ups_can_be_opened_without_losing_the_alerts" {
+  command = plan
+
+  variables {
+    protect_sign_ups   = true
+    allow_new_sign_ups = true
+  }
+
+  assert {
+    condition = (
+      google_identity_platform_config.sign_ups[0].client[0].permissions[0].disabled_user_signup == false &&
+      google_identity_platform_config.sign_ups[0].monitoring[0].request_logging[0].enabled == true &&
+      length(google_monitoring_alert_policy.login_created) == 1
+    )
+    error_message = "Letting someone in must keep logging and alerts on."
+  }
+}

@@ -102,6 +102,7 @@ describe("email sign-in", () => {
 
   it.each([
     ["auth/operation-not-allowed", "Email sign-in isn't available yet."],
+    ["auth/admin-restricted-operation", "new sign-ups are closed"],
     ["auth/too-many-requests", "Too many attempts. Please wait a while, then try again."],
     ["auth/invalid-email", "Enter a valid email address."],
     ["auth/internal-error", "Turn off any content blocker"],
