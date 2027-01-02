@@ -1,5 +1,5 @@
 import axios, { AxiosError, AxiosHeaders } from "axios";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { requestAccountDeletion, requestAdmission, requestSignInLink } from "./identity";
 
 import { logger } from "../lib/logger";
@@ -39,11 +39,48 @@ describe("requestAdmission", () => {
     await expect(requestAdmission(signal)).resolves.toBe(denial);
   });
 
-  it.each([404, 429, 503])("treats %i as undecided and hides the token", async (status) => {
+  it.each([404, 503])("treats %i as undecided and hides the token", async (status) => {
     const error = httpError(status, { code: "AUTHORIZATION_UNAVAILABLE" });
     post.mockRejectedValue(error);
     await expect(requestAdmission(signal)).rejects.toBe(error);
     expect(axios.isAxiosError(error) && error.config?.headers.Authorization).toBeUndefined();
+  });
+
+  describe("when limited", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("tries again by itself", async () => {
+      post.mockRejectedValueOnce(httpError(429, {})).mockResolvedValue({
+        data: { status: "admitted" },
+      });
+      const answer = requestAdmission(signal);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(post).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).resolves.toBeNull();
+    });
+
+    it("gives up after three tries and hides the token", async () => {
+      const error = httpError(429, {});
+      post.mockRejectedValue(error);
+      const answer = requestAdmission(signal).catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(answer).resolves.toBe(error);
+      expect(post).toHaveBeenCalledTimes(3);
+      expect(error.config?.headers.Authorization).toBeUndefined();
+    });
+
+    it("stops once the session changes", async () => {
+      post.mockRejectedValue(httpError(429, {}));
+      const request = new AbortController();
+      const answer = requestAdmission(request.signal).catch(() => "stopped");
+      await vi.advanceTimersByTimeAsync(1_000);
+      request.abort();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(answer).resolves.toBe("stopped");
+      expect(post).toHaveBeenCalledOnce();
+    });
   });
 
   it.each(["<!doctype html>", undefined, {}])("never admits on a 200 of %j", async (data) => {

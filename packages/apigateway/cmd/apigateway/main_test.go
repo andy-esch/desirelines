@@ -57,7 +57,7 @@ func TestInitRateLimiters(t *testing.T) {
 	deps := &Dependencies{}
 	initRateLimiters(ctx, deps, gcplog.NewNoOpLogger(), metricnoop.NewMeterProvider().Meter("test"))
 
-	if deps.rateLimiter == nil || deps.authRateLimiter == nil || deps.signInLinkRateLimiter == nil || deps.userRateLimiter == nil || deps.tileRateLimiter == nil {
+	if deps.rateLimiter == nil || deps.authRateLimiter == nil || deps.signInLinkRateLimiter == nil || deps.identityRateLimiter == nil || deps.userRateLimiter == nil || deps.tileRateLimiter == nil {
 		t.Fatalf("initRateLimiters left a nil limiter: %+v", deps)
 	}
 
@@ -111,6 +111,29 @@ func TestInitRateLimiters(t *testing.T) {
 	tileMW.ServeHTTP(tileRec, tileReq)
 	if tileRec.Code != http.StatusOK {
 		t.Fatalf("uid-b tile request: got %d, want 200", tileRec.Code)
+	}
+}
+
+// Admission is limited per login, not per address.
+func TestInitIdentityRateLimiter(t *testing.T) {
+	deps := &Dependencies{}
+	initRateLimiters(t.Context(), deps, gcplog.NewNoOpLogger(), metricnoop.NewMeterProvider().Meter("test"))
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	identityMW := deps.identityRateLimiter.Middleware(ok)
+	admission := func(uid string) int {
+		r := httptest.NewRequest(http.MethodPost, "/v1/identity/admission", nil)
+		r = r.WithContext(middleware.WithSession(r.Context(), auth.Session{UID: uid}))
+		rec := httptest.NewRecorder()
+		identityMW.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	for range 10 {
+		if code := admission("uid-a"); code != http.StatusOK {
+			t.Fatalf("admission within the burst: got %d, want 200", code)
+		}
+	}
+	if a, b := admission("uid-a"), admission("uid-b"); a != http.StatusTooManyRequests || b != http.StatusOK {
+		t.Fatalf("after uid-a's burst: uid-a got %d, uid-b got %d, want 429 and 200", a, b)
 	}
 }
 

@@ -241,6 +241,7 @@ type Dependencies struct {
 	rateLimiter           *ratelimit.Limiter
 	authRateLimiter       *ratelimit.Limiter
 	signInLinkRateLimiter *ratelimit.Limiter
+	identityRateLimiter   *ratelimit.Limiter
 	userRateLimiter       *ratelimit.Limiter
 	tileRateLimiter       *ratelimit.Limiter
 	firestoreClient       *firestore.Client
@@ -405,17 +406,17 @@ func initDependencies(ctx context.Context, cfg *config.Config, log *slog.Logger,
 
 func initRateLimiters(ctx context.Context, deps *Dependencies, log *slog.Logger, meter otelmetric.Meter) {
 	// Root per-IP fallback for public/unauthenticated routes (/health, /ready,
-	// /auth/*, /v1/sports/config). Skips authenticated /v1/activities/** routes
-	// so shared Firebase Hosting proxy egress IPs cannot throttle across users.
+	// /auth/*, /v1/sports/config). Skips routes that have a per-login limit, so
+	// shared Firebase Hosting proxy egress IPs cannot throttle across users.
 	deps.rateLimiter = ratelimit.New(ctx, &ratelimit.Config{
 		Rate:  10,
 		Burst: 20,
-		Skip:  server.IsAuthenticatedActivityRequest,
+		Skip:  server.HasPerLoginLimit,
 		Name:  "default",
 		Meter: meter,
 	}, log)
 
-	// Stricter per-IP limiter for OAuth state issuance, the callback, admission and deletion.
+	// Stricter per-IP limiter for OAuth state issuance and the callback.
 	deps.authRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
 		Rate:  10.0 / 60.0, // 10 per minute
 		Burst: 5,           // small burst for retries
@@ -427,6 +428,19 @@ func initRateLimiters(ctx context.Context, deps *Dependencies, log *slog.Logger,
 		Rate:  10.0 / 60.0,
 		Burst: 5,
 		Name:  "sign_in_link",
+		Meter: meter,
+	}, log)
+
+	// Admission and deletion. Each page load by an email login needs admission, so
+	// the burst covers several tabs and reloads. GetUserID is empty on these routes.
+	deps.identityRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
+		Rate:  30.0 / 60.0,
+		Burst: 10,
+		KeyFunc: func(r *http.Request) string {
+			session, _ := middleware.GetSession(r.Context())
+			return session.UID
+		},
+		Name:  "identity",
 		Meter: meter,
 	}, log)
 
@@ -498,6 +512,7 @@ func buildRouter(deps *Dependencies) http.Handler {
 		RateLimiter:           deps.rateLimiter,
 		AuthRateLimiter:       deps.authRateLimiter,
 		SignInLinkRateLimiter: deps.signInLinkRateLimiter,
+		IdentityRateLimiter:   deps.identityRateLimiter,
 		UserRateLimiter:       deps.userRateLimiter,
 		TileRateLimiter:       deps.tileRateLimiter,
 		HTTPMetrics:           deps.httpMetrics,

@@ -13,12 +13,18 @@ const DENIALS = [
 /** Why a login has no access. `REFUSED` covers an ended login and any unknown code. */
 export type AdmissionDenial = (typeof DENIALS)[number] | "REFUSED";
 
+/** How long to wait before asking again after a 429. One request is back in two seconds. */
+const ADMISSION_RETRY_MS = [2_000, 4_000];
+
 /**
  * Confirm app access for the signed-in email login, claiming its invitation if it
  * has one. Returns null once admitted, or the reason for a denial. Throws when the
  * server couldn't decide, which says nothing about whether the login has access.
  */
-export async function requestAdmission(signal: AbortSignal): Promise<AdmissionDenial | null> {
+export async function requestAdmission(
+  signal: AbortSignal,
+  retries = ADMISSION_RETRY_MS
+): Promise<AdmissionDenial | null> {
   try {
     const { data } = await getClient().post<{ status?: unknown } | undefined>(
       "identity/admission",
@@ -34,6 +40,11 @@ export async function requestAdmission(signal: AbortSignal): Promise<AdmissionDe
       const body: unknown = err.response?.data;
       const code = typeof body === "object" && body && "code" in body ? body.code : undefined;
       return DENIALS.find((denial) => denial === code) ?? "REFUSED";
+    }
+    const [wait, ...later] = retries;
+    if (status === 429 && wait !== undefined) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (!signal.aborted) return requestAdmission(signal, later);
     }
     return throwApiError(err, "requestAdmission");
   }

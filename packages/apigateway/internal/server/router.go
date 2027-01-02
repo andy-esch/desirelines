@@ -35,7 +35,8 @@ type RouterConfig struct {
 	// service-to-service OIDC. It may be nil only in local development/tests.
 	ReadinessMiddleware AuthMiddleware
 	RateLimiter         *ratelimit.Limiter // per-IP fallback for public/unauthenticated routes
-	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state, callback, admission and deletion
+	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state and callback
+	IdentityRateLimiter *ratelimit.Limiter // per-login limiter for admission and deletion
 	// SignInLinkRateLimiter is separate because anyone can use up a per-IP limit: requests
 	// through Firebase Hosting share Google's addresses. People already signed in keep theirs.
 	SignInLinkRateLimiter *ratelimit.Limiter
@@ -118,13 +119,21 @@ type SyntheticHandler interface {
 	Fault(http.ResponseWriter, *http.Request)
 }
 
-// IsAuthenticatedActivityRequest reports whether r targets an authenticated
-// /v1/activities route (including MVT tiles). Wired into the root per-IP
-// limiter's Skip hook so shared proxy egress IPs (e.g. Firebase Hosting
-// rewrites) cannot throttle across users; those routes are governed by the
-// per-UID UserRateLimiter and TileRateLimiter after AuthMiddleware.
-func IsAuthenticatedActivityRequest(r *http.Request) bool {
-	return r.URL.Path == "/v1/activities" || strings.HasPrefix(r.URL.Path, "/v1/activities/")
+const (
+	admissionPath = "/identity/admission"
+	deletionPath  = "/identity/deletion"
+)
+
+// HasPerLoginLimit reports whether r targets a route that checks the login first and
+// then limits by it: /v1/activities (including MVT tiles), admission and deletion.
+// Wired into the root per-IP limiter's Skip hook so shared proxy egress IPs (e.g.
+// Firebase Hosting rewrites) cannot throttle across users.
+func HasPerLoginLimit(r *http.Request) bool {
+	switch r.URL.Path {
+	case "/v1/activities", "/v1" + admissionPath, "/v1" + deletionPath:
+		return true
+	}
+	return strings.HasPrefix(r.URL.Path, "/v1/activities/")
 }
 
 // NewRouter creates a configured chi router with all routes registered.
@@ -227,18 +236,19 @@ func NewRouter(cfg *RouterConfig, handlers *Handlers, logger *slog.Logger) chi.R
 			})
 		}
 
-		// A verified login asks for access here, before AuthMiddleware would let
-		// it in. The per-IP limiter runs first because verification calls Firebase.
+		// A verified login asks for access here, before AuthMiddleware would let it in.
+		// The limiter needs the login, so it runs after the check. A per-IP limiter here
+		// would let a stranger block every page load through the shared proxy IPs.
 		if cfg.IdentityMiddleware != nil && handlers.Admission != nil {
 			r.Group(func(r chi.Router) {
 				r.Use(NoCacheHeaders)
-				if cfg.AuthRateLimiter != nil {
-					r.Use(cfg.AuthRateLimiter.Middleware)
-				}
 				r.Use(cfg.IdentityMiddleware.Middleware)
-				r.Post("/identity/admission", handlers.Admission.HandleAdmission)
+				if cfg.IdentityRateLimiter != nil {
+					r.Use(cfg.IdentityRateLimiter.Middleware)
+				}
+				r.Post(admissionPath, handlers.Admission.HandleAdmission)
 				if handlers.AccountDeletion != nil {
-					r.Post("/identity/deletion", handlers.AccountDeletion.HandleDeletion)
+					r.Post(deletionPath, handlers.AccountDeletion.HandleDeletion)
 				}
 			})
 		}
