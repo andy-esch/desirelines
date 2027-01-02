@@ -45,6 +45,8 @@ export type SignInLinkProblem = "address" | "limited" | "off" | "network" | "uns
 /**
  * Ask for an emailed sign-in link. Returns null once the request is accepted, which
  * doesn't mean an email was sent: the server gives the same answer to everyone.
+ *
+ * Takes no abort signal: the server sends the email even if the request is cancelled.
  */
 export async function requestSignInLink(email: string): Promise<SignInLinkProblem | null> {
   try {
