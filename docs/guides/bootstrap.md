@@ -39,7 +39,7 @@ The script will:
 
 1. Validate prerequisites (project exists, billing enabled)
 2. Create the Terraform service account and grant its permissions
-3. Create the [custom role](#custom-roles) that deploys need
+3. Create the [custom roles](#custom-roles) that deploys grant
 4. Create the Terraform state bucket, running Terraform as that service account.
    For prod, Terraform shows its plan and waits for you to type `yes`.
 
@@ -67,8 +67,8 @@ Do this before you turn on email sign-in, so that strangers can't create logins.
 already has people, first create any new login they need, such as for an
 [account move](activity-connection-registry.md#move-an-account). It needs the upgrade above. See [how it works](../architecture/authentication.md#new-sign-ups).
 
-1. Check that the environment has its [custom role](#custom-roles).
-2. In the deploy repo, grant that role to `ci-deploy` and apply it.
+1. Check that the environment has its [custom roles](#custom-roles).
+2. In the deploy repo, grant `identityPlatformConfigEditor` to `ci-deploy` and apply it.
 3. In a second deploy change, import the configuration as
    `google_identity_platform_config.sign_ups[0]` and set `protect_sign_ups = true`. The plan should change only
    sign-ups and the log, and add two log metrics and two alert policies. Creating the policies can fail with
@@ -81,17 +81,50 @@ already has people, first create any new login they need, such as for an
 6. Test the alert. Turn on "Enable create (sign-up)" in the Identity Platform settings, sign in with a new
    address, then turn it off and delete that login. The alert can take ten minutes.
 
+## Send Our Own Sign-In Email (Optional)
+
+The gateway can send its own [sign-in email](../architecture/authentication.md#sign-in-email)
+through any provider that takes SMTP over TLS. We use [Resend](https://resend.com).
+
+1. At the provider, turn on two-factor sign-in and add a subdomain only for this mail. **Leave click and
+   open tracking off:** click tracking rewrites the sign-in link.
+2. Add the provider's DNS records and a DMARC record. Ours are in the `andy-esch-infra` repo.
+   Send a test message and check that SPF, DKIM and DMARC pass.
+3. Check that the environment has its [custom roles](#custom-roles).
+4. Create a key that can only send, and only from that subdomain. Save it in Infisical as
+   [`INFISICAL_SMTP_PASSWORD`](secrets.md#secret-naming-convention). **Wait until Secret Manager has the
+   value:** without one, the next step's deploy fails.
+5. In the deploy repo, set `sign_in_email` and deploy. Creating the alert can fail once with "Cannot find
+   metric", as [above](#close-new-sign-ups-optional).
+
+   ```hcl
+   sign_in_email = { from = "Desirelines <signin@mail.example.com>" }
+   ```
+
+6. Ask for a link with your own address, and open it:
+
+   ```bash
+   curl -s https://APP_HOST/api/v1/identity/sign-in-link \
+     -H 'Content-Type: application/json' -d '{"email": "YOU@EXAMPLE.COM"}'
+   ```
+
+To turn it off, remove `sign_in_email`. If the email fails later, see [the runbook](../runbooks/sign-in-email-failing.md).
+
 ## Custom Roles
 
-Deploys run as `ci-deploy`, which can't create IAM roles. The bootstrap script makes the
-custom role it needs, `identityPlatformConfigEditor`. An environment bootstrapped before the
-script did this, or after the role changes, needs a project owner to run:
+Deploys run as `ci-deploy`, which can grant IAM roles but can't create them. The bootstrap script
+makes the two they need:
+
+- `identityPlatformConfigEditor`, for `ci-deploy`, to [close new sign-ups](#close-new-sign-ups-optional)
+- `signInLinkSender`, for the gateway, to [send our own sign-in email](#send-our-own-sign-in-email-optional)
+
+When a role is added or changed, a project owner has to run this in each existing environment:
 
 ```bash
 ./scripts/ops/setup/bootstrap-custom-roles.sh dev
 ```
 
-It is safe to repeat. The role gives nobody access until the deploy repo grants it.
+It is safe to repeat. A role gives nobody access until a deploy grants it.
 
 ## What Gets Created
 

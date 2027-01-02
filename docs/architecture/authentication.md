@@ -79,6 +79,33 @@ doesn't support it.
 **App Check is a different feature** and the web app doesn't send its tokens. Don't enforce it
 for Authentication or Firestore, or sign-in and saved data will stop working.
 
+#### Sign-in email
+
+Firebase's sign-in email can't be edited, so the gateway can send our own. It's off unless
+Terraform sets `sign_in_email`. **The email page doesn't use it yet** and still asks Firebase.
+
+`POST /v1/identity/sign-in-link` takes an address and no login:
+
+1. The [store](../../packages/apigateway/adapters/firestore/sign_in_link_store.go) checks that the address
+   has [access](#session-admission) or an open [invitation](#invitations), and counts the email.
+2. Firebase makes the link. The gateway points it straight at the email page, so the email
+   links to the site it comes from.
+3. The [mailer](../../packages/apigateway/adapters/smtp/mailer.go) sends
+   [the message](../../packages/apigateway/internal/signinlink/message.go) over SMTP with TLS.
+
+- **Everyone gets the same answer** after at least two seconds, whether or not an email was sent. If
+  sending fails, the person is told to try again, which shows that their address has access.
+  An [alert](../runbooks/sign-in-email-failing.md) fires.
+- **A new link cancels earlier ones.** The gateway ignores repeat requests for a minute, so that
+  nobody can keep breaking a link that's on its way.
+- [The limits](../../packages/apigateway/internal/signinlink/handler.go) are per address and per day.
+  Firestore keeps them in `sign_in_emails/today`, under a hash of each address. The next day's
+  first email replaces them.
+- The [bot check](#bot-check) doesn't cover this route. Strangers can't make it send anything.
+- Logs never hold the address or the link.
+
+To turn it on, see [the bootstrap guide](../guides/bootstrap.md#send-our-own-sign-in-email-optional).
+
 #### New sign-ups
 
 `protect_sign_ups` in [Terraform](../../terraform/modules/desirelines/identity_platform.tf) stops
@@ -289,6 +316,7 @@ reaching Firestore or the demo's storage around it.
   runs open. CI mounts the actual Firestore rules.
 - Firebase Emulator UI available at `http://localhost:4000`
 - The email page skips the bot check with the emulator
+- The gateway prints its [sign-in email](#sign-in-email) in its log instead of sending it, for any address
 
 ```
 Local dev flow:
@@ -310,6 +338,7 @@ See the [local frontend setup](../guides/frontend-local-dev.md).
 | OAuth handler | `packages/apigateway/internal/auth/handler.go` |
 | Email admission | `packages/apigateway/internal/invitation/handler.go` |
 | Firebase login reader | `packages/apigateway/adapters/firebase/logins.go` |
+| Sign-in email | `packages/apigateway/internal/signinlink/handler.go` |
 | Auth interfaces | `packages/apigateway/internal/auth/interfaces.go` |
 | Auth middleware | `packages/apigateway/middleware/auth.go` |
 | Strava OAuth client | `packages/apigateway/adapters/strava/oauth.go` |
