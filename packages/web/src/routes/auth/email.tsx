@@ -14,7 +14,8 @@ const PROBLEMS: Record<EmailProblem, string> = {
   disabled: "This sign-in has been turned off.",
   limited: "Too many attempts. Please wait a while, then try again.",
   off: "Email sign-in isn't available yet.",
-  closed: "No account uses this address, and new sign-ups are closed. Check it for a typo.",
+  closed:
+    "No account uses this address, and new sign-ups are closed. Check it for a typo. If you were invited, ask the person who invited you.",
   network: "Couldn't connect. Check your connection and try again.",
   check:
     "The security check didn't load or didn't pass. Turn off any content blocker for this page, reload it and try again.",

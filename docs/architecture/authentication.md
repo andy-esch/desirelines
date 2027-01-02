@@ -154,6 +154,9 @@ Before enabling invitations:
   Strava can be deleted. Unclaimed invitations stay until an operator deletes them.
 - The email sign-in page must be live, with the Firebase email provider on and the
   [bot check](#bot-check) in `ENFORCE`.
+- If [new sign-ups](#new-sign-ups) are closed, set `allow_new_sign_ups` to `true` and deploy before
+  you send an invitation. Otherwise the invitee can't get a link. Close them again once
+  they have signed in.
 - Verify on a hosted project, with the gateway's own service account, that a login
   that has or had a password is refused and a link-only login is admitted. The gateway's
   role can't read password hashes, so this relies on the other fields Firebase returns.
