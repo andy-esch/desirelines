@@ -24,7 +24,7 @@ export function forgetEmail(): void {
 }
 
 export type EmailProblem =
-  "address" | "link" | "disabled" | "limited" | "off" | "closed" | "network" | "check" | "unknown";
+  "address" | "link" | "disabled" | "limited" | "off" | "closed" | "network" | "unknown";
 
 const PROBLEMS: Record<string, EmailProblem> = {
   "auth/invalid-email": "address",
@@ -37,12 +37,6 @@ const PROBLEMS: Record<string, EmailProblem> = {
   "auth/operation-not-allowed": "off",
   "auth/admin-restricted-operation": "closed",
   "auth/network-request-failed": "network",
-  // The SDK reports a blocked reCAPTCHA script as an internal error, even in AUDIT mode.
-  "auth/internal-error": "check",
-  "auth/timeout": "check",
-  "auth/captcha-check-failed": "check",
-  "auth/missing-recaptcha-token": "check",
-  "auth/invalid-recaptcha-token": "check",
 };
 
 export function emailProblem(err: unknown): EmailProblem {

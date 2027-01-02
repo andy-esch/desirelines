@@ -49,5 +49,5 @@ The attempts were blocked. `jsonPayload.status.message` says why:
 
 - **Different addresses, or one caller:** probably a bot. Nothing is needed unless it
   goes on for hours or a login was created.
-- **One address you know:** a real person can't get in. If the bot check is refusing them, set it to
-  `AUDIT`. If they're new and invited, turn on `allow_new_sign_ups`.
+- **One address you know:** a real person can't get in. If they're new and invited, turn on
+  `allow_new_sign_ups`. The bot check doesn't affect people using our page.

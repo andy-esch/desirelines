@@ -3,12 +3,23 @@ import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { Panel } from "../../components/theme/Panel";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { requestSignInLink, type SignInLinkProblem } from "../../api/identity";
 import { useAuthService } from "../../contexts/ServiceContext";
 import { useAuth } from "../../hooks/useAuth";
 import { logger } from "../../lib/logger";
-import { emailProblem, rememberedEmail, type EmailProblem } from "../../services/auth/emailLink";
+import {
+  emailProblem,
+  rememberedEmail,
+  rememberEmail,
+  type EmailProblem,
+} from "../../services/auth/emailLink";
 
-const PROBLEMS: Record<EmailProblem, string> = {
+/** The server ignores repeat requests for an address for a minute. */
+const RESEND_AFTER_MS = 60_000;
+
+type Problem = EmailProblem | SignInLinkProblem;
+
+const PROBLEMS: Record<Problem, string> = {
   address: "That address doesn't match this link. Enter the one the link was sent to.",
   link: "This link has expired or was already used. Request a new one.",
   disabled: "This sign-in has been turned off.",
@@ -17,8 +28,7 @@ const PROBLEMS: Record<EmailProblem, string> = {
   closed:
     "No account uses this address, and new sign-ups are closed. Check it for a typo. If you were invited, ask the person who invited you.",
   network: "Couldn't connect. Check your connection and try again.",
-  check:
-    "The security check didn't load or didn't pass. Turn off any content blocker for this page, reload it and try again.",
+  unsent: "We couldn't send the email. Try again in a few minutes.",
   unknown: "Something went wrong. Please try again.",
 };
 
@@ -37,7 +47,8 @@ function AuthEmail() {
   const [email, setEmail] = useState(() => rememberedEmail() ?? "");
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<EmailProblem | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [canResend, setCanResend] = useState(false);
   const autoStarted = useRef(false);
 
   const run = useCallback(async (action: () => Promise<void>) => {
@@ -58,8 +69,15 @@ function AuthEmail() {
 
   const send = (address: string) =>
     run(async () => {
-      await authService.sendSignInLink(address);
+      const refused = await requestSignInLink(address);
+      if (refused) {
+        setProblem(refused);
+        return;
+      }
+      // The link usually opens in a new tab, which needs the address to finish.
+      rememberEmail(address);
       setSentTo(address);
+      setCanResend(false);
     });
   const finish = useCallback(
     (address: string, url: string) =>
@@ -82,8 +100,10 @@ function AuthEmail() {
   }, [loading, user, link, finish]);
 
   useEffect(() => {
-    if (!loading && !user && !link) authService.prepareSignInLink();
-  }, [loading, user, link, authService]);
+    if (!sentTo || canResend) return;
+    const timer = setTimeout(() => setCanResend(true), RESEND_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [sentTo, canResend]);
 
   if (loading || (busy && link)) {
     return (
@@ -129,8 +149,9 @@ function AuthEmail() {
           <>
             <h1 className="text-xl font-semibold text-body-text mb-4">Check Your Email</h1>
             <p role="status" className="text-muted-text mb-6 break-words">
-              We sent a sign-in link to {sentTo}. Open it in this browser. It can take a few minutes
-              to arrive. If you don't see it, check your spam folder.
+              If {sentTo} has access, we've sent it a sign-in link. Open it in this browser. It can
+              take a few minutes to arrive. If you don't see it, check your spam folder. You can ask
+              for another after a minute, and then only the newest one works.
             </p>
             {problem && (
               <p role="alert" className="mb-4 text-sm text-body-text">
@@ -138,7 +159,7 @@ function AuthEmail() {
               </p>
             )}
             <div className="flex gap-3">
-              <Button size="sm" disabled={busy} onClick={() => void send(sentTo)}>
+              <Button size="sm" disabled={busy || !canResend} onClick={() => void send(sentTo)}>
                 {busy ? "Sending..." : "Send a new link"}
               </Button>
               <Button

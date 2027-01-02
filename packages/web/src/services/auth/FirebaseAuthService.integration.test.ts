@@ -1,8 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createUserWithEmailAndPassword, getIdTokenResult, signOut } from "firebase/auth";
+import {
+  createUserWithEmailAndPassword,
+  getIdTokenResult,
+  sendSignInLinkToEmail,
+  signOut,
+} from "firebase/auth";
 import { testAuth } from "../../test/integration-setup";
 import { FirebaseAuthService } from "./FirebaseAuthService";
-import { emailProblem, rememberedEmail } from "./emailLink";
+import { emailProblem, rememberedEmail, rememberEmail } from "./emailLink";
 import { startStravaLogin } from "./stravaIntent";
 
 vi.mock("../../lib/firebase", () => ({
@@ -57,7 +62,11 @@ it("exchanges the initiating tab's token once and preserves the session on a sec
 });
 
 /** The newest link the emulator "sent" to an address, as it reaches /auth/email. */
+/** A link like the gateway's: it opens the page directly, with only these values. */
 async function emailedLink(address: string) {
+  const page = `${window.location.origin}/auth/email`;
+  await sendSignInLinkToEmail(testAuth, address, { url: page, handleCodeInApp: true });
+  rememberEmail(address);
   const response = await fetch(
     "http://127.0.0.1:9099/emulator/v1/projects/demo-test-project/oobCodes"
   );
@@ -66,18 +75,15 @@ async function emailedLink(address: string) {
   };
   const sent = oobCodes.filter(({ email }) => email === address).at(-1);
   if (!sent) throw new Error("No link sent");
-  return sent.oobLink;
+  const made = new URL(sent.oobLink).searchParams;
+  const values = ["apiKey", "mode", "oobCode"].map((name) => [name, made.get(name) ?? ""]);
+  return `${page}?${new URLSearchParams(values)}`;
 }
 
 it("signs in from an emailed link, once, with the address it was sent to", async () => {
   const service = new FirebaseAuthService();
   const address = `${crypto.randomUUID()}@example.com`;
-  await service.sendSignInLink(address);
-  expect(rememberedEmail()).toBe(address);
   const link = await emailedLink(address);
-  expect(new URL(link).searchParams.get("continueUrl")).toBe(
-    `${window.location.origin}/auth/email`
-  );
   expect(service.isSignInLink(link)).toBe(true);
   expect(service.isSignInLink(`${window.location.origin}/auth/email`)).toBe(false);
 
@@ -98,7 +104,6 @@ it("signs in from an emailed link, once, with the address it was sent to", async
 it("doesn't let an emailed link replace a session", async () => {
   const service = new FirebaseAuthService();
   const address = `${crypto.randomUUID()}@example.com`;
-  await service.sendSignInLink(address);
   const link = await emailedLink(address);
   const { user } = await createUserWithEmailAndPassword(
     testAuth,

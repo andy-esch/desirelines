@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { FirebaseError } from "firebase/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AdmissionDenial } from "../../api/identity";
+import type { AdmissionDenial, SignInLinkProblem } from "../../api/identity";
 import { AuthProvider } from "../../contexts/AuthContext";
 import { TestServiceProvider } from "../../contexts/ServiceContext";
 import { ToastProvider } from "../../contexts/ToastContext";
@@ -20,9 +20,13 @@ import { rememberedEmail, rememberEmail } from "../../services/auth/emailLink";
 // and whether any page mounts before access is confirmed.
 const mocks = vi.hoisted(() => ({
   admission: vi.fn<(signal: AbortSignal) => Promise<AdmissionDenial | null>>(),
+  send: vi.fn<(email: string) => Promise<SignInLinkProblem | null>>(),
   pageSaw: vi.fn<(uid: string | null) => void>(),
 }));
-vi.mock("../../api/identity", () => ({ requestAdmission: mocks.admission }));
+vi.mock("../../api/identity", () => ({
+  requestAdmission: mocks.admission,
+  requestSignInLink: mocks.send,
+}));
 vi.mock("../../api/client", () => ({ configureClientAuth: vi.fn() }));
 vi.mock("../../lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -78,41 +82,56 @@ describe("email sign-in", () => {
   beforeEach(() => {
     localStorage.clear();
     mocks.admission.mockReset().mockResolvedValue(null);
+    mocks.send.mockReset().mockResolvedValue(null);
     mocks.pageSaw.mockReset();
   });
   afterEach(() => vi.useRealTimers());
 
   it("sends a link, resends it and lets the person change the address", async () => {
-    const service = new MockAuthService();
-    const send = vi.spyOn(service, "sendSignInLink");
-    const prepare = vi.spyOn(service, "prepareSignInLink");
-    open("/auth/email", service);
-    await screen.findByLabelText("Email address");
-    expect(prepare).toHaveBeenCalledOnce();
-    await userEvent.type(await screen.findByLabelText("Email address"), " new@example.com ");
-    await userEvent.click(screen.getByRole("button", { name: "Email me a link" }));
-    expect(await screen.findByText(/sent a sign-in link to new@example.com/)).toHaveTextContent(
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const click = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    open("/auth/email");
+    await click.type(await screen.findByLabelText("Email address"), " new@example.com ");
+    await click.click(screen.getByRole("button", { name: "Email me a link" }));
+    // It never confirms that the address has access.
+    expect(await screen.findByText(/If new@example.com has access/)).toHaveTextContent(
       "check your spam folder"
     );
-    await userEvent.click(screen.getByRole("button", { name: "Send a new link" }));
-    expect(send.mock.calls).toEqual([["new@example.com"], ["new@example.com"]]);
-    await userEvent.click(await screen.findByRole("button", { name: "Use another address" }));
+    expect(rememberedEmail()).toBe("new@example.com");
+    const again = screen.getByRole("button", { name: "Send a new link" });
+    expect(again).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    await click.click(again);
+    expect(mocks.send.mock.calls).toEqual([["new@example.com"], ["new@example.com"]]);
+    await waitFor(() => expect(again).toBeDisabled());
+    await click.click(screen.getByRole("button", { name: "Use another address" }));
     expect(screen.getByLabelText("Email address")).toBeInTheDocument();
   });
 
-  it.each([
-    ["auth/operation-not-allowed", "Email sign-in isn't available yet."],
-    ["auth/admin-restricted-operation", "If you were invited, ask the person who invited you."],
-    ["auth/too-many-requests", "Too many attempts. Please wait a while, then try again."],
-    ["auth/invalid-email", "Enter a valid email address."],
-    ["auth/internal-error", "Turn off any content blocker"],
-    ["auth/new-code", "Something went wrong. Please try again."],
-  ])("explains %s when a link can't be sent", async (code, message) => {
-    const service = new MockAuthService();
-    vi.spyOn(service, "sendSignInLink").mockRejectedValue(new FirebaseError(code, "failed"));
-    open("/auth/email", service);
+  it.each<[SignInLinkProblem, string]>([
+    ["address", "Enter a valid email address."],
+    ["off", "Email sign-in isn't available yet."],
+    ["limited", "Too many attempts. Please wait a while, then try again."],
+    ["network", "Check your connection and try again."],
+    ["unsent", "We couldn't send the email. Try again in a few minutes."],
+  ])("explains %s when a link can't be requested", async (problem, message) => {
+    mocks.send.mockResolvedValue(problem);
+    open("/auth/email");
     await userEvent.type(await screen.findByLabelText("Email address"), "new@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Email me a link" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(rememberedEmail()).toBeNull();
+  });
+
+  it.each([
+    ["auth/admin-restricted-operation", "If you were invited, ask the person who invited you."],
+    ["auth/user-disabled", "This sign-in has been turned off."],
+    ["auth/new-code", "Something went wrong. Please try again."],
+  ])("explains %s when a link can't be used", async (code, message) => {
+    rememberEmail("new@example.com");
+    const service = new MockAuthService();
+    vi.spyOn(service, "signInWithLink").mockRejectedValue(new FirebaseError(code, "failed"));
+    open(LINK, service);
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
   });
 
@@ -121,9 +140,7 @@ describe("email sign-in", () => {
     const answer = pendingAnswer();
     const { router, service } = open(LINK, new MockAuthService(), strict);
     const finish = vi.spyOn(service, "signInWithLink");
-    const prepare = vi.spyOn(service, "prepareSignInLink");
     expect(await screen.findByText("Checking your access...")).toBeInTheDocument();
-    expect(prepare).not.toHaveBeenCalled();
     expect(window.location.search).toBe("");
     expect(mocks.pageSaw).not.toHaveBeenCalled();
     await answer(null);
