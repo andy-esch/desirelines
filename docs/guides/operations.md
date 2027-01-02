@@ -160,11 +160,22 @@ curl -s "https://identitytoolkit.googleapis.com/v1/projects/$PROJECT/accounts:se
   jq -r '.oobLink // .error.message'
 ```
 
+**If the address has no login** and [new sign-ups](../architecture/authentication.md#new-sign-ups)
+are closed, the command prints `ADMIN_ONLY_OPERATION`. Create the login first, in the same terminal, then run
+the command again. This prints the new login's UID, or `EMAIL_EXISTS` if there already is one:
+
+```bash
+curl -s "https://identitytoolkit.googleapis.com/v1/projects/$PROJECT/accounts" \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  -H "x-goog-user-project: $PROJECT" -H "Content-Type: application/json" \
+  -d "$(jq -n --arg email "$EMAIL" '{email: $email}')" | jq -r '.localId // .error.message'
+```
+
+A login alone gives no access to the app.
+
 Nothing is emailed. Open the link in the browser you want to sign in with, and enter the address when asked.
 
 - **Only the newest link works, and only once.** Making or requesting another cancels the earlier ones.
-- `ADMIN_ONLY_OPERATION` means the address has no login and
-  [new sign-ups](../architecture/authentication.md#new-sign-ups) are closed.
 
 ### Cut a new Terraform module tag
 

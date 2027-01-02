@@ -210,10 +210,9 @@ email login. It only reads.
 just connection-registry --mode move-check --project PROJECT --database DATABASE --old-uid 123 --new-uid NEW_UID
 ```
 
-The new login has to exist first, made by opening an emailed link. If
-[new sign-ups](../architecture/authentication.md#new-sign-ups) are closed, set `allow_new_sign_ups` to
-`true` and deploy, sign in once with a [link made by hand](operations.md#make-a-sign-in-link-by-hand), then
-close them again.
+The new login has to exist first, and its owner must have opened a sign-in link. Use a
+[link made by hand](operations.md#make-a-sign-in-link-by-hand), which also works while
+[new sign-ups](../architecture/authentication.md#new-sign-ups) are closed.
 
 Set `POSTGRES_CONNECTION_STRING` to the `admin` login. It owns the tables, so
 [row-level security](postgres-rls.md) doesn't hide rows from it, and only an owner can change
