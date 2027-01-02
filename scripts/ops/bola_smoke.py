@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Repeatable dev-only live two-identity BOLA smoke runner.
 
-Exercises the deployed development ``apigateway`` with four synthetic Firebase
-identities — a legacy numeric UID (User A), an independent nonnumeric UID with
-a verified ``dev_fixture`` provider mapping (User B), an allowlisted empty UID
-(User E), and an unallowlisted UID (User D) — across every authenticated read
-endpoint and decoded Mapbox Vector Tile (lines + density points), then cleans
-up all synthetic Postgres, Firestore, and Firebase Auth fixtures.
+Exercises the deployed development ``apigateway`` with synthetic Firebase
+identities: a legacy numeric UID with Strava sign-in (User A), a nonnumeric UID
+that signs in by emailed link, as an account does after its move (User B), an
+allowlisted empty UID (User E), and an unallowlisted UID (User D). Covers every authenticated read
+endpoint and decoded Mapbox Vector Tile (lines + density points), then checks
+that sessions which don't match their account are refused by the API and by the
+Firestore rules. Cleans up all synthetic Postgres, Firestore, and Firebase Auth
+fixtures.
+
+No email is sent: Firebase returns the sign-in links to this script. Each run
+creates logins, so it can trigger the new-login alert.
 
 Safety invariants:
   * Lives outside ``packages/apigateway`` (no production image or coverage impact).
@@ -31,7 +36,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from http import HTTPStatus
 import json
 import math
@@ -165,12 +172,24 @@ class SyntheticIdentities:
     subject_b: str  # canonical positive int64 Strava subject for uid_b
     uid_empty: str  # allowlisted user with zero Postgres rows
     uid_deny: str  # unallowlisted user (valid token, expects 403)
+    uid_stranger: str  # email login without an account
+    uid_mismatch: str  # email login whose account names User B's address
+    uid_deleting: str  # email login whose account is being deleted
     name_a: str
     name_b: str
     distance_a: int = 11473
     distance_b: int = 77839
     year: int = 2024
     start_date_local: str = "2024-05-10T08:00:00Z"
+
+    @property
+    def email_uids(self) -> tuple[str, ...]:
+        return (self.uid_b, self.uid_stranger, self.uid_mismatch, self.uid_deleting)
+
+
+def fixture_email(uid: str) -> str:
+    """An address in a domain reserved for examples, so it can't reach anyone."""
+    return f"{uid}@example.com"
 
 
 def build_identities(run_id: str | None = None) -> SyntheticIdentities:
@@ -183,6 +202,9 @@ def build_identities(run_id: str | None = None) -> SyntheticIdentities:
         subject_b=f"991{num}",
         uid_empty=f"bola-smoke-empty-{rid}",
         uid_deny=f"bola-smoke-deny-{rid}",
+        uid_stranger=f"bola-smoke-stranger-{rid}",
+        uid_mismatch=f"bola-smoke-mismatch-{rid}",
+        uid_deleting=f"bola-smoke-deleting-{rid}",
         name_a=f"BOLA-Smoke-A-{rid}",
         name_b=f"BOLA-Smoke-B-{rid}",
     )
@@ -957,6 +979,68 @@ def _check_spoofing(
             res.fail("cross-tenant cursor: leaked User B data")
 
 
+def check_sessions(
+    client: RateLimitedHTTPClient,
+    read_config: Callable[[str, str], int],
+    identities: SyntheticIdentities,
+    tokens: dict[str, str],
+) -> CheckResult:
+    """A session must match its account, in the API and in the Firestore rules.
+
+    ``read_config(uid, token)`` returns the status of reading that user's settings
+    directly from Firestore. An allowed read is 404, because no fixture has any.
+    """
+    res = CheckResult()
+    for label, key, uid, allowed, code in (
+        ("Strava sign-in", "a", identities.uid_a, True, None),
+        ("email link", "b", identities.uid_b, True, None),
+        (
+            "Strava sign-in after the move",
+            "b_custom",
+            identities.uid_b,
+            False,
+            "SIGN_IN_RETIRED",
+        ),
+        (
+            "email login without an account",
+            "stranger",
+            identities.uid_stranger,
+            False,
+            None,
+        ),
+        (
+            "account with another address",
+            "mismatch",
+            identities.uid_mismatch,
+            False,
+            None,
+        ),
+        ("account being deleted", "deleting", identities.uid_deleting, False, None),
+    ):
+        api = client.get("/v1/activities", token=tokens[key])
+        want = HTTPStatus.OK if allowed else HTTPStatus.FORBIDDEN
+        if api.status != want or (code and code not in api.text()):
+            res.fail(f"{label}: API status={api.status}, want {int(want)} {code or ''}")
+        else:
+            res.ok()
+        direct = read_config(uid, tokens[key])
+        want = HTTPStatus.NOT_FOUND if allowed else HTTPStatus.FORBIDDEN
+        if direct != want:
+            res.fail(f"{label}: Firestore status={direct}, want {int(want)}")
+        else:
+            res.ok()
+
+    for label, key, uid in (
+        ("A reads B's settings", "a", identities.uid_b),
+        ("B reads A's settings", "b", identities.uid_a),
+    ):
+        if (direct := read_config(uid, tokens[key])) != HTTPStatus.FORBIDDEN:
+            res.fail(f"{label}: Firestore status={direct}, want 403")
+        else:
+            res.ok()
+    return res
+
+
 def run_bola_matrix(
     client: RateLimitedHTTPClient,
     identities: SyntheticIdentities,
@@ -1050,6 +1134,8 @@ def _firestore_value(v: Any) -> dict[str, Any]:
         return {"integerValue": str(v)}
     if isinstance(v, str):
         return {"stringValue": v}
+    if isinstance(v, datetime):
+        return {"timestampValue": v.isoformat()}
     if isinstance(v, list):
         return {"arrayValue": {"values": [_firestore_value(x) for x in v]}}
     raise SmokeError(f"unsupported Firestore field type: {type(v).__name__}")
@@ -1083,7 +1169,9 @@ def _mint_firebase_id_token(
     api_key: str,
     access_token: str,
     created: list[str],
+    existing: bool = False,
 ) -> str:
+    """Sign in as Strava sign-in does. Refuses a login that this run didn't expect."""
     now = int(time.time())
     jwt_payload = json.dumps(
         {
@@ -1110,13 +1198,74 @@ def _mint_firebase_id_token(
         f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key={urllib.parse.quote(api_key)}",
         body={"token": custom_token, "returnSecureToken": True},
     )
-    if exchanged.get("isNewUser") is not True:
+    if exchanged.get("isNewUser") is not (not existing):
         raise SmokeError("Firebase did not confirm creation of a new fixture user")
-    created.append(uid)
+    if not existing:
+        created.append(uid)
     id_token = exchanged.get("idToken")
     if not isinstance(id_token, str) or not id_token:
         raise SmokeError("Firebase signInWithCustomToken returned empty idToken")
     return id_token
+
+
+def _email_link_id_token(
+    project: str,
+    uid: str,
+    *,
+    api_key: str,
+    access_token: str,
+    created: list[str],
+) -> str:
+    """Create an email login and sign in with a link that is never sent."""
+    email = fixture_email(uid)
+    api = "https://identitytoolkit.googleapis.com/v1"
+    # Fails if the login exists, so cleanup can't touch anyone else's.
+    made = _gcp_json_request(
+        "POST",
+        f"{api}/projects/{project}/accounts",
+        access_token=access_token,
+        project=project,
+        body={"localId": uid, "email": email},
+    )
+    if made.get("localId") != uid:
+        raise SmokeError("Firebase did not confirm creation of a new fixture user")
+    created.append(uid)
+    link = _gcp_json_request(
+        "POST",
+        f"{api}/projects/{project}/accounts:sendOobCode",
+        access_token=access_token,
+        project=project,
+        body={
+            "requestType": "EMAIL_SIGNIN",
+            "email": email,
+            "continueUrl": f"https://{project}.web.app/auth/email",
+            "canHandleCodeInApp": True,
+            "returnOobLink": True,
+        },
+    ).get("oobLink", "")
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get("oobCode")
+    if not code:
+        raise SmokeError("Firebase returned no sign-in link")
+    session = _gcp_json_request(
+        "POST",
+        f"{api}/accounts:signInWithEmailLink?key={urllib.parse.quote(api_key)}",
+        body={"email": email, "oobCode": code[0]},
+    )
+    id_token = session.get("idToken")
+    if session.get("localId") != uid or not isinstance(id_token, str) or not id_token:
+        raise SmokeError("the sign-in link opened a different login")
+    return id_token
+
+
+def _read_config_status(rt: _DevRuntime, uid: str, id_token: str) -> int:
+    """Read one user's settings as the browser does, under the Firestore rules."""
+    client = RateLimitedHTTPClient(
+        f"https://firestore.googleapis.com/v1/projects/{rt.project}"
+        f"/databases/{rt.firestore_db}/documents"
+    )
+    return client.get(
+        f"/users/{urllib.parse.quote(uid)}/config/v1", token=id_token
+    ).status
 
 
 def _delete_firebase_user(project: str, uid: str, access_token: str) -> None:
@@ -1296,8 +1445,21 @@ def _seed_firestore(
         created.documents[path] = version
         return written
 
-    for uid in (ident.uid_a, ident.uid_b, ident.uid_empty):
-        create(f"users/{uid}", {"state": "active", "bridge_retired_at": None})
+    strava = {"state": "active", "bridge_retired_at": None}
+    moved = {
+        "state": "active",
+        "sign_in_email": fixture_email(ident.uid_b),
+        "bridge_retired_at": datetime.now(UTC),
+    }
+    deleting = {"state": "deleting", "sign_in_email": fixture_email(ident.uid_deleting)}
+    for uid, account in (
+        (ident.uid_a, strava),
+        (ident.uid_b, moved),
+        (ident.uid_empty, strava),
+        (ident.uid_mismatch, moved),
+        (ident.uid_deleting, deleting),
+    ):
+        create(f"users/{uid}", account)
         create(f"allowlist/{uid}", {"added_by": "bola-smoke", "run_id": ident.run_id})
     conn_record = {
         "schema_version": 1,
@@ -1376,14 +1538,40 @@ def run_live_dev(args: argparse.Namespace) -> int:
             )
             for key, uid in (
                 ("a", ident.uid_a),
-                ("b", ident.uid_b),
                 ("empty", ident.uid_empty),
                 ("deny", ident.uid_deny),
             )
         }
+        for key, uid in zip(
+            ("b", "stranger", "mismatch", "deleting"), ident.email_uids, strict=True
+        ):
+            tokens[key] = _email_link_id_token(
+                rt.project,
+                uid,
+                api_key=rt.api_key,
+                access_token=rt.access_token,
+                created=created.logins,
+            )
+        tokens["b_custom"] = _mint_firebase_id_token(
+            rt.project,
+            ident.uid_b,
+            sa_email=rt.sa_email,
+            api_key=rt.api_key,
+            access_token=rt.access_token,
+            created=created.logins,
+            existing=True,
+        )
         result = run_bola_matrix(
             client, ident, act_id_a=act_a, act_id_b=act_b, tokens=tokens
         )
+        sessions = check_sessions(
+            client,
+            lambda uid, token: _read_config_status(rt, uid, token),
+            ident,
+            tokens,
+        )
+        result.passed += sessions.passed
+        result.failures += sessions.failures
     finally:
         cleanup_errors = _cleanup_all(rt, ident, created)
         if cleanup_errors:
