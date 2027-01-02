@@ -82,12 +82,14 @@ for Authentication or Firestore, or sign-in and saved data will stop working.
 #### New sign-ups
 
 `protect_sign_ups` in [Terraform](../../terraform/modules/desirelines/identity_platform.tf) stops
-people creating their own logins and turns on Google's sign-in log. Existing logins still work. Two
-alerts use the log: one for each new login, and one for a burst of refused attempts. See
+people creating their own logins and turns on Google's sign-in log. An existing email login
+still works. Strava sign-in with this on hasn't been tested on a hosted project. Two alerts use the log: one for each new login, and one for a burst of refused attempts. See
 [the runbook](../runbooks/unexpected-sign-ups.md).
 
 - To let someone new in, set `allow_new_sign_ups` to `true` and deploy. Set it back afterwards.
 - An administrator can still create a login in the Firebase console. That doesn't raise the alert.
+- The email page tells anyone who asks that an address has no login. The [bot check](#bot-check) is what
+  stops someone testing many addresses.
 - The log holds email and IP addresses. Don't copy them elsewhere.
 
 ## Session admission

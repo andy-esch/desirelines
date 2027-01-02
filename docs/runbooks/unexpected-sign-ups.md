@@ -16,6 +16,9 @@ gcloud logging read 'logName="projects/<project>/logs/identitytoolkit.googleapis
   --format='table(timestamp,severity,jsonPayload.methodName,jsonPayload.status.message,jsonPayload.response.isNewUser)'
 ```
 
+**"Returned to normal" doesn't mean it's fixed.** The alert closes by itself a few minutes
+later, but the login is still there.
+
 Another login created while the alert is open sends no new notification, so
 look for more than one.
 
