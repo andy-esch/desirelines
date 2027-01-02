@@ -39,7 +39,8 @@ The script will:
 
 1. Validate prerequisites (project exists, billing enabled)
 2. Create the Terraform service account and grant its permissions
-3. Create the Terraform state bucket, running Terraform as that service account.
+3. Create the [custom role](#custom-roles) that deploys need
+4. Create the Terraform state bucket, running Terraform as that service account.
    For prod, Terraform shows its plan and waits for you to type `yes`.
 
 Then publish the images and deploy everything else:
@@ -59,6 +60,29 @@ Only the [bot check](../architecture/authentication.md#bot-check) for email sign
 Firebase console, open **Authentication** and choose the upgrade. Do this once per project.
 It changes how Authentication is billed, so set a budget alert first, and treat it as
 permanent. Then [turn on the check](operations.md#change-the-email-bot-check).
+
+## Close New Sign-ups (Optional)
+
+Do this before you turn on email sign-in, so that strangers can't create logins. It needs the upgrade
+above. See [how it works](../architecture/authentication.md#new-sign-ups).
+
+1. Check that the environment has its [custom role](#custom-roles).
+2. In the deploy repo, grant that role to `ci-deploy` and apply it.
+3. In a second deploy change, import the configuration as
+   `google_identity_platform_config.sign_ups[0]` and set `protect_sign_ups = true`. The plan should change only
+   sign-ups and the log.
+
+## Custom Roles
+
+Deploys run as `ci-deploy`, which can't create IAM roles. The bootstrap script makes the
+custom role it needs, `identityPlatformConfigEditor`. An environment bootstrapped before the
+script did this, or after the role changes, needs a project owner to run:
+
+```bash
+./scripts/ops/setup/bootstrap-custom-roles.sh dev
+```
+
+It is safe to repeat. The role gives nobody access until the deploy repo grants it.
 
 ## What Gets Created
 
