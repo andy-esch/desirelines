@@ -157,6 +157,19 @@ It is safe to repeat. A role gives nobody access until a deploy grants it.
 Merging to main deploys to dev. For prod and manual recovery, see the
 [deployment guide](./deployment.md).
 
+### Firestore Delete Protection
+
+Terraform turns this on when it creates the production database. `ci-deploy` can't change it
+later, so that a bad deploy can't turn it off. If a production deploy fails to update the
+database, an owner has to make it match Terraform:
+
+```bash
+gcloud firestore databases update --database=desirelines-user-configs \
+  --delete-protection --project=desirelines-prod
+```
+
+Point-in-time recovery works the same way, with `--enable-pitr`.
+
 ## Troubleshooting
 
 ### Common Issues
@@ -186,7 +199,7 @@ infisical run --env=dev --path=/ci/deploy -- terraform destroy
 ```
 
 This fails until you remove the protection on some resources. Look for
-`prevent_destroy` and `deletion_protection` in
+`prevent_destroy`, `deletion_protection` and `delete_protection_state` in
 [the module](../../terraform/modules/desirelines/).
 
 It also deletes the Secret Manager secrets, though their values stay in Infisical. The

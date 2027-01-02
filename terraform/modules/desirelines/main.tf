@@ -103,7 +103,7 @@ resource "google_firestore_database" "user_configs" {
   point_in_time_recovery_enablement = var.environment == "prod" ? "POINT_IN_TIME_RECOVERY_ENABLED" : "POINT_IN_TIME_RECOVERY_DISABLED"
 
   # Firestore refuses to delete the production database while this is on. Deploys can't
-  # change it, so an owner has to set it on a database that already exists.
+  # change it: see docs/guides/bootstrap.md#firestore-delete-protection.
   delete_protection_state = var.environment == "prod" ? "DELETE_PROTECTION_ENABLED" : "DELETE_PROTECTION_DISABLED"
 
   # Depends on API being enabled
