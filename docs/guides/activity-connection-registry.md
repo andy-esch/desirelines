@@ -212,7 +212,8 @@ just connection-registry --mode move-check --project PROJECT --database DATABASE
 
 The new login has to exist first, made by opening an emailed link. If
 [new sign-ups](../architecture/authentication.md#new-sign-ups) are closed, set `allow_new_sign_ups` to
-`true` and deploy, sign in once by email, then close them again.
+`true` and deploy, sign in once with a [link made by hand](operations.md#make-a-sign-in-link-by-hand), then
+close them again.
 
 Set `POSTGRES_CONNECTION_STRING` to the `admin` login. It owns the tables, so
 [row-level security](postgres-rls.md) doesn't hide rows from it, and only an owner can change

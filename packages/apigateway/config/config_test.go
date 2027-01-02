@@ -359,3 +359,22 @@ func TestConfig_ShutdownBudgets(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadSignInEmail(t *testing.T) {
+	for _, key := range []string{"SIGN_IN_EMAIL_FROM", "SMTP_ADDRESS", "SMTP_USERNAME"} {
+		t.Setenv(key, "")
+	}
+	if got, err := loadSignInEmail(); err != nil || got.From != "" {
+		t.Errorf("unset = %+v, %v", got, err)
+	}
+	t.Setenv("SIGN_IN_EMAIL_FROM", "signin@example.com")
+	if _, err := loadSignInEmail(); err == nil {
+		t.Error("a sender without a provider must stop the gateway from starting")
+	}
+	t.Setenv("SMTP_ADDRESS", "smtp.example.com:465")
+	t.Setenv("SMTP_USERNAME", "user")
+	want := SignInEmail{From: "signin@example.com", SMTPAddress: "smtp.example.com:465", SMTPUsername: "user"}
+	if got, err := loadSignInEmail(); err != nil || got != want {
+		t.Errorf("set = %+v, %v", got, err)
+	}
+}

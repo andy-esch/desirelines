@@ -55,6 +55,7 @@ var routeInventory = map[string]routeSpec{
 	"GET /auth/strava/start":                   {class: "oauth"},
 	"GET /auth/callback":                       {class: "oauth"},
 	"GET /v1/sports/config":                    {class: "public"},
+	"POST /v1/identity/sign-in-link":           {class: "public"},
 	"POST /v1/identity/admission":              {class: "identity-only"},
 	"POST /v1/identity/deletion":               {class: "identity-only"},
 	"GET /v1/activities/{year}/metadata":       {class: "authenticated-user", samplePath: "/v1/activities/2024/metadata"},

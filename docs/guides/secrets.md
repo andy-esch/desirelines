@@ -39,6 +39,7 @@ The keys in Infisical have the same prefixed names, because the sync copies them
 - `INFISICAL_STRAVA_WEBHOOK_SUBSCRIPTION_ID` (dispatcher only)
 - `INFISICAL_STRAVA_WEBHOOK_CALLBACK_CAPABILITY` (dispatcher only — **version-pinned**, see [Updating Secrets](#updating-secrets))
 - `INFISICAL_AUTH_STATE_SECRET` (apigateway only — HMAC key for OAuth CSRF state tokens)
+- `INFISICAL_SMTP_PASSWORD` (apigateway only, where `sign_in_email` is set: the mail provider's send-only key)
 - `INFISICAL_POSTGRES_CONN_ADMIN`
 - `INFISICAL_POSTGRES_CONN_FLYWAY`
 - `INFISICAL_POSTGRES_CONN_APIGATEWAY`
@@ -155,6 +156,10 @@ Three things that have actually gone wrong here, worth knowing before you start:
 - **Never type or paste the callback URL into anything.** Resolve it from Cloud Run.
   A capability sent to the wrong host lands in that host's access logs, plus your
   shell history and process argv, and must then be treated as exposed and rotated.
+
+### Mail Provider Key
+
+Each environment has its own. Follow [Updating Secrets](#updating-secrets), then delete the old key at the provider.
 
 ### PostgreSQL Connection Strings
 

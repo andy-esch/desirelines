@@ -233,6 +233,13 @@ AUTH_STATE_SECRET=your-32-byte-secret       # HMAC key for CSRF state tokens
 FRONTEND_URL=https://app.example.com        # Where to redirect after OAuth
 AUTH_CALLBACK_URL=https://api.example.com/auth/callback  # Strava redirect_uri
 
+# Sign-in email (optional; the endpoint is off without a sender)
+# Local development always prints the email to the log instead.
+# SIGN_IN_EMAIL_FROM="Desirelines <signin@mail.example.com>"
+# SMTP_ADDRESS=smtp.example.com:465  # TLS from the first byte
+# SMTP_USERNAME=user
+# Password: /etc/secrets/INFISICAL_SMTP_PASSWORD/value
+
 # CORS
 ALLOWED_ORIGINS=http://localhost:3000,https://app.example.com  # Comma-separated origins
 ```
@@ -308,12 +315,14 @@ Each package has GoDoc documentation viewable via `go doc`:
 | [middleware](./middleware/) | Firebase JWT authentication |
 | [internal/invitation](./internal/invitation/) | Invitation rules and the email admission endpoint |
 | [internal/accountdeletion](./internal/accountdeletion/) | Account deletion rules and endpoint |
+| [internal/signinlink](./internal/signinlink/) | [Sign-in email](../../docs/architecture/authentication.md#sign-in-email): who gets one, its text and the endpoint |
 | [cmd/identity-invite](./cmd/identity-invite/) | Owner command to invite people by email |
 | [config](./config/) | Sport category configuration |
 | [repository](./repository/) | Domain interfaces (ActivityRepository) |
 | [adapters/strava](./adapters/strava/) | Strava API OAuth client |
-| [adapters/firebase](./adapters/firebase/) | Firebase login lookup for the admission check |
-| [adapters/firestore](./adapters/firestore/) | Session admission, invitations, account deletion, ownership and credential storage |
+| [adapters/firebase](./adapters/firebase/) | Firebase login lookup for the admission check, and sign-in links |
+| [adapters/smtp](./adapters/smtp/) | Sends email through a mail provider |
+| [adapters/firestore](./adapters/firestore/) | Session admission, invitations, sign-in email limits, account deletion, ownership and credential storage |
 | [adapters/pubsub](./adapters/pubsub/) | Account deletion requests to the deletion service |
 
 Logging uses the shared [gcplog](../shared/gcplog/) package.

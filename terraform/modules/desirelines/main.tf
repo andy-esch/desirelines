@@ -437,6 +437,17 @@ resource "google_secret_manager_secret" "auth_state_secret" {
   labels = { environment = var.environment, purpose = "oauth-csrf", managed_by = "infisical" }
 }
 
+# The mail provider's send-only key. It exists before sign_in_email is set, so that the
+# sync has somewhere to put the value.
+resource "google_secret_manager_secret" "smtp_password" {
+  secret_id = "INFISICAL_SMTP_PASSWORD"
+  project   = var.gcp_project_id
+  replication {
+    auto {}
+  }
+  labels = { environment = var.environment, purpose = "sign-in-email", managed_by = "infisical" }
+}
+
 # IAM Permissions for Atomic Secrets
 
 # Dispatcher needs Webhook tokens

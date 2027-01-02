@@ -1,4 +1,4 @@
-// Package firebase reads Firebase logins for the API gateway.
+// Package firebase reads Firebase logins and makes sign-in links for the API gateway.
 package firebase
 
 import (
@@ -35,8 +35,17 @@ var _ invitation.LoginReader = (*LoginReader)(nil)
 // NewLoginReader uses Application Default Credentials, or the Auth emulator when
 // emulatorHost is set.
 func NewLoginReader(ctx context.Context, projectID, emulatorHost string) (*LoginReader, error) {
+	client, endpoint, err := identityToolkit(ctx, projectID, emulatorHost, "accounts:lookup")
+	if err != nil {
+		return nil, fmt.Errorf("login reader: %w", err)
+	}
+	return &LoginReader{client: client, url: endpoint}, nil
+}
+
+// identityToolkit returns an authorized client and the URL of one project method.
+func identityToolkit(ctx context.Context, projectID, emulatorHost, method string) (*http.Client, string, error) {
 	if projectID == "" {
-		return nil, errors.New("login reader: project ID is required")
+		return nil, "", errors.New("project ID is required")
 	}
 	base := identityToolkitURL
 	client := &http.Client{Transport: emulatorAuth{}}
@@ -45,10 +54,10 @@ func NewLoginReader(ctx context.Context, projectID, emulatorHost string) (*Login
 	} else {
 		var err error
 		if client, _, err = htransport.NewClient(ctx, option.WithScopes(identityScope)); err != nil {
-			return nil, fmt.Errorf("login reader: %w", err)
+			return nil, "", fmt.Errorf("authorize: %w", err)
 		}
 	}
-	return &LoginReader{client: client, url: base + "/projects/" + url.PathEscape(projectID) + "/accounts:lookup"}, nil
+	return client, base + "/projects/" + url.PathEscape(projectID) + "/" + method, nil
 }
 
 // emulatorAuth sends the fixed credential the Auth emulator accepts as an admin.

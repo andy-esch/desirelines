@@ -399,13 +399,10 @@ class TestDeauthorizationStoreInventoryDrift:
             for p in sorted((root / "packages/stravapipe/src/stravapipe").rglob("*.py"))
         ]
         go_sources = [
-            (root / "packages/shared/stravatoken/types.go").read_text(encoding="utf-8"),
-            (root / "packages/shared/activityconnection/types.go").read_text(
-                encoding="utf-8"
-            ),
-            (root / "packages/apigateway/internal/invitation/invitation.go").read_text(
-                encoding="utf-8"
-            ),
+            path.read_text(encoding="utf-8")
+            for package in ("apigateway", "dispatcher", "shared")
+            for path in sorted((root / "packages" / package).rglob("*.go"))
+            if not path.name.endswith("_test.go")
         ]
         collections = extract_firestore_collections(py_sources, go_sources)
         assert_matches_inventory(

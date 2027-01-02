@@ -74,6 +74,7 @@ run "dev_application_alerts" {
         "resource.type=\"prometheus_target\"",
         "resource.label.\"job\"=\"desirelines-api-gateway\"",
         "metric.label.\"http.route\"=monitoring.regex.full_match(\"/v1(/.*)?\")",
+        "metric.label.\"http.route\"!=\"/v1/identity/sign-in-link\"",
         "metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")",
       ] : strcontains(one(one(google_monitoring_slo.apigateway_latency.request_based_sli).distribution_cut).distribution_filter, term)
     ])
@@ -117,8 +118,8 @@ run "dev_application_alerts" {
       for g in [
         { policy = google_monitoring_alert_policy.slo_4_apigateway_availability_fast_burn, window = "3600s", more_than = 4, status = "" },
         { policy = google_monitoring_alert_policy.slo_4_apigateway_availability_slow_burn, window = "21600s", more_than = 9, status = "" },
-        { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_fast_burn, window = "3600s", more_than = 4, status = " metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")" },
-        { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn, window = "21600s", more_than = 9, status = " metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")" },
+        { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_fast_burn, window = "3600s", more_than = 4, status = " metric.label.\"http.route\"!=\"/v1/identity/sign-in-link\" metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")" },
+        { policy = google_monitoring_alert_policy.slo_5_apigateway_latency_slow_burn, window = "21600s", more_than = 9, status = " metric.label.\"http.route\"!=\"/v1/identity/sign-in-link\" metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")" },
         ] : (
         one(g.policy.conditions[2].condition_threshold).filter == "${one(one(google_monitoring_slo.apigateway_availability.request_based_sli).good_total_ratio).total_service_filter}${g.status}" &&
         one(g.policy.conditions[2].condition_threshold).comparison == "COMPARISON_GT" &&

@@ -14,6 +14,9 @@ const (
 	// SecretPathAuthStateSecret is the path to the OAuth state signing secret.
 	SecretPathAuthStateSecret = "/etc/secrets/INFISICAL_AUTH_STATE_SECRET/value" //nolint:gosec // Path, not credential
 
+	// SecretPathSMTPPassword is the path to the mail provider's send-only key.
+	SecretPathSMTPPassword = "/etc/secrets/INFISICAL_SMTP_PASSWORD/value" //nolint:gosec // Path, not credential
+
 	// Database secrets
 
 	// SecretPathPostgresConn is the path to the PostgreSQL connection string secret.

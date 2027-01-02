@@ -37,6 +37,7 @@ look**, **Likely causes** (ranked), **Quick mitigations**, **If still stuck**.
 - [Dispatcher deauthorization confirmation, cleanup, or forgery](webhook-deauth-cleanup.md)
 - [Strava sport_type with no registry mapping](unknown-sport-type-detected.md)
 - [Account deleted, written confirmation due](account-deleted.md)
+- [Sign-in email not sent](sign-in-email-failing.md)
 - [New login created, or sign-in attempts refused repeatedly](unexpected-sign-ups.md)
 
 ## Medium

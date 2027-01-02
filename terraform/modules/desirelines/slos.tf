@@ -499,6 +499,10 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_bu
 # instant 429s and 401s are recorded under real /v1 routes. Counted as good,
 # a flood of them would make latency look best exactly when it is worst.
 #
+# /v1/identity/sign-in-link is left out because it always takes at least two
+# seconds, so that the time doesn't show who has access. Anyone can call it, and
+# five calls would page. SLO 4 still counts its failures.
+#
 # Without enable_application_metric_alerts the SLI reads Cloud Run's
 # request_latencies instead, which has no route label and so counts every
 # request. Creating an SLO fails while its metric has never been written in
@@ -508,13 +512,15 @@ resource "google_monitoring_alert_policy" "slo_1_dispatcher_availability_slow_bu
 locals {
   # The burn-alert volume guard counts the same requests: the counter and the
   # histogram are recorded together, with the same labels.
-  apigateway_v1_successful_requests_filter = "${local.apigateway_v1_requests_filter} metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")"
+  apigateway_latency_route_filter          = "metric.label.\"http.route\"!=\"/v1/identity/sign-in-link\""
+  apigateway_v1_successful_requests_filter = "${local.apigateway_v1_requests_filter} ${local.apigateway_latency_route_filter} metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")"
 
   apigateway_latency_sli_filter = var.enable_application_metric_alerts ? join(" ", [
     "metric.type=\"prometheus.googleapis.com/desirelines.io/http/request.duration/histogram\"",
     "resource.type=\"prometheus_target\"",
     "resource.label.\"job\"=\"${local.apigateway_otel_job}\"",
     "metric.label.\"http.route\"=monitoring.regex.full_match(\"/v1(/.*)?\")",
+    local.apigateway_latency_route_filter,
     "metric.label.\"http.status_code\"=monitoring.regex.full_match(\"[23]..\")",
     ]) : join(" ", [
     "metric.type=\"run.googleapis.com/request_latencies\"",
