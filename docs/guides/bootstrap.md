@@ -112,6 +112,9 @@ through any provider that takes SMTP over TLS. We use [Resend](https://resend.co
 
    A `202` doesn't prove that an email was sent. If none arrives, see [the runbook](../runbooks/sign-in-email-failing.md).
 
+8. If the link signs you in, set `VITE_EMAIL_SIGN_IN=true` in the environment's
+   `packages/web/.env.*` file, so that the app offers [email sign-in](../architecture/authentication.md#email-sign-in).
+
 To turn it off, remove `sign_in_email`. If the email fails later, see [the runbook](../runbooks/sign-in-email-failing.md).
 
 ## Custom Roles

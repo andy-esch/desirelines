@@ -1,6 +1,8 @@
 import axios, { AxiosError, AxiosHeaders } from "axios";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { requestAccountDeletion, requestAdmission } from "./identity";
+import { requestAccountDeletion, requestAdmission, requestSignInLink } from "./identity";
+
+import { logger } from "../lib/logger";
 
 const post = vi.hoisted(() => vi.fn());
 vi.mock("./client", () => ({ default: () => ({ post }) }));
@@ -47,6 +49,41 @@ describe("requestAdmission", () => {
   it.each(["<!doctype html>", undefined, {}])("never admits on a 200 of %j", async (data) => {
     post.mockResolvedValue({ data });
     await expect(requestAdmission(signal)).rejects.toThrow("Unexpected admission response");
+  });
+});
+
+describe("requestSignInLink", () => {
+  beforeEach(() => {
+    post.mockReset();
+    vi.mocked(logger.error).mockReset();
+  });
+
+  it("sends the address and accepts the server's one answer", async () => {
+    post.mockResolvedValue({ data: { status: "accepted" } });
+    await expect(requestSignInLink("a@example.com")).resolves.toBeNull();
+    expect(post).toHaveBeenCalledWith("identity/sign-in-link", { email: "a@example.com" });
+  });
+
+  it.each([
+    [400, "address"],
+    [404, "off"],
+    [429, "limited"],
+    [500, "unsent"],
+    [503, "unsent"],
+  ])("reports %i as %s without logging the address", async (status, problem) => {
+    post.mockRejectedValue(httpError(status, { code: "ANY" }));
+    await expect(requestSignInLink("a@example.com")).resolves.toBe(problem);
+    expect(vi.mocked(logger.error).mock.calls).toEqual([[expect.any(String), status]]);
+  });
+
+  it("reports no answer as a connection problem", async () => {
+    post.mockRejectedValue(new AxiosError("Network Error"));
+    await expect(requestSignInLink("a@example.com")).resolves.toBe("network");
+  });
+
+  it.each(["<!doctype html>", undefined, {}])("never claims success on %j", async (data) => {
+    post.mockResolvedValue({ data });
+    await expect(requestSignInLink("a@example.com")).resolves.toBe("unsent");
   });
 });
 

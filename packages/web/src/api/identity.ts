@@ -39,6 +39,35 @@ export async function requestAdmission(signal: AbortSignal): Promise<AdmissionDe
   }
 }
 
+/** Why a sign-in link couldn't be requested. */
+export type SignInLinkProblem = "address" | "limited" | "off" | "network" | "unsent";
+
+/**
+ * Ask for an emailed sign-in link. Returns null once the request is accepted, which
+ * doesn't mean an email was sent: the server gives the same answer to everyone.
+ *
+ * Takes no abort signal: the server sends the email even if the request is cancelled.
+ */
+export async function requestSignInLink(email: string): Promise<SignInLinkProblem | null> {
+  try {
+    const { data } = await getClient().post<{ status?: unknown } | undefined>(
+      "identity/sign-in-link",
+      { email }
+    );
+    return data?.status === "accepted" ? null : "unsent";
+  } catch (err) {
+    redactAuthorizationHeader(err);
+    const response = axios.isAxiosError(err) ? err.response : undefined;
+    // The status only: the error holds the address.
+    logger.error("Sign-in link request failed:", response?.status ?? "no response");
+    if (!response) return "network";
+    if (response.status === 400) return "address";
+    if (response.status === 404) return "off";
+    if (response.status === 429) return "limited";
+    return "unsent";
+  }
+}
+
 /**
  * Why deletion didn't start. `unfinished` may already have ended access, so offer a
  * retry and don't say that nothing happened.

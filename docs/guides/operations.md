@@ -133,14 +133,12 @@ just email-bot-check dev --set OFF
 ```
 
 1. Start with `AUDIT`. Google takes a few minutes to create its key.
-2. Request some links, then look in Monitoring at the
-   `identitytoolkit.googleapis.com/recaptcha/` metrics. Real requests should have valid tokens.
-   Note their scores: 0.0 is probably a bot and 1.0 is probably a person.
-3. Choose a block score below what real people get, then set `ENFORCE`. The script refuses to
-   skip `AUDIT`.
+2. Look in Monitoring at the `identitytoolkit.googleapis.com/recaptcha/` metrics. The app doesn't send
+   these requests, so any you see come from somewhere else.
+3. Set `ENFORCE` with a block score. 0.0 is probably a bot and 1.0 is probably a person. The script
+   refuses to skip `AUDIT`.
 
-**If real people are blocked**, set `AUDIT`. If the email page still says the security check
-failed, set `OFF`.
+It can't block the app's own sign-in email, which doesn't use this endpoint.
 
 ### Make a sign-in link by hand
 

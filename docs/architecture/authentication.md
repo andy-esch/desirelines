@@ -33,12 +33,12 @@ Signed-out users see client-side demo data.
 ### Email sign-in
 
 The account menu and the sign-in error page link to `/auth/email` where
-`VITE_EMAIL_SIGN_IN` is `true` in the web app's `.env.*` file. Turn it on only with the
-Firebase email provider: without the provider, requesting a link says that email sign-in
-isn't available yet. The page shown for a retired Strava sign-in always links there.
+`VITE_EMAIL_SIGN_IN` is `true` in the web app's `.env.*` file. Turn it on only after the
+Firebase email provider and our own [sign-in email](#sign-in-email): without the second, the page
+says that email sign-in isn't available yet. The page shown for a retired Strava sign-in always links there.
 
-1. [The email page](../../packages/web/src/routes/auth/email.tsx) asks Firebase to
-   send a link and remembers the address in the browser for an hour.
+1. [The email page](../../packages/web/src/routes/auth/email.tsx) asks the gateway
+   to [send a link](#sign-in-email) and remembers the address in the browser for an hour.
 2. The link returns to the same page, which removes it from the URL. If this browser
    didn't request it, the page asks for the address. It never takes one from the URL,
    where someone else could have put theirs.
@@ -52,8 +52,9 @@ Strava sessions skip step 4. The API and Firestore rules check every session eit
 
 #### Bot check
 
-Anyone can ask the page to email a link to any address. Firebase's reCAPTCHA integration
-limits how many a bot can send. It has three modes:
+Our page doesn't use this, but Firebase's own endpoint for emailing links is public and can't be
+turned off while email sign-in is on. Firebase's reCAPTCHA integration limits what a bot can
+send through it. It has three modes:
 
 | Mode | Effect |
 |---|---|
@@ -66,10 +67,7 @@ blocks bots, so [the script](../guides/operations.md#change-the-email-bot-check)
 the mode requires one.
 
 - The check doesn't decide who gets access. [Invitations](#invitations) do.
-- The page asks Firebase for the mode when it opens. It loads reCAPTCHA, with its badge,
-  only in `AUDIT` or `ENFORCE`.
-- **A content blocker can stop the email even in `AUDIT`**, because the Firebase SDK gives up
-  when reCAPTCHA doesn't load. The page explains this.
+- The web app doesn't load reCAPTCHA, and the check doesn't affect opening a link.
 - Google creates and uses its own reCAPTCHA key. Don't delete it or make one by hand.
 
 [Terraform](../../terraform/modules/desirelines/identity_platform.tf) owns the APIs and the
@@ -81,8 +79,8 @@ for Authentication or Firestore, or sign-in and saved data will stop working.
 
 #### Sign-in email
 
-Firebase's sign-in email can't be edited, so the gateway can send our own. It's off unless
-Terraform sets `sign_in_email`. **The email page doesn't use it yet** and still asks Firebase.
+Firebase's sign-in email can't be edited, so the gateway sends our own. It's off unless
+Terraform sets `sign_in_email`.
 
 `POST /v1/identity/sign-in-link` takes an address and no login:
 
@@ -101,6 +99,7 @@ Terraform sets `sign_in_email`. **The email page doesn't use it yet** and still 
 - [The limits](../../packages/apigateway/internal/signinlink/handler.go) are per address and per day.
   Firestore keeps them in `sign_in_emails/today`, under a hash of each address, and deletes them
   about a day after the day ends. Deleting an account doesn't remove them sooner.
+- The page allows another request after that minute, and never says whether an address has access.
 - The [bot check](#bot-check) doesn't cover this route. Strangers can't make it send anything.
 - Logs never hold the address or the link.
 - The gateway's role can make a link for any login, so someone who controlled the gateway could sign in as anyone.
@@ -116,8 +115,8 @@ still works. Strava sign-in with this on hasn't been tested on a hosted project.
 
 - To let someone new in, set `allow_new_sign_ups` to `true` and deploy. Set it back afterwards.
 - An administrator can still create a login in the Firebase console. That doesn't raise the alert.
-- The email page tells anyone who asks that an address has no login. The [bot check](#bot-check) is what
-  stops someone testing many addresses.
+- Firebase's own endpoint tells anyone who asks that an address has no login. The [bot check](#bot-check) is
+  what stops someone testing many addresses.
 - The log holds email and IP addresses. Don't copy them elsewhere.
 
 ## Session admission
@@ -316,7 +315,6 @@ reaching Firestore or the demo's storage around it.
   [Compose emulator](../../local-dev/containers/firebase-emulators/README.md#files)
   runs open. CI mounts the actual Firestore rules.
 - Firebase Emulator UI available at `http://localhost:4000`
-- The email page skips the bot check with the emulator
 - The gateway prints its [sign-in email](#sign-in-email) in its log instead of sending it, for any address
 
 ```
