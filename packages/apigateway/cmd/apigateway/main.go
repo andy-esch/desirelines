@@ -240,6 +240,7 @@ type Dependencies struct {
 	sportConfig           *config.SportConfig
 	rateLimiter           *ratelimit.Limiter
 	authRateLimiter       *ratelimit.Limiter
+	signInLinkRateLimiter *ratelimit.Limiter
 	userRateLimiter       *ratelimit.Limiter
 	tileRateLimiter       *ratelimit.Limiter
 	firestoreClient       *firestore.Client
@@ -414,11 +415,18 @@ func initRateLimiters(ctx context.Context, deps *Dependencies, log *slog.Logger,
 		Meter: meter,
 	}, log)
 
-	// Stricter per-IP limiter for OAuth state issuance, the callback and the identity routes.
+	// Stricter per-IP limiter for OAuth state issuance, the callback, admission and deletion.
 	deps.authRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
 		Rate:  10.0 / 60.0, // 10 per minute
 		Burst: 5,           // small burst for retries
 		Name:  "auth",
+		Meter: meter,
+	}, log)
+
+	deps.signInLinkRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
+		Rate:  10.0 / 60.0,
+		Burst: 5,
+		Name:  "sign_in_link",
 		Meter: meter,
 	}, log)
 
@@ -489,6 +497,7 @@ func buildRouter(deps *Dependencies) http.Handler {
 		ReadinessMiddleware:   deps.readinessAuth,
 		RateLimiter:           deps.rateLimiter,
 		AuthRateLimiter:       deps.authRateLimiter,
+		SignInLinkRateLimiter: deps.signInLinkRateLimiter,
 		UserRateLimiter:       deps.userRateLimiter,
 		TileRateLimiter:       deps.tileRateLimiter,
 		HTTPMetrics:           deps.httpMetrics,

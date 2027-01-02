@@ -143,8 +143,8 @@ func TestAccountDeletionRoute(t *testing.T) {
 	}
 }
 
-// Nobody is signed in when they ask for a link, so the route needs its own rate limit
-// and must not be cached.
+// Anyone can ask for a link, so the route needs a rate limit of its own: using it up must
+// not block admission, which every signed-in page load needs.
 func TestSignInLinkRouteProtections(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	corsHandler, err := cors.NewHandler([]string{"https://app.example.com"}, logger, false)
@@ -154,7 +154,8 @@ func TestSignInLinkRouteProtections(t *testing.T) {
 	blocked := &testutil.AuthMiddleware{Block: true}
 	router := server.NewRouter(&server.RouterConfig{
 		CORSHandler: corsHandler, AuthMiddleware: blocked, IdentityMiddleware: blocked,
-		AuthRateLimiter: ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1}, logger),
+		AuthRateLimiter:       ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1}, logger),
+		SignInLinkRateLimiter: ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1}, logger),
 	}, routertest.NewHandlers(&testutil.ActivityRepository{}, logger), logger)
 	for _, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
 		w := httptest.NewRecorder()
@@ -162,5 +163,10 @@ func TestSignInLinkRouteProtections(t *testing.T) {
 		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("status %d, cache %q; want %d and no-store", w.Code, w.Header().Get("Cache-Control"), want)
 		}
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/identity/admission", http.NoBody))
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("admission got %d after a flood of link requests, want it to reach the login check", w.Code)
 	}
 }

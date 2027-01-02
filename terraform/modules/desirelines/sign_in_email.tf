@@ -4,8 +4,9 @@
 # The gateway makes each link and sends it through a mail provider. See
 # docs/architecture/authentication.md#sign-in-email.
 
-# Making a link is all this role allows. bootstrap-custom-roles.sh creates it: deploys
-# can grant a custom role but can't make one.
+# The narrowest role that can make a sign-in link. It can also make password-reset and
+# address-change links, so it can take over any login. bootstrap-custom-roles.sh creates
+# it: deploys can grant a custom role but can't make one.
 resource "google_project_iam_member" "api_gateway_sign_in_links" {
   count   = var.sign_in_email == null ? 0 : 1
   project = var.gcp_project_id
@@ -19,6 +20,17 @@ resource "google_secret_manager_secret_iam_member" "api_gateway_smtp_password" {
   secret_id = google_secret_manager_secret.smtp_password.secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.api_gateway.email}"
+}
+
+# The day's counts hold hashed addresses. This deletes them if no email follows. It's on
+# even without sign_in_email, so that turning the email off leaves nothing behind.
+resource "google_firestore_field" "sign_in_emails_expiry" {
+  project    = var.gcp_project_id
+  database   = google_firestore_database.user_configs.name
+  collection = "sign_in_emails"
+  field      = "expires_at"
+
+  ttl_config {}
 }
 
 resource "google_logging_metric" "sign_in_email_failed" {
@@ -41,15 +53,15 @@ resource "google_logging_metric" "sign_in_email_failed" {
 
 resource "google_monitoring_alert_policy" "sign_in_email_failed" {
   count        = var.sign_in_email == null ? 0 : 1
-  display_name = "🚨 Sign-in email not sent"
+  display_name = "⚠️ Sign-in email not sent"
   combiner     = "OR"
 
   documentation {
     content = <<-EOT
       **Runbook**: docs/runbooks/sign-in-email-failing.md
 
-      Someone who has access, or an open invitation, asked for a sign-in link and didn't
-      get it. They can't sign in by email until this is fixed.
+      **HIGH**: Someone who has access, or an open invitation, asked for a sign-in link and
+      didn't get it. They can't sign in by email until this is fixed.
     EOT
   }
 

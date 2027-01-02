@@ -176,6 +176,16 @@ variable "sign_in_email" {
     smtp_username = optional(string, "resend")
   })
   default = null
+
+  # The gateway turns the feature off when the sender is empty.
+  validation {
+    condition = var.sign_in_email == null || (
+      can(regex("^[^@]*[^@\\s<]+@[^@\\s]+$", try(var.sign_in_email.from, ""))) &&
+      can(regex("^[^:\\s]+:[1-9][0-9]*$", try(var.sign_in_email.smtp_address, ""))) &&
+      try(length(var.sign_in_email.smtp_username) > 0, false)
+    )
+    error_message = "sign_in_email needs a sender address, an smtp_address like smtp.example.com:465 and a username."
+  }
 }
 
 # Deployment version tracking for code provenance and observability

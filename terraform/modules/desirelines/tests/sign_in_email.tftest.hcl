@@ -42,6 +42,15 @@ run "off_by_default" {
     condition     = google_secret_manager_secret.smtp_password.secret_id == "INFISICAL_SMTP_PASSWORD"
     error_message = "The secret must exist first, so the key can be added before this is turned on."
   }
+
+  assert {
+    condition = (
+      google_firestore_field.sign_in_emails_expiry.collection == "sign_in_emails" &&
+      google_firestore_field.sign_in_emails_expiry.field == "expires_at" &&
+      length(google_firestore_field.sign_in_emails_expiry.ttl_config) == 1
+    )
+    error_message = "Hashed addresses must expire, even after this is turned off."
+  }
 }
 
 run "on" {
@@ -83,4 +92,20 @@ run "on" {
     )
     error_message = "A failed email must reach the alert channel."
   }
+}
+
+run "rejects_an_empty_sender" {
+  command = plan
+  variables {
+    sign_in_email = { from = "" }
+  }
+  expect_failures = [var.sign_in_email]
+}
+
+run "rejects_an_address_without_a_port" {
+  command = plan
+  variables {
+    sign_in_email = { from = "signin@mail.example.com", smtp_address = "smtp.example.com" }
+  }
+  expect_failures = [var.sign_in_email]
 }

@@ -91,22 +91,26 @@ through any provider that takes SMTP over TLS. We use [Resend](https://resend.co
 2. Add the provider's DNS records and a DMARC record. Ours are in the `andy-esch-infra` repo.
    Send a test message and check that SPF, DKIM and DMARC pass.
 3. Check that the environment has its [custom roles](#custom-roles).
-4. Create a key that can only send, and only from that subdomain. Save it in Infisical as
+4. Deploy a module version that has `sign_in_email`, without setting it. This creates the empty secret that
+   the sync fills.
+5. Create a key that can only send, and only from that subdomain. Save it in Infisical as
    [`INFISICAL_SMTP_PASSWORD`](secrets.md#secret-naming-convention). **Wait until Secret Manager has the
    value:** without one, the next step's deploy fails.
-5. In the deploy repo, set `sign_in_email` and deploy. Creating the alert can fail once with "Cannot find
+6. In the deploy repo, set `sign_in_email` and deploy. Creating the alert can fail once with "Cannot find
    metric", as [above](#close-new-sign-ups-optional).
 
    ```hcl
    sign_in_email = { from = "Desirelines <signin@mail.example.com>" }
    ```
 
-6. Ask for a link with your own address, and open it:
+7. Wait two minutes for the new role to work. Then ask for a link with your own address, and open it:
 
    ```bash
-   curl -s https://APP_HOST/api/v1/identity/sign-in-link \
+   curl -i https://APP_HOST/api/v1/identity/sign-in-link \
      -H 'Content-Type: application/json' -d '{"email": "YOU@EXAMPLE.COM"}'
    ```
+
+   A `202` doesn't prove that an email was sent. If none arrives, see [the runbook](../runbooks/sign-in-email-failing.md).
 
 To turn it off, remove `sign_in_email`. If the email fails later, see [the runbook](../runbooks/sign-in-email-failing.md).
 

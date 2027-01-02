@@ -57,7 +57,7 @@ func TestInitRateLimiters(t *testing.T) {
 	deps := &Dependencies{}
 	initRateLimiters(ctx, deps, gcplog.NewNoOpLogger(), metricnoop.NewMeterProvider().Meter("test"))
 
-	if deps.rateLimiter == nil || deps.authRateLimiter == nil || deps.userRateLimiter == nil || deps.tileRateLimiter == nil {
+	if deps.rateLimiter == nil || deps.authRateLimiter == nil || deps.signInLinkRateLimiter == nil || deps.userRateLimiter == nil || deps.tileRateLimiter == nil {
 		t.Fatalf("initRateLimiters left a nil limiter: %+v", deps)
 	}
 

@@ -184,6 +184,26 @@ func TestRefusalsKeepOnlyTheStatus(t *testing.T) {
 	}
 }
 
+func TestUnreadableRepliesStayPrivate(t *testing.T) {
+	for _, reply := range []string{"ERR bad person@example.com", "no"} {
+		mailer, session := provider(t, map[string]string{"RCPT": reply})
+		err := mailer.Send(t.Context(), "person@example.com", message)
+		if err == nil || err.Error() != "mail provider recipient: unreadable reply" {
+			t.Errorf("%q: %v", reply, err)
+		}
+		<-session
+	}
+}
+
+func TestSendTakesOnePlainAddress(t *testing.T) {
+	mailer, _ := provider(t, nil)
+	for _, to := range []string{"", "a@example.com>, <b@example.com", "A <a@example.com>", "a@example.com, b@example.com"} {
+		if err := mailer.Send(t.Context(), to, message); err == nil || err.Error() != "mailer: invalid recipient" {
+			t.Errorf("%q: %v", to, err)
+		}
+	}
+}
+
 func TestSendGivesUpAtTheDeadline(t *testing.T) {
 	// Accepts the connection, then says nothing.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -212,8 +232,12 @@ func TestSendRefusesAnUntrustedCertificate(t *testing.T) {
 
 func TestNewMailerRejectsIncompleteSettings(t *testing.T) {
 	good := Config{Address: "smtp.example.com:465", Username: "user", Password: fakeKey, From: "a@example.com"}
+	if mailer, err := NewMailer(&good); err != nil || mailer.tls.MinVersion != tls.VersionTLS12 {
+		t.Errorf("good settings: %v, and older TLS must be refused", err)
+	}
 	for name, change := range map[string]func(*Config){
 		"no port":     func(c *Config) { c.Address = "smtp.example.com" },
+		"empty port":  func(c *Config) { c.Address = "smtp.example.com:" },
 		"no sender":   func(c *Config) { c.From = "" },
 		"no username": func(c *Config) { c.Username = "" },
 		"no password": func(c *Config) { c.Password = "" },

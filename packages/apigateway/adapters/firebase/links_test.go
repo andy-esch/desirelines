@@ -2,10 +2,13 @@ package firebase
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/signinlink"
 )
 
 const page = "https://app.example.com/auth/email"
@@ -45,6 +48,12 @@ func TestSignInLinkOpensTheApp(t *testing.T) {
 	}
 }
 
+func TestADisabledLoginHasNoAccess(t *testing.T) {
+	if _, err := makeLink(t, http.StatusBadRequest, `{"error":{"message":"USER_DISABLED"}}`); !errors.Is(err, signinlink.ErrNoAccess) {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestSignInLinkErrorsStayPrivate(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status     int
@@ -55,6 +64,8 @@ func TestSignInLinkErrorsStayPrivate(t *testing.T) {
 		"not JSON":        {http.StatusBadGateway, `person@example.com`, "status 502"},
 		"unreadable":      {http.StatusOK, `person@example.com`, "unreadable response"},
 		"no link":         {http.StatusOK, `{"email":"person@example.com"}`, "no apiKey"},
+		"bad link":        {http.StatusOK, `{"oobLink":"https://x/%zz?email=person"}`, "unreadable link"},
+		"another kind":    {http.StatusOK, `{"oobLink":"https://x/?apiKey=key&mode=resetPassword&oobCode=person"}`, "something else"},
 		"no code":         {http.StatusOK, `{"oobLink":"https://x/?apiKey=key&mode=signIn"}`, "no oobCode"},
 	} {
 		link, err := makeLink(t, tc.status, tc.body)

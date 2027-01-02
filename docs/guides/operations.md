@@ -151,6 +151,7 @@ Use this when the sign-in email doesn't arrive, or to create the login for an
 asked you and whose address you've confirmed. Don't paste it into chat or a ticket.
 
 ```bash
+# For prod, use its project and the address people open.
 PROJECT=desirelines-dev APP=https://desirelines-dev.web.app
 read -r "EMAIL?Email: "   # in bash: read -rp "Email: " EMAIL
 curl -s "https://identitytoolkit.googleapis.com/v1/projects/$PROJECT/accounts:sendOobCode" \

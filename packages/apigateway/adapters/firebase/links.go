@@ -64,7 +64,11 @@ func (l *LinkMaker) SignInLink(ctx context.Context, email string) (string, error
 	}
 	decodeErr := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(&made)
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("make sign-in link: status %d %s", response.StatusCode, reasonCode.FindString(made.Error.Message))
+		reason := reasonCode.FindString(made.Error.Message)
+		if reason == "USER_DISABLED" {
+			return "", fmt.Errorf("make sign-in link: login is disabled: %w", signinlink.ErrNoAccess)
+		}
+		return "", fmt.Errorf("make sign-in link: status %d %s", response.StatusCode, reason)
 	}
 	if decodeErr != nil {
 		return "", errors.New("make sign-in link: unreadable response")
@@ -85,6 +89,9 @@ func (l *LinkMaker) direct(made string) (string, error) {
 			return "", fmt.Errorf("make sign-in link: link has no %s", name)
 		}
 		to.Set(name, from.Get(name))
+	}
+	if to.Get("mode") != "signIn" {
+		return "", errors.New("make sign-in link: link is for something else")
 	}
 	return l.page + "?" + to.Encode(), nil
 }

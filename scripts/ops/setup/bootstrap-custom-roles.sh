@@ -46,7 +46,8 @@ create_or_update_role identityPlatformConfigEditor "Identity Platform Config Edi
   "firebaseauth.configs.get,firebaseauth.configs.update"
 
 # For the gateway, to put a sign-in link in our own email. The predefined roles that can
-# do this can also change and delete logins.
+# do this can also read, change and delete logins. This permission covers every kind of
+# login link, including password reset and address change, so treat it as full sign-in power.
 create_or_update_role signInLinkSender "Sign-In Link Sender" \
-  "Make email sign-in links. No access to read or change logins or the sign-in configuration." \
+  "Make email links for logins: sign-in, password reset and address change. No access to list logins or read the sign-in configuration." \
   "firebaseauth.users.sendEmail"

@@ -12,8 +12,8 @@ import (
 	"github.com/andy-esch/desirelines/packages/shared/stravatoken"
 )
 
-// One document holds the current day's counts. The first email of the next day
-// replaces it, so old counts don't build up.
+// One document holds the current day's counts. The first email of the next day replaces
+// it. If none comes, the TTL policy in sign_in_email.tf deletes it by expires_at.
 const (
 	signInEmailsCollection = "sign_in_emails"
 	signInEmailsDocument   = "today"
@@ -24,6 +24,7 @@ type signInEmails struct {
 	Total int    `firestore:"total"`
 	// Addresses is keyed by invitation.DocumentID, which hashes the address.
 	Addresses map[string]addressEmails `firestore:"addresses"`
+	ExpiresAt time.Time                `firestore:"expires_at"`
 }
 
 type addressEmails struct {
@@ -102,8 +103,12 @@ func (s *SignInLinkStore) Release(ctx context.Context, email string) error {
 		if sent.Count == 0 {
 			return nil
 		}
-		counts.Total--
-		counts.Addresses[key] = addressEmails{Count: sent.Count - 1}
+		counts.Total = max(counts.Total-1, 0)
+		if sent.Count == 1 {
+			delete(counts.Addresses, key)
+		} else {
+			counts.Addresses[key] = addressEmails{Count: sent.Count - 1}
+		}
 		return tx.Set(docs[0].Ref, counts)
 	})
 	if err != nil {
@@ -124,7 +129,7 @@ func openInvitation(gate, doc *firestore.DocumentSnapshot, now time.Time) (bool,
 // be allowed in. Firebase lowercases addresses, so a normalized one matches the account's.
 func (s *SignInLinkStore) admitted(tx *firestore.Transaction, email string) (bool, error) {
 	accounts, err := tx.Documents(s.client.Collection(stravatoken.UsersCollection).
-		Where("sign_in_email", "==", email).Limit(2)).GetAll()
+		Where("sign_in_email", "==", email).Where("state", "==", accountActive)).GetAll()
 	if err != nil {
 		return false, fmt.Errorf("find account: %w", err)
 	}
@@ -144,22 +149,37 @@ func (s *SignInLinkStore) admitted(tx *firestore.Transaction, email string) (boo
 	return false, nil
 }
 
-// decodeCounts starts again when the stored counts are from another day.
+// decodeCounts starts again when the stored counts are from another day, and keeps only
+// the cooldowns that are still running. Unreadable counts block emails until then.
 func decodeCounts(doc *firestore.DocumentSnapshot, now time.Time) (*signInEmails, error) {
-	day := now.UTC().Format(time.DateOnly)
-	var counts signInEmails
-	if doc.Exists() {
-		if err := doc.DataTo(&counts); err != nil {
+	midnight := now.UTC().Truncate(24 * time.Hour)
+	today := signInEmails{
+		Day: midnight.Format(time.DateOnly), Addresses: map[string]addressEmails{}, ExpiresAt: midnight.AddDate(0, 0, 1),
+	}
+	if !doc.Exists() {
+		return &today, nil
+	}
+	var stored signInEmails
+	err := doc.DataTo(&stored)
+	if doc.Data()["day"] == today.Day {
+		if err != nil {
 			return nil, fmt.Errorf("decode sign-in email counts: %w", err)
 		}
+		if stored.Addresses != nil {
+			today.Addresses = stored.Addresses
+		}
+		today.Total = stored.Total
+		return &today, nil
 	}
-	if counts.Day != day {
-		counts = signInEmails{Day: day}
+	if err != nil {
+		return &today, nil //nolint:nilerr // Another day's counts don't matter.
 	}
-	if counts.Addresses == nil {
-		counts.Addresses = map[string]addressEmails{}
+	for key, sent := range stored.Addresses {
+		if now.Sub(sent.LastSentAt) < signinlink.Cooldown {
+			today.Addresses[key] = addressEmails{LastSentAt: sent.LastSentAt}
+		}
 	}
-	return &counts, nil
+	return &today, nil
 }
 
 func (c *signInEmails) add(key string, now time.Time) error {

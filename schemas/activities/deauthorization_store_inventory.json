@@ -106,6 +106,10 @@
       "status": "covered",
       "reason": "delete_user_documents deletes the invitation the account claimed, which holds its email address. Scoped cleanup keeps it. Unclaimed invitations belong to no account and stay until an operator deletes them."
     },
+    "sign_in_emails": {
+      "status": "exempt",
+      "reason": "Daily email counts under a hash of each address. No cleanup deletes them: a Firestore TTL policy does, usually within a day after the counted day ends."
+    },
     "identity_migration": {
       "status": "exempt",
       "reason": "Global identity_migration/legacy_admissions seal and independent_accounts feature gates; no per-athlete data."

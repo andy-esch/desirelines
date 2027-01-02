@@ -15,7 +15,7 @@ flood attempt or a misbehaving legitimate client looping a request.
   ```
 
 - Console → Monitoring → Metrics Explorer → `desirelines.io/ratelimit/rejected`,
-  grouped by `limiter` (`default`/`auth` are per-IP; `user`/`tile` are per-UID)
+  grouped by `limiter` (`default`/`auth`/`sign_in_link` are per-IP; `user`/`tile` are per-UID)
   and `reason`. `over_limit` means client buckets are draining; `map_full` means
   the client map hit its cap, which is the IP-rotation flood signature.
 

@@ -16,6 +16,7 @@ import (
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,9 +43,12 @@ var _ signinlink.Mailer = (*Mailer)(nil)
 
 // NewMailer checks the settings without connecting.
 func NewMailer(cfg *Config) (*Mailer, error) {
-	host, _, err := net.SplitHostPort(cfg.Address)
+	host, port, err := net.SplitHostPort(cfg.Address)
 	if err != nil || host == "" {
 		return nil, errors.New("mailer: address must be host:port")
+	}
+	if number, portErr := strconv.ParseUint(port, 10, 16); portErr != nil || number == 0 {
+		return nil, errors.New("mailer: port must be a number")
 	}
 	from, err := mail.ParseAddress(cfg.From)
 	if err != nil {
@@ -56,8 +60,11 @@ func NewMailer(cfg *Config) (*Mailer, error) {
 	return &Mailer{cfg: *cfg, host: host, from: from, tls: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}, nil
 }
 
-// Send returns nil once the provider has accepted the message.
+// Send returns nil once the provider has accepted the message. It takes one plain address.
 func (m *Mailer) Send(ctx context.Context, to string, message *signinlink.Message) error {
+	if address, err := mail.ParseAddress(to); err != nil || address.Address != to {
+		return errors.New("mailer: invalid recipient")
+	}
 	body, err := m.encode(to, message, time.Now())
 	if err != nil {
 		return err
@@ -106,6 +113,11 @@ func refused(step string, err error) error {
 	var reply *textproto.Error
 	if errors.As(err, &reply) {
 		return fmt.Errorf("mail provider refused %s: status %d", step, reply.Code)
+	}
+	// This error quotes the whole reply.
+	var malformed textproto.ProtocolError
+	if errors.As(err, &malformed) {
+		return fmt.Errorf("mail provider %s: unreadable reply", step)
 	}
 	return fmt.Errorf("mail provider %s: %w", step, err)
 }

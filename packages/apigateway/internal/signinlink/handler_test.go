@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +72,7 @@ func TestEveryoneGetsTheSameAnswer(t *testing.T) {
 		{"no access", ErrNoAccess, "reserve person@example.com", `"reason":"address has no access"`},
 		{"asked again", ErrRecentlySent, "reserve person@example.com", `"reason":"a link was just sent"`},
 		{"address limit", ErrAddressLimit, "reserve person@example.com", `"level":"WARN"`},
+		{"daily limit", ErrDailyLimit, "reserve person@example.com", `"sign_in_email":"failed","stage":"check"`},
 	} {
 		f := &fake{reserveErr: tc.err}
 		start := time.Now()
@@ -102,7 +104,6 @@ func TestFailuresAlertAndAllowARetry(t *testing.T) {
 		calls string
 	}{
 		{"check", fake{reserveErr: broken}, "reserve person@example.com"},
-		{"check", fake{reserveErr: ErrDailyLimit}, "reserve person@example.com"},
 		{"link", fake{linkErr: broken}, "reserve person@example.com,link,release"},
 		{"send", fake{sendErr: broken}, "reserve person@example.com,link,send,release"},
 		{"send", fake{sendErr: broken, releaseErr: broken}, "reserve person@example.com,link,send,release"},
@@ -122,6 +123,17 @@ func TestFailuresAlertAndAllowARetry(t *testing.T) {
 	}
 }
 
+func TestADisabledLoginIsDeclined(t *testing.T) {
+	f := &fake{linkErr: fmt.Errorf("login is disabled: %w", ErrNoAccess)}
+	w, logs := request(t, f, `{"email":"person@example.com"}`, 0)
+	if w.Code != http.StatusAccepted || !strings.Contains(logs, `"sign_in_email":"declined"`) || strings.Contains(logs, "failed") {
+		t.Errorf("%d, logs = %s", w.Code, logs)
+	}
+	if got := strings.Join(f.calls, ","); got != "reserve person@example.com,link,release" {
+		t.Errorf("calls = %s", got)
+	}
+}
+
 func assertPrivate(t *testing.T, logs string) {
 	t.Helper()
 	for _, private := range []string{"person", "Person", "example.com", "secret-code"} {
@@ -138,9 +150,11 @@ func TestRejectsARequestWithoutOneAddress(t *testing.T) {
 		`{"email":"` + strings.Repeat("a", maxBodyBytes) + `@example.com"}`,
 	} {
 		f := &fake{}
-		if w, _ := request(t, f, body, 0); w.Code != http.StatusBadRequest || len(f.calls) != 0 {
+		w, logs := request(t, f, body, 0)
+		if w.Code != http.StatusBadRequest || len(f.calls) != 0 {
 			t.Errorf("%.60s: %d after %v", body, w.Code, f.calls)
 		}
+		assertPrivate(t, logs)
 	}
 }
 
@@ -184,8 +198,12 @@ func TestMessage(t *testing.T) {
 	}
 }
 
-func TestNewHandlerRequiresEverything(t *testing.T) {
+func TestNewHandler(t *testing.T) {
 	f, logger := &fake{}, slog.New(slog.DiscardHandler)
+	// A "no" that's faster than sending would show who has access.
+	if handler, err := NewHandler(f, f, f, logger); err != nil || handler.minDuration < 2*time.Second {
+		t.Errorf("handler = %+v, %v", handler, err)
+	}
 	for _, build := range []func() (*Handler, error){
 		func() (*Handler, error) { return NewHandler(nil, f, f, logger) },
 		func() (*Handler, error) { return NewHandler(f, nil, f, logger) },

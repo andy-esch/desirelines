@@ -3,12 +3,15 @@
 package firestore
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
 
+	"cloud.google.com/go/firestore"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/signinlink"
 )
@@ -26,6 +29,15 @@ func newSignInLinks(t *testing.T) (*SignInLinkStore, *InvitationStore) {
 		"users/member":     map[string]any{"state": "active", "sign_in_email": memberEmail},
 	})
 	return NewSignInLinkStore(invitations.client), invitations
+}
+
+func (s *SignInLinkStore) admittedNow(t *testing.T, email string) (admitted bool, err error) {
+	t.Helper()
+	err = s.client.RunTransaction(t.Context(), func(_ context.Context, tx *firestore.Transaction) error {
+		admitted, err = s.admitted(tx, email)
+		return err
+	})
+	return admitted, err
 }
 
 func setCounts(t *testing.T, store *InvitationStore, counts *signInEmails) {
@@ -54,6 +66,26 @@ func TestReserveNeedsAccessOrAnOpenInvitation(t *testing.T) {
 	reserve("invitations off", inviteEmail, signinlink.ErrNoAccess)
 	setGate(t, invitations, true)
 	reserve("invited", inviteEmail, nil)
+	invitePath := invitation.InvitationsCollection + "/" + invitation.DocumentID(inviteEmail)
+	open := invitations.data(t, invitePath)
+	for name, change := range map[string]map[string]any{
+		"expired": {"issued_at": time.Now().Add(-time.Hour), "expires_at": time.Now().Add(-time.Minute)},
+		"claimed": {"status": invitation.Claimed, "claimed_uid": "someone", "claimed_at": time.Now()},
+	} {
+		closed := maps.Clone(open)
+		maps.Copy(closed, change)
+		put(t, invitations, map[string]any{invitePath: closed})
+		reserve(name, inviteEmail, signinlink.ErrNoAccess)
+	}
+	put(t, invitations, map[string]any{invitePath: open})
+	// Accounts on their way out may keep the address.
+	put(t, invitations, map[string]any{
+		"users/a": map[string]any{"state": "deleting", "sign_in_email": memberEmail},
+		"users/b": map[string]any{"state": "deleting", "sign_in_email": memberEmail},
+	})
+	if active, err := links.admittedNow(t, memberEmail); err != nil || !active {
+		t.Errorf("an active account behind deleting ones: %v, %v", active, err)
+	}
 
 	for name, change := range map[string]map[string]any{
 		"deleting":        {"users/member": map[string]any{"state": "deleting", "sign_in_email": memberEmail}},
@@ -100,6 +132,39 @@ func TestReserveLimits(t *testing.T) {
 	if data["day"] != today() || data["total"] != int64(1) {
 		t.Errorf("counts after a new day = %v", data)
 	}
+	// The TTL policy reads this field.
+	if expires, ok := data["expires_at"].(time.Time); !ok || time.Until(expires) <= 0 || time.Until(expires) > 24*time.Hour {
+		t.Errorf("expires_at = %v, want the end of today", data["expires_at"])
+	}
+}
+
+func TestANewDay(t *testing.T) {
+	links, invitations := newSignInLinks(t)
+	key := invitation.DocumentID(memberEmail)
+	yesterday := signInEmails{Day: "2026-01-01", Total: 3, Addresses: map[string]addressEmails{
+		key: {3, time.Now()}, "someone-else": {1, time.Now().Add(-time.Hour)},
+	}}
+	setCounts(t, invitations, &yesterday)
+	if err := links.Reserve(t.Context(), memberEmail); !errors.Is(err, signinlink.ErrRecentlySent) {
+		t.Errorf("midnight ended the cooldown: %v", err)
+	}
+	// An email counted yesterday can fail today.
+	if err := links.Release(t.Context(), memberEmail); err != nil {
+		t.Fatal(err)
+	}
+	if data := invitations.data(t, countsPath); data["day"] != "2026-01-01" {
+		t.Errorf("a late release changed the counts to %v", data)
+	}
+	broken := map[string]any{"day": "2026-01-01", "total": "three"}
+	put(t, invitations, map[string]any{countsPath: broken})
+	if err := links.Reserve(t.Context(), memberEmail); err != nil {
+		t.Errorf("yesterday's broken counts still block emails: %v", err)
+	}
+	broken["day"] = today()
+	put(t, invitations, map[string]any{countsPath: broken})
+	if err := links.Reserve(t.Context(), memberEmail); err == nil {
+		t.Error("today's unreadable counts were ignored, which would lift the limits")
+	}
 }
 
 func TestReserveHoldsTheLimitUnderConcurrency(t *testing.T) {
@@ -134,7 +199,7 @@ func TestReleaseAllowsARetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if data := invitations.data(t, countsPath); data["total"] != int64(0) {
+	if data := invitations.data(t, countsPath); data["total"] != int64(0) || len(data["addresses"].(map[string]any)) != 0 { //nolint:errcheck // A wrong type fails the test.
 		t.Errorf("counts = %v", data)
 	}
 	// Releasing something that was never counted must not go below zero.

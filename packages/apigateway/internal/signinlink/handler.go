@@ -50,6 +50,7 @@ type Store interface {
 }
 
 // LinkMaker makes a one-time sign-in link, which cancels the address's earlier links.
+// It returns ErrNoAccess if the login is disabled.
 type LinkMaker interface {
 	SignInLink(ctx context.Context, email string) (string, error)
 }
@@ -126,6 +127,10 @@ func (h *Handler) send(ctx context.Context, email string) error {
 	case errors.Is(err, ErrAddressLimit):
 		h.logger.Warn("Sign-in email not sent", "sign_in_email", "declined", "reason", err)
 		return nil
+	case errors.Is(err, ErrDailyLimit):
+		// Only people with access reach this limit, so a different answer would reveal them.
+		_ = h.failed("check", err) //nolint:errcheck // It returns the same error, which only the alert needs.
+		return nil
 	default:
 		return h.failed("check", err)
 	}
@@ -139,6 +144,10 @@ func (h *Handler) send(ctx context.Context, email string) error {
 	defer releaseCancel()
 	if releaseErr := h.store.Release(releaseCtx, email); releaseErr != nil {
 		h.logger.Warn("Sign-in email limit not given back", "error", releaseErr)
+	}
+	if errors.Is(err, ErrNoAccess) {
+		h.logger.Info("Sign-in email not sent", "sign_in_email", "declined", "reason", err)
+		return nil
 	}
 	return h.failed(stage, err)
 }

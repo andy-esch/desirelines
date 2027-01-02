@@ -95,14 +95,15 @@ Terraform sets `sign_in_email`. **The email page doesn't use it yet** and still 
 
 - **Everyone gets the same answer** after at least two seconds, whether or not an email was sent. If
   sending fails, the person is told to try again, which shows that their address has access.
-  An [alert](../runbooks/sign-in-email-failing.md) fires.
+  Reaching the daily total gives the usual answer. Either way, an [alert](../runbooks/sign-in-email-failing.md) fires.
 - **A new link cancels earlier ones.** The gateway ignores repeat requests for a minute, so that
   nobody can keep breaking a link that's on its way.
 - [The limits](../../packages/apigateway/internal/signinlink/handler.go) are per address and per day.
-  Firestore keeps them in `sign_in_emails/today`, under a hash of each address. The next day's
-  first email replaces them.
+  Firestore keeps them in `sign_in_emails/today`, under a hash of each address, and deletes them
+  about a day after the day ends. Deleting an account doesn't remove them sooner.
 - The [bot check](#bot-check) doesn't cover this route. Strangers can't make it send anything.
 - Logs never hold the address or the link.
+- The gateway's role can make a link for any login, so someone who controlled the gateway could sign in as anyone.
 
 To turn it on, see [the bootstrap guide](../guides/bootstrap.md#send-our-own-sign-in-email-optional).
 

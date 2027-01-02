@@ -35,10 +35,13 @@ type RouterConfig struct {
 	// service-to-service OIDC. It may be nil only in local development/tests.
 	ReadinessMiddleware AuthMiddleware
 	RateLimiter         *ratelimit.Limiter // per-IP fallback for public/unauthenticated routes
-	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state, callback and the identity routes
-	UserRateLimiter     *ratelimit.Limiter // per-UID limiter on authenticated non-tile routes
-	TileRateLimiter     *ratelimit.Limiter // higher-burst per-UID limiter on the MVT tile route
-	HTTPMetrics         gcplog.RequestMetrics
+	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state, callback, admission and deletion
+	// SignInLinkRateLimiter is separate because anyone can use up a per-IP limit: requests
+	// through Firebase Hosting share Google's addresses. People already signed in keep theirs.
+	SignInLinkRateLimiter *ratelimit.Limiter
+	UserRateLimiter       *ratelimit.Limiter // per-UID limiter on authenticated non-tile routes
+	TileRateLimiter       *ratelimit.Limiter // higher-burst per-UID limiter on the MVT tile route
+	HTTPMetrics           gcplog.RequestMetrics
 
 	// EnableSyntheticFaults gates the synthetic-fault routes in
 	// `internal/synthetic` — when true, `/v1/__synthetic_fault__` is
@@ -217,8 +220,8 @@ func NewRouter(cfg *RouterConfig, handlers *Handlers, logger *slog.Logger) chi.R
 		if handlers.SignInLink != nil {
 			r.Group(func(r chi.Router) {
 				r.Use(NoCacheHeaders)
-				if cfg.AuthRateLimiter != nil {
-					r.Use(cfg.AuthRateLimiter.Middleware)
+				if cfg.SignInLinkRateLimiter != nil {
+					r.Use(cfg.SignInLinkRateLimiter.Middleware)
 				}
 				r.Post("/identity/sign-in-link", handlers.SignInLink.HandleSignInLink)
 			})
