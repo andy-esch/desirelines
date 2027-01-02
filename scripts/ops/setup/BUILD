@@ -2,7 +2,11 @@ shell_sources()
 
 files(
     name="bootstrap_fixture",
-    sources=["bootstrap-environment.sh", "bootstrap-terraform-sa.sh"],
+    sources=[
+        "bootstrap-custom-roles.sh",
+        "bootstrap-environment.sh",
+        "bootstrap-terraform-sa.sh",
+    ],
 )
 
 python_tests(

@@ -63,6 +63,11 @@ case "$*" in
   "iam service-accounts describe "*)
     exit 1
     ;;
+  "iam roles describe "*--project=*) [ -n "$TEST_ROLE_EXISTS" ] ;;
+  "iam roles create "*--quiet*|"iam roles update "*--quiet*)
+    echo "role $*" >> "$TEST_IAM_LOG"
+    ;;
+  "iam roles "*) exit 1 ;;
   "config get-value project") echo "$TEST_PROJECT" ;;
   "config get-value account") echo operator@example.test ;;
   "auth application-default print-access-token") exit "$TEST_ADC_EXIT" ;;
@@ -86,6 +91,7 @@ def bootstrap(
     *,
     adc_exit: int = 0,
     existing_roles: tuple[str, ...] = (),
+    role_exists: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], list[str]]:
     """Run bootstrap-environment.sh, returning result, Terraform calls, and IAM log."""
     (tmp_path / "terraform").mkdir()
@@ -109,6 +115,7 @@ def bootstrap(
             "TEST_ADC_EXIT": str(adc_exit),
             "TEST_CALLS": str(calls),
             "TEST_IAM_LOG": str(iam_log),
+            "TEST_ROLE_EXISTS": "1" if role_exists else "",
             "TEST_EXISTING_ROLES": "\n".join(existing_roles),
         },
         capture_output=True,
@@ -180,3 +187,19 @@ def test_missing_credentials_stop_before_terraform(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert "gcloud auth application-default login" in result.stdout
     assert calls == []
+
+
+@pytest.mark.parametrize(("exists", "verb"), [(False, "create"), (True, "update")])
+def test_creates_or_updates_the_sign_in_configuration_role(
+    tmp_path: Path, exists: bool, verb: str
+) -> None:
+    result, _, iam_log = bootstrap(tmp_path, "dev", role_exists=exists)
+    assert result.returncode == 0, result.stdout + result.stderr
+    [line] = [line for line in iam_log if line.startswith("role ")]
+    assert line.startswith(f"role iam roles {verb} identityPlatformConfigEditor ")
+    assert "--project=desirelines-dev" in line
+    # Nothing that reaches users, client secrets or the password hash key.
+    [permissions] = [t for t in line.split() if t.startswith("--permissions=")]
+    assert permissions == (
+        "--permissions=firebaseauth.configs.get,firebaseauth.configs.update"
+    )

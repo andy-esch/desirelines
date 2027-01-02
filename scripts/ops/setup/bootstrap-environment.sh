@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# Bootstrap a GCP project for Terraform: APIs, the Terraform service account and
-# the state bucket. The desirelines-deploy repo deploys everything else.
+# Bootstrap a GCP project for Terraform: APIs, the Terraform service account, custom
+# roles and the state bucket. The desirelines-deploy repo deploys everything else.
 # Prerequisites: Set your gcloud project to match the environment first
 # Usage:
 #   gcloud config set project desirelines-<environment>
@@ -90,6 +90,7 @@ gcloud services enable \
   --quiet
 
 "$(dirname "${BASH_SOURCE[0]}")/bootstrap-terraform-sa.sh" "$ENV_NAME"
+"$(dirname "${BASH_SOURCE[0]}")/bootstrap-custom-roles.sh" "$ENV_NAME"
 
 # =============================================================================
 # Step 3: Create the state bucket
