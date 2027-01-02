@@ -62,7 +62,7 @@ run "dev_scheduler_cannot_invoke_data_routes" {
 
   assert {
     condition = alltrue([for job in concat([google_cloud_scheduler_job.apigateway_readiness], values(google_cloud_scheduler_job.python_readiness)) :
-      job.attempt_deadline == "60s" && job.retry_config[0].retry_count == 1
+      job.attempt_deadline == "90s" && job.retry_config[0].retry_count == 1
     ])
     error_message = "A deploy waits out the longest readiness deadline, so every job needs the short one, with a retry for slow cold starts."
   }

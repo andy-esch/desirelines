@@ -38,11 +38,11 @@ resource "google_cloud_scheduler_job" "apigateway_readiness" {
   region      = var.gcp_region
 
   # The readiness check after a deploy can't pass until this deadline has, so
-  # Scheduler's 3-minute default held up every deploy. A running service answers
-  # within about 21s, and a cold start usually takes about 12s but sometimes over
-  # 55s. One too slow for this fails the first attempt, and the retry reaches the
-  # instance it started. The alerts below read the app's verdict, not Scheduler's.
-  attempt_deadline = "60s"
+  # Scheduler's 3-minute default held up every deploy. It still has to fit a cold
+  # start: about 12s is typical, but the Python services sometimes take over 55s.
+  # One that doesn't fit uses the retry, which can take the check longer than the
+  # default did, so a lower value isn't always faster.
+  attempt_deadline = "90s"
 
   retry_config {
     # One retry, not zero: these services scale to zero, so the hourly probe
@@ -233,7 +233,7 @@ resource "google_cloud_scheduler_job" "python_readiness" {
   region      = var.gcp_region
 
   # Short because a deploy waits it out: see apigateway_readiness above.
-  attempt_deadline = "60s"
+  attempt_deadline = "90s"
 
   retry_config {
     # One retry, not zero: these services scale to zero, so the hourly probe
