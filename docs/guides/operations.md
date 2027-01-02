@@ -166,6 +166,31 @@ Nothing is emailed. Open the link in the browser you want to sign in with, and e
 - `ADMIN_ONLY_OPERATION` means the address has no login and
   [new sign-ups](../architecture/authentication.md#new-sign-ups) are closed.
 
+### Make a sign-in link by hand
+
+Use this when the sign-in email doesn't arrive, or to create the login for an
+[account move](activity-connection-registry.md#move-an-account). You need to be a project owner.
+
+**The link signs in as that person.** Make one only for your own address, or for someone who
+asked you and whose address you've confirmed. Don't paste it into chat or a ticket.
+
+```bash
+PROJECT=desirelines-dev APP=https://desirelines-dev.web.app
+read -r "EMAIL?Email: "   # in bash: read -rp "Email: " EMAIL
+curl -s "https://identitytoolkit.googleapis.com/v1/projects/$PROJECT/accounts:sendOobCode" \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  -H "x-goog-user-project: $PROJECT" -H "Content-Type: application/json" \
+  -d "$(jq -n --arg email "$EMAIL" --arg url "$APP/auth/email" \
+    '{requestType: "EMAIL_SIGNIN", email: $email, continueUrl: $url, canHandleCodeInApp: true, returnOobLink: true}')" |
+  jq -r '.oobLink // .error.message'
+```
+
+Nothing is emailed. Open the link in the browser you want to sign in with, and enter the address when asked.
+
+- **Only the newest link works, and only once.** Making or requesting another cancels the earlier ones.
+- `ADMIN_ONLY_OPERATION` means the address has no login and
+  [new sign-ups](../architecture/authentication.md#new-sign-ups) are closed.
+
 ### Cut a new Terraform module tag
 
 Module changes ship via a `tf-*` tag that the deploy repo pins. Look at the
