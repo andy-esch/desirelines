@@ -19,8 +19,18 @@ import (
 
 type unadmittedLogin struct{}
 
-func (unadmittedLogin) VerifyIDTokenAndCheckRevoked(context.Context, string) (*auth.Token, error) {
-	return &auth.Token{UID: "unadmitted"}, nil
+// The token is the UID.
+func (unadmittedLogin) VerifyIDTokenAndCheckRevoked(_ context.Context, token string) (*auth.Token, error) {
+	return &auth.Token{UID: token}, nil
+}
+
+// perLogin allows burst requests per verified login, as the gateway does.
+func perLogin(t *testing.T, burst int, logger *slog.Logger) *ratelimit.Limiter {
+	t.Helper()
+	return ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: burst, KeyFunc: func(r *http.Request) string {
+		session, _ := middleware.GetSession(r.Context())
+		return session.UID
+	}}, logger)
 }
 
 // The admission route sits outside the app-access check, so it must bring its own
@@ -43,10 +53,10 @@ func TestAdmissionRouteProtections(t *testing.T) {
 	})
 	router := server.NewRouter(
 		&server.RouterConfig{
-			CORSHandler:        corsHandler,
-			AuthMiddleware:     &testutil.AuthMiddleware{Block: true},
-			IdentityMiddleware: identity,
-			AuthRateLimiter:    ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 2}, logger),
+			CORSHandler:         corsHandler,
+			AuthMiddleware:      &testutil.AuthMiddleware{Block: true},
+			IdentityMiddleware:  identity,
+			IdentityRateLimiter: perLogin(t, 1, logger),
 		},
 		handlers,
 		logger,
@@ -59,6 +69,7 @@ func TestAdmissionRouteProtections(t *testing.T) {
 		{"no token", http.MethodPost, "", http.StatusUnauthorized, 0},
 		{"verified login", http.MethodPost, "token", http.StatusOK, 1},
 		{"over the limit", http.MethodPost, "token", http.StatusTooManyRequests, 1},
+		{"another login at the same address", http.MethodPost, "other", http.StatusOK, 2},
 	} {
 		r := httptest.NewRequestWithContext(t.Context(), step.method, "/v1/identity/admission", http.NoBody)
 		r.RemoteAddr = "10.0.0.1:1234"
@@ -113,10 +124,10 @@ func TestAccountDeletionRoute(t *testing.T) {
 		}
 		router := server.NewRouter(
 			&server.RouterConfig{
-				CORSHandler:        corsHandler,
-				AuthMiddleware:     &testutil.AuthMiddleware{Block: true},
-				IdentityMiddleware: identity,
-				AuthRateLimiter:    ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1}, logger),
+				CORSHandler:         corsHandler,
+				AuthMiddleware:      &testutil.AuthMiddleware{Block: true},
+				IdentityMiddleware:  identity,
+				IdentityRateLimiter: perLogin(t, 1, logger),
 			},
 			handlers,
 			logger,
@@ -133,13 +144,60 @@ func TestAccountDeletionRoute(t *testing.T) {
 		if tc.enabled && w.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: response can be cached", tc.name)
 		}
-		if tc.enabled {
+		if tc.status == http.StatusOK {
 			w = httptest.NewRecorder()
 			router.ServeHTTP(w, r)
 			if w.Code != http.StatusTooManyRequests {
-				t.Errorf("%s: second request got %d, want the auth rate limit", tc.name, w.Code)
+				t.Errorf("%s: second request got %d, want the login's rate limit", tc.name, w.Code)
 			}
 		}
+	}
+}
+
+// Every page load by an email login needs admission, so strangers at the same address must
+// not be able to use up its limit, whichever route they flood.
+func TestStrangersCannotBlockAdmission(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	identity, err := middleware.NewIdentityMiddleware(unadmittedLogin{}, logger, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corsHandler, err := cors.NewHandler([]string{"https://app.example.com"}, logger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	perAddress := func(skip func(*http.Request) bool) *ratelimit.Limiter {
+		return ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1, Skip: skip}, logger)
+	}
+	handlers := routertest.NewHandlers(&testutil.ActivityRepository{}, logger)
+	handlers.Admission = routertest.IdentityHandler(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	router := server.NewRouter(&server.RouterConfig{
+		CORSHandler: corsHandler, AuthMiddleware: &testutil.AuthMiddleware{Block: true}, IdentityMiddleware: identity,
+		RateLimiter: perAddress(server.HasPerLoginLimit), AuthRateLimiter: perAddress(nil),
+		SignInLinkRateLimiter: perAddress(nil), IdentityRateLimiter: perLogin(t, 1, logger),
+	}, handlers, logger)
+	request := func(method, path, token string) int {
+		r := httptest.NewRequestWithContext(t.Context(), method, path, http.NoBody)
+		r.RemoteAddr = "10.0.0.1:1234"
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w.Code
+	}
+	for range 5 {
+		request(http.MethodGet, "/health", "")
+		request(http.MethodGet, "/auth/strava/start", "")
+		request(http.MethodPost, "/v1/identity/sign-in-link", "")
+		request(http.MethodPost, "/v1/identity/admission", "")
+		request(http.MethodPost, "/v1/identity/deletion", "")
+	}
+	if code := request(http.MethodGet, "/health", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("the flood didn't reach the per-address limit: %d", code)
+	}
+	if code := request(http.MethodPost, "/v1/identity/admission", "person"); code != http.StatusOK {
+		t.Errorf("admission got %d after a flood, want 200", code)
 	}
 }
 

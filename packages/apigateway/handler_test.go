@@ -100,7 +100,7 @@ func TestTileRateLimitScopingAndCORS(t *testing.T) {
 	tileLimiter := ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 0, KeyFunc: userKey}, logger)
 	userLimiter := ratelimit.New(ctx, &ratelimit.Config{Rate: 1000, Burst: 1000, KeyFunc: userKey}, logger)
 	globalLimiter := ratelimit.New(ctx, &ratelimit.Config{
-		Rate: 1000, Burst: 1000, Skip: server.IsAuthenticatedActivityRequest,
+		Rate: 1000, Burst: 1000, Skip: server.HasPerLoginLimit,
 	}, logger)
 
 	routerCfg := &server.RouterConfig{
@@ -175,7 +175,7 @@ func newUIDRateLimitRouter(t *testing.T) http.Handler {
 		&server.RouterConfig{
 			CORSHandler:     corsHandler,
 			AuthMiddleware:  authMW,
-			RateLimiter:     ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 1, Skip: server.IsAuthenticatedActivityRequest}, logger),
+			RateLimiter:     ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 1, Skip: server.HasPerLoginLimit}, logger),
 			UserRateLimiter: ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 2, KeyFunc: userKey}, logger),
 			TileRateLimiter: ratelimit.New(ctx, &ratelimit.Config{Rate: 0.001, Burst: 2, KeyFunc: userKey}, logger),
 		},

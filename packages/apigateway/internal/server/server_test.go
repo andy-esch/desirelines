@@ -477,7 +477,7 @@ func TestNewRouter_UndefinedRoutes(t *testing.T) {
 	})
 }
 
-func TestIsAuthenticatedActivityRequest(t *testing.T) {
+func TestHasPerLoginLimit(t *testing.T) {
 	cases := []struct {
 		path string
 		want bool
@@ -485,6 +485,9 @@ func TestIsAuthenticatedActivityRequest(t *testing.T) {
 		{"/v1/activities", true},
 		{"/v1/activities/2024/metadata", true},
 		{"/v1/activities/map/tiles/9/1/2", true},
+		{"/v1/identity/admission", true},
+		{"/v1/identity/deletion", true},
+		{"/v1/identity/sign-in-link", false},
 		{"/v1/activities-other", false},
 		{"/v1/sports/config", false},
 		{"/health", false},
@@ -492,8 +495,8 @@ func TestIsAuthenticatedActivityRequest(t *testing.T) {
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-		if got := server.IsAuthenticatedActivityRequest(req); got != tc.want {
-			t.Errorf("IsAuthenticatedActivityRequest(%q) = %v, want %v", tc.path, got, tc.want)
+		if got := server.HasPerLoginLimit(req); got != tc.want {
+			t.Errorf("HasPerLoginLimit(%q) = %v, want %v", tc.path, got, tc.want)
 		}
 	}
 }
