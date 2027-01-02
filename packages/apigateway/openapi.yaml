@@ -14,8 +14,10 @@ info:
 
     ## Rate limiting
     All operations can return `429` with the standard JSON error envelope and
-    a `Retry-After` header in seconds. OAuth state issuance, the callback,
-    admission and deletion share a stricter limiter, and sign-in links have their own. Vector tiles use a dedicated limiter instead of the global one.
+    a `Retry-After` header in seconds. OAuth state issuance and the
+    callback share a stricter limiter, and sign-in links have their own. Admission
+    and deletion are limited per login, as activity routes are. Vector tiles use a
+    dedicated limiter.
 
     ## Pagination
     The `/v1/activities` list endpoint uses cursor-based pagination.
