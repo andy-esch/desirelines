@@ -63,9 +63,8 @@ permanent. Then [turn on the check](operations.md#change-the-email-bot-check).
 
 ## Close New Sign-ups (Optional)
 
-Do this before you turn on email sign-in, so that strangers can't create logins. In an environment that
-already has people, first create any new login they need, such as for an
-[account move](activity-connection-registry.md#move-an-account). It needs the upgrade above. See [how it works](../architecture/authentication.md#new-sign-ups).
+Do this before you turn on email sign-in, so that strangers can't create logins. You can still
+[create one yourself](operations.md#make-a-sign-in-link-by-hand). It needs the upgrade above. See [how it works](../architecture/authentication.md#new-sign-ups).
 
 1. Check that the environment has its [custom roles](#custom-roles).
 2. In the deploy repo, grant `identityPlatformConfigEditor` to `ci-deploy` and apply it.
