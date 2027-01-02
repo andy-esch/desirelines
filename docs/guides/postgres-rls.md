@@ -233,7 +233,8 @@ silently falls back to `any` mode.
 
 In dev, also run `python3 scripts/ops/bola_smoke.py --env dev`, which checks
 end-to-end HTTP + `AuthMiddleware` + cross-tenant isolation across all
-endpoints. In prod, repeat the piped `stage2` readiness check (replacing `dev`
+endpoints, for both Strava and email sign-in. It creates temporary logins, so
+expect a new-login alert. In prod, repeat the piped `stage2` readiness check (replacing `dev`
 with `prod`), confirm the authenticated `/api/ready` probe succeeded with
 `tenant_read: "healthy"` (`readiness_canary_healthy`), and sign in to confirm
 that the activity list and map still render data. The `/api/ready` canary is a

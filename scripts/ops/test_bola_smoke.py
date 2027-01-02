@@ -115,14 +115,24 @@ def test_admission_fixtures_are_paired_and_removed(
             smoke._seed_firestore(rt, ident, created)
     else:
         smoke._seed_firestore(rt, ident, created)
-        for uid in (ident.uid_a, ident.uid_b, ident.uid_empty):
+        for uid in (ident.uid_a, ident.uid_empty):
             assert written[f"users/{uid}"] == {
                 "state": {"stringValue": "active"},
                 "bridge_retired_at": {"nullValue": None},
             }
             assert f"allowlist/{uid}" in written
-        assert f"users/{ident.uid_deny}" not in written
-        assert f"allowlist/{ident.uid_deny}" not in written
+        address_b = {"stringValue": smoke.fixture_email(ident.uid_b)}
+        for uid in (ident.uid_b, ident.uid_mismatch):
+            account = written[f"users/{uid}"]
+            assert account["sign_in_email"] == address_b
+            assert "timestampValue" in account["bridge_retired_at"]
+            assert f"allowlist/{uid}" in written
+        assert written[f"users/{ident.uid_deleting}"]["state"] == {
+            "stringValue": "deleting"
+        }
+        for uid in (ident.uid_deny, ident.uid_stranger):
+            assert f"users/{uid}" not in written
+            assert f"allowlist/{uid}" not in written
     assert smoke._cleanup_all(rt, ident, created) == []
     assert written == ({existing: {"state": "deleting"}} if collision else {})
 
@@ -482,3 +492,116 @@ def test_run_bola_matrix_passes_clean_and_catches_leaks() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_email_login_uses_the_returned_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def request(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        calls.append((url, kwargs["body"]))
+        if url.endswith("/accounts"):
+            return {"localId": "new"}
+        if url.endswith(":sendOobCode"):
+            return {"oobLink": "https://example.test/?mode=signIn&oobCode=abc%2D1"}
+        return {"localId": "new", "idToken": "session"}
+
+    monkeypatch.setattr(smoke, "_gcp_json_request", request)
+    created: list[str] = []
+    token = smoke._email_link_id_token(
+        "desirelines-dev", "new", api_key="k", access_token="t", created=created
+    )
+    assert token == "session"
+    assert created == ["new"]
+    assert calls[1][1]["returnOobLink"] is True  # Firebase emails it otherwise
+    assert calls[2][1] == {"email": "new@example.com", "oobCode": "abc-1"}
+
+
+def test_a_failed_email_login_is_still_cleaned_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def request(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        return {"localId": "new"} if url.endswith("/accounts") else {}
+
+    monkeypatch.setattr(smoke, "_gcp_json_request", request)
+    created: list[str] = []
+    with pytest.raises(smoke.SmokeError, match="no sign-in link"):
+        smoke._email_link_id_token(
+            "desirelines-dev", "new", api_key="", access_token="", created=created
+        )
+    assert created == ["new"]
+
+
+class _FakeSessions:
+    """Answers as a correct deployment does, except for the overrides."""
+
+    def __init__(
+        self,
+        ident: smoke.SyntheticIdentities,
+        api: dict[str, tuple[int, str]],
+        direct: dict[tuple[str, str], int],
+    ) -> None:
+        self.owners = {"a": ident.uid_a, "b": ident.uid_b}
+        self.api = {"b_custom": (403, '{"code":"SIGN_IN_RETIRED"}'), **api}
+        self.direct = direct
+
+    def get(self, path: str, *, token: str) -> smoke.HTTPResponse:
+        default = (200, "{}") if token in self.owners else (403, "{}")
+        status, body = self.api.get(token, default)
+        return smoke.HTTPResponse(status, {}, body.encode())
+
+    def read_config(self, uid: str, token: str) -> int:
+        allowed = self.owners.get(token) == uid
+        return self.direct.get((uid, token), 404 if allowed else 403)
+
+
+_SESSION_KEYS = ("a", "b", "b_custom", "stranger", "mismatch", "deleting")
+
+
+def test_sessions_pass_on_a_correct_deployment() -> None:
+    ident = smoke.build_identities("deadbeef")
+    fake = _FakeSessions(ident, {}, {})
+    res = smoke.check_sessions(
+        fake,  # type: ignore[arg-type]
+        fake.read_config,
+        ident,
+        {key: key for key in _SESSION_KEYS},
+    )
+    assert res.failures == []
+    assert res.passed == 2 * len(_SESSION_KEYS) + 2
+
+
+@pytest.mark.parametrize("key", _SESSION_KEYS)
+def test_sessions_catch_a_wrong_api_answer(key: str) -> None:
+    ident = smoke.build_identities("deadbeef")
+    wrong = (403, "{}") if key in ("a", "b", "b_custom") else (200, "{}")
+    fake = _FakeSessions(ident, {key: wrong}, {})
+    res = smoke.check_sessions(
+        fake,  # type: ignore[arg-type]
+        fake.read_config,
+        ident,
+        {k: k for k in _SESSION_KEYS},
+    )
+    assert len(res.failures) == 1
+
+
+def test_sessions_catch_every_wrong_firestore_answer() -> None:
+    ident = smoke.build_identities("deadbeef")
+    reads = {
+        (ident.uid_a, "a"): 403,
+        (ident.uid_b, "b"): 403,
+        (ident.uid_b, "b_custom"): 404,
+        (ident.uid_stranger, "stranger"): 404,
+        (ident.uid_mismatch, "mismatch"): 404,
+        (ident.uid_deleting, "deleting"): 404,
+        (ident.uid_b, "a"): 404,
+        (ident.uid_a, "b"): 404,
+    }
+    for read, wrong in reads.items():
+        fake = _FakeSessions(ident, {}, {read: wrong})
+        res = smoke.check_sessions(
+            fake,  # type: ignore[arg-type]
+            fake.read_config,
+            ident,
+            {k: k for k in _SESSION_KEYS},
+        )
+        assert len(res.failures) == 1, read
