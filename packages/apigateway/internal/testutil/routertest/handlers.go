@@ -32,6 +32,7 @@ func NewHandlers(repo repository.ActivityRepository, logger *slog.Logger) *serve
 		Activities:      activities.NewHandler(repo, sportConfig, logger),
 		Admission:       IdentityHandler(ok),
 		AccountDeletion: IdentityHandler(ok),
+		SignInLink:      IdentityHandler(ok),
 		SyntheticFault:  synthetic.NewHandler(logger),
 	}
 }
@@ -54,11 +55,16 @@ func (oauthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	ok(w, r)
 }
 
-// IdentityHandler lets admission and deletion tests observe calls independently.
+// IdentityHandler lets tests of the identity routes observe calls independently.
 type IdentityHandler http.HandlerFunc
 
 // HandleAdmission invokes the configured admission stub.
 func (h IdentityHandler) HandleAdmission(w http.ResponseWriter, r *http.Request) {
+	h(w, r)
+}
+
+// HandleSignInLink invokes the configured sign-in link stub.
+func (h IdentityHandler) HandleSignInLink(w http.ResponseWriter, r *http.Request) {
 	h(w, r)
 }
 

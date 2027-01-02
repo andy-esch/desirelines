@@ -182,6 +182,29 @@ type Config struct {
 	// AccountDeletionTopic is the Pub/Sub topic the deletion service consumes. Empty
 	// turns off the account deletion endpoint.
 	AccountDeletionTopic string
+	// SignInEmail sends sign-in links. An empty From turns off the endpoint.
+	SignInEmail SignInEmail
+}
+
+// SignInEmail is the mail provider's account, without its password.
+type SignInEmail struct {
+	From, SMTPAddress, SMTPUsername string
+}
+
+func loadSignInEmail() (SignInEmail, error) {
+	from := os.Getenv("SIGN_IN_EMAIL_FROM")
+	if from == "" {
+		return SignInEmail{}, nil
+	}
+	address, err := getRequiredEnv("SMTP_ADDRESS")
+	if err != nil {
+		return SignInEmail{}, err
+	}
+	username, err := getRequiredEnv("SMTP_USERNAME")
+	if err != nil {
+		return SignInEmail{}, err
+	}
+	return SignInEmail{From: from, SMTPAddress: address, SMTPUsername: username}, nil
 }
 
 // LoadConfig loads non-secret configuration from environment variables.
@@ -240,6 +263,11 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 
+	signInEmail, err := loadSignInEmail()
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		GCPProjectID:           gcpProjectID,
 		FirestoreDatabase:      firestoreDatabase,
@@ -257,6 +285,7 @@ func LoadConfig() (*Config, error) {
 		ReadinessCanaryUserID:  readinessCanaryUserID,
 		AllowlistCacheTTL:      allowlistCacheTTL,
 		AccountDeletionTopic:   os.Getenv("ACCOUNT_DELETION_TOPIC"),
+		SignInEmail:            signInEmail,
 	}, nil
 }
 
@@ -461,5 +490,6 @@ func (c *Config) LogAttrs() []any {
 		"readiness_canary_configured", c.ReadinessCanaryUserID != "",
 		"allowlist_cache_ttl", c.AllowlistCacheTTL,
 		"account_deletion_topic", c.AccountDeletionTopic,
+		"sign_in_email_configured", c.SignInEmail.From != "",
 	}
 }

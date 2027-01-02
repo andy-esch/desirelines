@@ -1,8 +1,8 @@
 // Package server provides HTTP server setup, middleware, and response helpers.
 //
 // Every endpoint is a GET except the POST routes under /v1/identity. Admission reads
-// only the verified token. Account deletion reads a small JSON body and limits its
-// size itself, so do the same in any other handler that reads one. Query parameters
+// only the verified token. Account deletion and the sign-in link read a small JSON body
+// and limit its size themselves, so do the same in any other handler that reads one. Query parameters
 // are validated individually with length limits (see pkg/validate).
 package server
 
@@ -35,7 +35,7 @@ type RouterConfig struct {
 	// service-to-service OIDC. It may be nil only in local development/tests.
 	ReadinessMiddleware AuthMiddleware
 	RateLimiter         *ratelimit.Limiter // per-IP fallback for public/unauthenticated routes
-	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state, callback, admission and deletion
+	AuthRateLimiter     *ratelimit.Limiter // stricter per-IP limiter for OAuth state, callback and the identity routes
 	UserRateLimiter     *ratelimit.Limiter // per-UID limiter on authenticated non-tile routes
 	TileRateLimiter     *ratelimit.Limiter // higher-burst per-UID limiter on the MVT tile route
 	HTTPMetrics         gcplog.RequestMetrics
@@ -50,7 +50,8 @@ type RouterConfig struct {
 }
 
 // Handlers groups the gateway's feature handlers. The identity routes require
-// Admission and IdentityMiddleware. AccountDeletion and SyntheticFault are optional.
+// Admission and IdentityMiddleware. SignInLink, AccountDeletion and SyntheticFault are
+// optional.
 type Handlers struct {
 	Health          HealthHandler
 	Sports          SportsHandler
@@ -58,6 +59,7 @@ type Handlers struct {
 	Activities      ActivitiesHandler
 	Admission       AdmissionHandler
 	AccountDeletion AccountDeletionHandler
+	SignInLink      SignInLinkHandler
 	SyntheticFault  SyntheticHandler
 }
 
@@ -101,6 +103,11 @@ type AdmissionHandler interface {
 // AccountDeletionHandler accepts deletion requests even after access ends.
 type AccountDeletionHandler interface {
 	HandleDeletion(http.ResponseWriter, *http.Request)
+}
+
+// SignInLinkHandler emails sign-in links to people who have access or an invitation.
+type SignInLinkHandler interface {
+	HandleSignInLink(http.ResponseWriter, *http.Request)
 }
 
 // SyntheticHandler serves the opt-in fault endpoint.
@@ -204,6 +211,18 @@ func NewRouter(cfg *RouterConfig, handlers *Handlers, logger *slog.Logger) chi.R
 	r.Route("/v1", func(r chi.Router) {
 		// Public endpoints (no auth required)
 		r.Get("/sports/config", handlers.Sports.HandleConfig)
+
+		// Nobody is signed in yet, so the per-IP limiter is the only check before the
+		// handler. It applies its own limits to each address.
+		if handlers.SignInLink != nil {
+			r.Group(func(r chi.Router) {
+				r.Use(NoCacheHeaders)
+				if cfg.AuthRateLimiter != nil {
+					r.Use(cfg.AuthRateLimiter.Middleware)
+				}
+				r.Post("/identity/sign-in-link", handlers.SignInLink.HandleSignInLink)
+			})
+		}
 
 		// A verified login asks for access here, before AuthMiddleware would let
 		// it in. The per-IP limiter runs first because verification calls Firebase.

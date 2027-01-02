@@ -142,3 +142,25 @@ func TestAccountDeletionRoute(t *testing.T) {
 		}
 	}
 }
+
+// Nobody is signed in when they ask for a link, so the route needs its own rate limit
+// and must not be cached.
+func TestSignInLinkRouteProtections(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	corsHandler, err := cors.NewHandler([]string{"https://app.example.com"}, logger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := &testutil.AuthMiddleware{Block: true}
+	router := server.NewRouter(&server.RouterConfig{
+		CORSHandler: corsHandler, AuthMiddleware: blocked, IdentityMiddleware: blocked,
+		AuthRateLimiter: ratelimit.New(t.Context(), &ratelimit.Config{Rate: 0.001, Burst: 1}, logger),
+	}, routertest.NewHandlers(&testutil.ActivityRepository{}, logger), logger)
+	for _, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/identity/sign-in-link", http.NoBody))
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("status %d, cache %q; want %d and no-store", w.Code, w.Header().Get("Cache-Control"), want)
+		}
+	}
+}

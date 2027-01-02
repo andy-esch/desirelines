@@ -217,6 +217,61 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
+  /v1/identity/sign-in-link:
+    post:
+      tags: [Auth]
+      summary: Email a sign-in link
+      description: |
+        Sends an email only if the address has app access or an open invitation.
+        Everyone gets the same 202, so the answer doesn't say who has access. It is
+        also 202 when a link was sent in the last minute or the address has had too
+        many today. A new link cancels earlier ones. The route returns 404 where our
+        sign-in email is turned off.
+      operationId: sendSignInLink
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+      responses:
+        '202':
+          description: If this address has access, a link is on its way
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [accepted]
+        '400':
+          description: INVALID_EMAIL. The body has no single plain address.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Our sign-in email is turned off.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          description: >-
+            SIGN_IN_EMAIL_UNAVAILABLE. The email couldn't be sent, or the daily limit
+            for all addresses was reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /v1/identity/admission:
     post:
       tags: [Auth]

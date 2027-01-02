@@ -18,14 +18,14 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
-func TestBuildRouterOmitsUnconfiguredAccountDeletion(t *testing.T) {
+func TestBuildRouterOmitsUnconfiguredRoutes(t *testing.T) {
 	logger := gcplog.NewNoOpLogger()
 	corsHandler, err := cors.NewHandler(nil, logger, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Block at identity verification so neither endpoint needs a live backend.
-	// A typed nil deletion handler would register the route and return 401.
+	// A typed nil handler would register its route.
 	router := buildRouter(&Dependencies{
 		logger:         logger,
 		corsHandler:    corsHandler,
@@ -40,6 +40,7 @@ func TestBuildRouterOmitsUnconfiguredAccountDeletion(t *testing.T) {
 	}{
 		{"/v1/identity/admission", http.StatusUnauthorized},
 		{"/v1/identity/deletion", http.StatusNotFound},
+		{"/v1/identity/sign-in-link", http.StatusNotFound},
 	} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, tc.path, http.NoBody))

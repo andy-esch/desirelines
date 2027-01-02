@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	mockadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/mock"
 	"github.com/andy-esch/desirelines/packages/apigateway/adapters/postgres"
 	pubsubadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/pubsub"
+	smtpadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/smtp"
 	stravaadapter "github.com/andy-esch/desirelines/packages/apigateway/adapters/strava"
 	"github.com/andy-esch/desirelines/packages/apigateway/config"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/accountdeletion"
@@ -37,6 +39,7 @@ import (
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/health"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/invitation"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/server"
+	"github.com/andy-esch/desirelines/packages/apigateway/internal/signinlink"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/sports"
 	"github.com/andy-esch/desirelines/packages/apigateway/internal/synthetic"
 	"github.com/andy-esch/desirelines/packages/apigateway/middleware"
@@ -230,6 +233,7 @@ type Dependencies struct {
 	identity              server.AuthMiddleware
 	admission             *invitation.Handler
 	accountDeletion       *accountdeletion.Handler
+	signInLink            *signinlink.Handler
 	deletionRequests      *pubsubadapter.AccountDeletionPublisher
 	readinessAuth         server.AuthMiddleware
 	corsHandler           *cors.Handler
@@ -410,7 +414,7 @@ func initRateLimiters(ctx context.Context, deps *Dependencies, log *slog.Logger,
 		Meter: meter,
 	}, log)
 
-	// Stricter per-IP limiter for OAuth state issuance, the callback and admission.
+	// Stricter per-IP limiter for OAuth state issuance, the callback and the identity routes.
 	deps.authRateLimiter = ratelimit.New(ctx, &ratelimit.Config{
 		Rate:  10.0 / 60.0, // 10 per minute
 		Burst: 5,           // small burst for retries
@@ -469,10 +473,13 @@ func buildRouter(deps *Dependencies) http.Handler {
 		Admission:      deps.admission,
 		SyntheticFault: synthetic.NewHandler(deps.logger),
 	}
-	// Keep the interface nil when deletion is disabled. A typed nil pointer
+	// Keep the interfaces nil when these are disabled. A typed nil pointer
 	// would otherwise register the route.
 	if deps.accountDeletion != nil {
 		handlers.AccountDeletion = deps.accountDeletion
+	}
+	if deps.signInLink != nil {
+		handlers.SignInLink = deps.signInLink
 	}
 
 	routerCfg := &server.RouterConfig{
@@ -607,6 +614,38 @@ func initAccountDeletion(ctx context.Context, cfg *config.Config, deps *Dependen
 	return nil
 }
 
+// initSignInLink wires the endpoint that emails sign-in links. The links open the web
+// app's email page.
+func initSignInLink(ctx context.Context, cfg *config.Config, deps *Dependencies, store signinlink.Store, mailer signinlink.Mailer, log *slog.Logger) error {
+	page := strings.TrimRight(cfg.FrontendURL, "/") + "/auth/email"
+	links, err := firebaseadapter.NewLinkMaker(ctx, cfg.GCPProjectID, os.Getenv("FIREBASE_AUTH_EMULATOR_HOST"), page)
+	if err != nil {
+		return fmt.Errorf("init sign-in link: %w", err)
+	}
+	if deps.signInLink, err = signinlink.NewHandler(store, links, mailer, log); err != nil {
+		return fmt.Errorf("init sign-in link handler: %w", err)
+	}
+	return nil
+}
+
+// initSignInEmail turns on the sign-in link endpoint if a sender is configured.
+func initSignInEmail(ctx context.Context, cfg *config.Config, deps *Dependencies, store signinlink.Store, log *slog.Logger) error {
+	if cfg.SignInEmail.From == "" {
+		return nil
+	}
+	password, err := secrets.LoadFromMount(config.SecretPathSMTPPassword, "")
+	if err != nil {
+		return fmt.Errorf("mail provider password: %w", err)
+	}
+	mailer, err := smtpadapter.NewMailer(&smtpadapter.Config{
+		Address: cfg.SignInEmail.SMTPAddress, Username: cfg.SignInEmail.SMTPUsername, Password: password, From: cfg.SignInEmail.From,
+	})
+	if err != nil {
+		return fmt.Errorf("init sign-in email: %w", err)
+	}
+	return initSignInLink(ctx, cfg, deps, store, mailer, log)
+}
+
 func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencies, log *slog.Logger, authHist, accessHist, oauthHist otelmetric.Float64Histogram, tracer trace.Tracer) error {
 	authClient, err := newFirebaseAuthClient(ctx, cfg.GCPProjectID)
 	if err != nil {
@@ -638,6 +677,9 @@ func initFirebaseAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 	}
 	if deletionErr := initAccountDeletion(ctx, cfg, deps, firestoreadapter.NewAccountDeletionStore(firestoreClient), log); deletionErr != nil {
 		return deletionErr
+	}
+	if emailErr := initSignInEmail(ctx, cfg, deps, firestoreadapter.NewSignInLinkStore(firestoreClient), log); emailErr != nil {
+		return emailErr
 	}
 
 	// Pass the uncached checker to the OAuth callback handler: logins are
@@ -736,6 +778,9 @@ func initLocalDevAuth(ctx context.Context, cfg *config.Config, deps *Dependencie
 	deps.authMiddleware = authMiddleware
 	if admissionErr := initAdmission(ctx, cfg.GCPProjectID, deps, authClient, mockadapter.Admitter{}, log, authHist, tracer); admissionErr != nil {
 		return admissionErr
+	}
+	if linkErr := initSignInLink(ctx, cfg, deps, mockadapter.SignInLinkStore{}, mockadapter.NewMailer(log), log); linkErr != nil {
+		return linkErr
 	}
 
 	handler, err := auth.NewHandler(&auth.HandlerConfig{
