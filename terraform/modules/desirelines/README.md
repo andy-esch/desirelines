@@ -117,6 +117,7 @@ service-identity or health evidence.
 | [google_logging_metric.postgres_tenant_rls_errors](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/logging_metric) | resource |
 | [google_logging_metric.python_readiness_failures](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/logging_metric) | resource |
 | [google_logging_metric.readiness_probe_healthy](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/logging_metric) | resource |
+| [google_logging_metric.sign_in_email_failed](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/logging_metric) | resource |
 | [google_logging_metric.sign_in_refused](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/logging_metric) | resource |
 | [google_logging_metric.unknown_sport_type](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/logging_metric) | resource |
 | [google_logging_project_exclusion.dispatcher_webhook_callback_capability](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/logging_project_exclusion) | resource |
@@ -146,6 +147,7 @@ service-identity or health evidence.
 | [google_monitoring_alert_policy.pubsub_publish_latency](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/monitoring_alert_policy) | resource |
 | [google_monitoring_alert_policy.python_readiness_failing](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/monitoring_alert_policy) | resource |
 | [google_monitoring_alert_policy.service_5xx_errors](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/monitoring_alert_policy) | resource |
+| [google_monitoring_alert_policy.sign_in_email_failed](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/monitoring_alert_policy) | resource |
 | [google_monitoring_alert_policy.sign_in_refused_surge](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/monitoring_alert_policy) | resource |
 | [google_monitoring_alert_policy.slo_1_dispatcher_availability_fast_burn](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/monitoring_alert_policy) | resource |
 | [google_monitoring_alert_policy.slo_1_dispatcher_availability_slow_burn](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/monitoring_alert_policy) | resource |
@@ -178,6 +180,7 @@ service-identity or health evidence.
 | [google_project_iam_member.api_gateway_firebase_auth_viewer](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.api_gateway_firestore](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.api_gateway_monitoring](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
+| [google_project_iam_member.api_gateway_sign_in_links](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.api_gateway_tracing](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.backfill_firestore](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [google_project_iam_member.deletion_service_bigquery_job_user](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
@@ -240,12 +243,14 @@ service-identity or health evidence.
 | [google_secret_manager_secret.postgres_conn_deletion](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
 | [google_secret_manager_secret.postgres_conn_flyway](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
 | [google_secret_manager_secret.postgres_conn_writer](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
+| [google_secret_manager_secret.smtp_password](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
 | [google_secret_manager_secret.strava_client_id](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
 | [google_secret_manager_secret.strava_client_secret](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
 | [google_secret_manager_secret.strava_webhook_callback_capability](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
 | [google_secret_manager_secret.strava_webhook_subscription_id](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
 | [google_secret_manager_secret.strava_webhook_verify_token](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
 | [google_secret_manager_secret_iam_member.api_gateway_postgres_access](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret_iam_member) | resource |
+| [google_secret_manager_secret_iam_member.api_gateway_smtp_password](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret_iam_member) | resource |
 | [google_secret_manager_secret_iam_member.api_gateway_strava_oauth_secrets](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret_iam_member) | resource |
 | [google_secret_manager_secret_iam_member.backfill_postgres_login_access](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret_iam_member) | resource |
 | [google_secret_manager_secret_iam_member.backfill_strava_api_secrets](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret_iam_member) | resource |
@@ -305,6 +310,7 @@ service-identity or health evidence.
 | <a name="input_readiness_canary_user_id"></a> [readiness\_canary\_user\_id](#input\_readiness\_canary\_user\_id) | Optional tenant user ID probed by apigateway's authenticated /api/ready endpoint to detect silently empty activity, route/region, or external-ID reads under active PostgreSQL RLS. Leave empty to skip the canary. Marked sensitive so standard Terraform plan output redacts it; Terraform state and Cloud Run revision env metadata still retain the configured value. | `string` | `""` | no |
 | <a name="input_readiness_probe_schedule"></a> [readiness\_probe\_schedule](#input\_readiness\_probe\_schedule) | Cron schedule (UTC) for the Cloud Scheduler /api/ready probe against apigateway. Default is hourly. Each invocation wakes Neon's compute for the 5-min idle window, so this is the dominant DB-active driver after stealth wakes are removed. NOTE: dropping below hourly requires retuning google\_monitoring\_alert\_policy.apigateway\_readiness\_failing — its 4h alignment window assumes ≥3 hourly samples per evaluation; reducing cadence balloons alert latency. | `string` | `"0 * * * *"` | no |
 | <a name="input_route_activity_rows_to_guarded"></a> [route\_activity\_rows\_to\_guarded](#input\_route\_activity\_rows\_to\_guarded) | Route the dev dispatcher's protobuf activity rows to the guarded pull queue for rehearsal. | `bool` | `false` | no |
+| <a name="input_sign_in_email"></a> [sign\_in\_email](#input\_sign\_in\_email) | Send our own sign-in email, through any provider that takes SMTP over TLS. Null turns it off. First create the signInLinkSender role and put the provider's key in INFISICAL\_SMTP\_PASSWORD. | <pre>object({<br/>    from          = string # "Desirelines <signin@mail.example.com>"<br/>    smtp_address  = optional(string, "smtp.resend.com:465")<br/>    smtp_username = optional(string, "resend")<br/>  })</pre> | `null` | no |
 | <a name="input_slack_notification_channel_id"></a> [slack\_notification\_channel\_id](#input\_slack\_notification\_channel\_id) | Full resource ID of an externally-managed Slack notification channel (format: projects/<project>/notificationChannels/<id>). Created once via GCP Console → Monitoring → Notification Channels → Slack OAuth flow; the channel is not managed by Terraform because the OAuth token is issued through the Console and kept out of state. Leave null to skip Slack notifications for this environment. | `string` | `null` | no |
 | <a name="input_stage_deletion_service_bigquery_table_grants"></a> [stage\_deletion\_service\_bigquery\_table\_grants](#input\_stage\_deletion\_service\_bigquery\_table\_grants) | Limit deletion service Data Editor access to the live analytics table. Stage the direct grants before revoking dataset access. | `bool` | `false` | no |
 

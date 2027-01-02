@@ -168,6 +168,16 @@ variable "allow_new_sign_ups" {
   nullable    = false
 }
 
+variable "sign_in_email" {
+  description = "Send our own sign-in email, through any provider that takes SMTP over TLS. Null turns it off. First create the signInLinkSender role and put the provider's key in INFISICAL_SMTP_PASSWORD."
+  type = object({
+    from          = string # "Desirelines <signin@mail.example.com>"
+    smtp_address  = optional(string, "smtp.resend.com:465")
+    smtp_username = optional(string, "resend")
+  })
+  default = null
+}
+
 # Deployment version tracking for code provenance and observability
 variable "deployment_version" {
   description = "Desired application version for observability and tag-based Cloud Run image fallback. Hosted releases use a full git commit SHA; image_digests select the deployed bytes. This value alone does not verify image provenance."

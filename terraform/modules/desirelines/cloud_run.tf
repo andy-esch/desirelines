@@ -45,6 +45,11 @@ locals {
     "INFISICAL_AUTH_STATE_SECRET"    = google_secret_manager_secret.auth_state_secret.secret_id
   }
 
+  api_gateway_secrets = merge(
+    local.api_gateway_oauth_secrets,
+    var.sign_in_email == null ? {} : { "INFISICAL_SMTP_PASSWORD" = google_secret_manager_secret.smtp_password.secret_id },
+  )
+
   # Secret definitions for dynamic blocks
   # Keys use INFISICAL_ prefix to match Infisical-managed secret names
   strava_webhook_secrets = {
@@ -331,6 +336,19 @@ resource "google_cloud_run_v2_service" "api_gateway" {
         }
       }
 
+      # Without a sender the gateway doesn't serve the sign-in link endpoint.
+      dynamic "env" {
+        for_each = var.sign_in_email == null ? {} : {
+          SIGN_IN_EMAIL_FROM = var.sign_in_email.from
+          SMTP_ADDRESS       = var.sign_in_email.smtp_address
+          SMTP_USERNAME      = var.sign_in_email.smtp_username
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
       # /api/ready performs a real Postgres probe. The service must remain
       # public for Firebase Hosting, so the application validates a Google-signed
       # Cloud Scheduler OIDC token and pins its audience and immutable SA subject.
@@ -376,9 +394,9 @@ resource "google_cloud_run_v2_service" "api_gateway" {
         mount_path = "/etc/secrets/INFISICAL_POSTGRES_CONN_APIGATEWAY"
       }
 
-      # Mount Strava OAuth secrets as atomic volumes
+      # Mount the OAuth secrets and the mail key as atomic volumes
       dynamic "volume_mounts" {
-        for_each = local.api_gateway_oauth_secrets
+        for_each = local.api_gateway_secrets
         content {
           name       = lower(replace(volume_mounts.key, "_", "-"))
           mount_path = "/etc/secrets/${volume_mounts.key}"
@@ -400,7 +418,7 @@ resource "google_cloud_run_v2_service" "api_gateway" {
     }
 
     dynamic "volumes" {
-      for_each = local.api_gateway_oauth_secrets
+      for_each = local.api_gateway_secrets
       content {
         name = lower(replace(volumes.key, "_", "-"))
         secret {
@@ -429,7 +447,10 @@ resource "google_cloud_run_v2_service" "api_gateway" {
     google_service_account_iam_member.api_gateway_token_creator,
     google_project_iam_member.api_gateway_firestore,
     # A request that can't be published leaves an account without access and with its data.
-    google_pubsub_topic_iam_member.api_gateway_account_deletion_publisher
+    google_pubsub_topic_iam_member.api_gateway_account_deletion_publisher,
+    # A missing key stops the gateway from starting.
+    google_secret_manager_secret_iam_member.api_gateway_smtp_password,
+    google_project_iam_member.api_gateway_sign_in_links
   ]
 }
 

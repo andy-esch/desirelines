@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 
-# Create the custom IAM roles that the desirelines-deploy repo grants to ci-deploy.
-# Only a project owner can do this: ci-deploy can't create roles. A role gives nobody
-# access until the deploy repo grants it. Safe to re-run; bootstrap-environment.sh
-# runs it too.
+# Create the custom IAM roles that deploys grant. Only a project owner can do this:
+# ci-deploy can't create roles. A role gives nobody access until a deploy grants it.
+# Safe to re-run; bootstrap-environment.sh runs it too.
 # Usage: ./scripts/ops/setup/bootstrap-custom-roles.sh <environment>
 # Example: ./scripts/ops/setup/bootstrap-custom-roles.sh dev
 
@@ -18,23 +17,36 @@ fi
 
 PROJECT_ID="desirelines-$ENV_NAME"
 
-# For google_identity_platform_config. The predefined roles that can change it can also
-# delete users and read the password hash key, which Terraform would store in its state.
-ROLE_ID="identityPlatformConfigEditor"
-ROLE_ARGS=(
-  --project="$PROJECT_ID"
-  --title="Identity Platform Config Editor"
-  --description="Read and change the sign-in configuration. No access to users, client secrets or password hash keys."
-  --permissions="firebaseauth.configs.get,firebaseauth.configs.update"
-  --stage=GA
-  --quiet
-)
+create_or_update_role() {
+  local role_id="$1" title="$2" description="$3" permissions="$4"
+  local args=(
+    --project="$PROJECT_ID"
+    --title="$title"
+    --description="$description"
+    --permissions="$permissions"
+    --stage=GA
+    --quiet
+  )
 
-echo "🔐 Preparing the $ROLE_ID role in $PROJECT_ID..."
-if gcloud iam roles describe "$ROLE_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
-  gcloud iam roles update "$ROLE_ID" "${ROLE_ARGS[@]}" >/dev/null
-  echo "✅ Role already existed and matches this script"
-else
-  gcloud iam roles create "$ROLE_ID" "${ROLE_ARGS[@]}" >/dev/null
-  echo "✅ Role created"
-fi
+  echo "🔐 Preparing the $role_id role in $PROJECT_ID..."
+  if gcloud iam roles describe "$role_id" --project="$PROJECT_ID" >/dev/null 2>&1; then
+    gcloud iam roles update "$role_id" "${args[@]}" >/dev/null
+    echo "✅ Role already existed and matches this script"
+  else
+    gcloud iam roles create "$role_id" "${args[@]}" >/dev/null
+    echo "✅ Role created"
+  fi
+}
+
+# For ci-deploy, to manage google_identity_platform_config. The predefined roles that can
+# change it can also delete users and read the password hash key, which Terraform would
+# store in its state.
+create_or_update_role identityPlatformConfigEditor "Identity Platform Config Editor" \
+  "Read and change the sign-in configuration. No access to users, client secrets or password hash keys." \
+  "firebaseauth.configs.get,firebaseauth.configs.update"
+
+# For the gateway, to put a sign-in link in our own email. The predefined roles that can
+# do this can also change and delete logins.
+create_or_update_role signInLinkSender "Sign-In Link Sender" \
+  "Make email sign-in links. No access to read or change logins or the sign-in configuration." \
+  "firebaseauth.users.sendEmail"

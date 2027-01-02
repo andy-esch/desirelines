@@ -190,16 +190,20 @@ def test_missing_credentials_stop_before_terraform(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("exists", "verb"), [(False, "create"), (True, "update")])
-def test_creates_or_updates_the_sign_in_configuration_role(
+def test_creates_or_updates_the_custom_roles(
     tmp_path: Path, exists: bool, verb: str
 ) -> None:
     result, _, iam_log = bootstrap(tmp_path, "dev", role_exists=exists)
     assert result.returncode == 0, result.stdout + result.stderr
-    [line] = [line for line in iam_log if line.startswith("role ")]
-    assert line.startswith(f"role iam roles {verb} identityPlatformConfigEditor ")
-    assert "--project=desirelines-dev" in line
-    # Nothing that reaches users, client secrets or the password hash key.
-    [permissions] = [t for t in line.split() if t.startswith("--permissions=")]
-    assert permissions == (
-        "--permissions=firebaseauth.configs.get,firebaseauth.configs.update"
-    )
+    roles = [line for line in iam_log if line.startswith("role ")]
+    # Nothing that reads or changes users, client secrets or the password hash key.
+    expected = {
+        "identityPlatformConfigEditor": "firebaseauth.configs.get,firebaseauth.configs.update",
+        "signInLinkSender": "firebaseauth.users.sendEmail",
+    }
+    assert len(roles) == len(expected)
+    for line, (role, permissions) in zip(roles, expected.items(), strict=True):
+        assert line.startswith(f"role iam roles {verb} {role} ")
+        assert "--project=desirelines-dev" in line
+        granted = [t for t in line.split() if t.startswith("--permissions=")]
+        assert granted == [f"--permissions={permissions}"]
