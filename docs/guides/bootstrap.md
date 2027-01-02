@@ -63,14 +63,23 @@ permanent. Then [turn on the check](operations.md#change-the-email-bot-check).
 
 ## Close New Sign-ups (Optional)
 
-Do this before you turn on email sign-in, so that strangers can't create logins. It needs the upgrade
-above. See [how it works](../architecture/authentication.md#new-sign-ups).
+Do this before you turn on email sign-in, so that strangers can't create logins. In an environment that
+already has people, first create any new login they need, such as for an
+[account move](activity-connection-registry.md#move-an-account). It needs the upgrade above. See [how it works](../architecture/authentication.md#new-sign-ups).
 
 1. Check that the environment has its [custom role](#custom-roles).
 2. In the deploy repo, grant that role to `ci-deploy` and apply it.
 3. In a second deploy change, import the configuration as
    `google_identity_platform_config.sign_ups[0]` and set `protect_sign_ups = true`. The plan should change only
-   sign-ups and the log.
+   sign-ups and the log, and add two log metrics and two alert policies. Creating the policies can fail with
+   "Cannot find metric" until Google registers the new metrics. The deploy retries once. If that fails
+   too, run it again.
+4. Delete the import block in another deploy change. If it stays, every plan fails once
+   `protect_sign_ups` is turned off.
+5. Check that an existing email login and an existing Strava login can both still sign in. If either can't, set
+   `allow_new_sign_ups = true`.
+6. Test the alert. Turn on "Enable create (sign-up)" in the Identity Platform settings, sign in with a new
+   address, then turn it off and delete that login. The alert can take ten minutes.
 
 ## Custom Roles
 
